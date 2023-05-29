@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="17701" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" colorMatched="YES" initialViewController="BYZ-38-t0r">
+    <device id="retina6_1" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="17703"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Sw View Controller-->
+        <scene sceneID="tne-QT-ifu">
+            <objects>
+                <viewController id="BYZ-38-t0r" customClass="SwViewController" customModule="OwlPano" sceneMemberID="viewController">
+                    <layoutGuides>
+                        <viewControllerLayoutGuide type="top" id="y3c-jy-aDJ"/>
+                        <viewControllerLayoutGuide type="bottom" id="wfy-db-euE"/>
+                    </layoutGuides>
+                    <view key="view" contentMode="scaleToFill" id="8bC-Xf-vdC">
+                        <rect key="frame" x="0.0" y="0.0" width="414" height="896"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <scrollView clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="UvU-XX-KE7">
+                                <rect key="frame" x="0.0" y="0.0" width="414" height="862"/>
+                                <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                            </scrollView>
+                            <activityIndicatorView hidden="YES" opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" hidesWhenStopped="YES" style="large" translatesAutoresizingMaskIntoConstraints="NO" id="3AV-ht-xfb">
+                                <rect key="frame" x="188.5" y="429.5" width="37" height="37"/>
+                                <color key="tintColor" systemColor="systemTealColor"/>
+                                <color key="color" systemColor="systemTealColor"/>
+                            </activityIndicatorView>
+                            <imageView hidden="YES" clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" horizontalHuggingPriority="251" verticalHuggingPriority="251" translatesAutoresizingMaskIntoConstraints="NO" id="ZIi-Fo-uAg">
+                                <rect key="frame" x="87" y="328" width="240" height="240"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="240" id="PTw-m9-0ac"/>
+                                    <constraint firstAttribute="height" constant="240" id="eJH-vF-NRt"/>
+                                </constraints>
+                            </imageView>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="fDt-lJ-DMr">
+                                <rect key="frame" x="0.0" y="807" width="174" height="55"/>
+                                <color key="backgroundColor" systemColor="secondarySystemBackgroundColor"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="55" id="4Po-1Y-SMq"/>
+                                </constraints>
+                                <state key="normal" title="Select Photos"/>
+                                <connections>
+                                    <action selector="selectPhotos:" destination="BYZ-38-t0r" eventType="touchUpInside" id="nff-gH-xyJ"/>
+                                </connections>
+                            </button>
+                            <button opaque="NO" contentMode="scaleToFill" enabled="NO" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="1k0-Ke-V6e">
+                                <rect key="frame" x="240" y="807" width="174" height="55"/>
+                                <color key="backgroundColor" systemColor="secondarySystemBackgroundColor"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="55" id="Dgo-Uj-1eb"/>
+                                </constraints>
+                                <state key="normal" title="Save Image">
+                                    <color key="titleColor" systemColor="systemGreenColor"/>
+                                </state>
+                                <connections>
+                                    <action selector="saveImage:" destination="BYZ-38-t0r" eventType="touchUpInside" id="nhW-Jc-oWa"/>
+                                </connections>
+                            </button>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="YZ3-bB-FG3">
+                                <rect key="frame" x="174" y="807" width="66" height="55"/>
+                                <color key="backgroundColor" systemColor="secondarySystemBackgroundColor"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="55" id="r8E-XK-mAK"/>
+                                </constraints>
+                                <state key="normal" title="Crop">
+                                    <color key="titleColor" systemColor="systemIndigoColor"/>
+                                </state>
+                                <connections>
+                                    <action selector="toggleCrop:" destination="BYZ-38-t0r" eventType="touchUpInside" id="WAa-fm-7VD"/>
+                                </connections>
+                            </button>
+                        </subviews>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="wfy-db-euE" firstAttribute="top" secondItem="fDt-lJ-DMr" secondAttribute="bottom" id="350-nn-C5l"/>
+                            <constraint firstItem="wfy-db-euE" firstAttribute="top" secondItem="UvU-XX-KE7" secondAttribute="bottom" id="8Hf-lt-uot"/>
+                            <constraint firstItem="UvU-XX-KE7" firstAttribute="leading" secondItem="8bC-Xf-vdC" secondAttribute="leading" id="EbT-43-RTy"/>
+                            <constraint firstItem="1k0-Ke-V6e" firstAttribute="leading" secondItem="fDt-lJ-DMr" secondAttribute="trailing" constant="66" id="GyZ-Ov-Bfc"/>
+                            <constraint firstItem="ZIi-Fo-uAg" firstAttribute="centerY" secondItem="8bC-Xf-vdC" secondAttribute="centerY" id="RBF-N1-dMa"/>
+                            <constraint firstItem="YZ3-bB-FG3" firstAttribute="leading" secondItem="fDt-lJ-DMr" secondAttribute="trailing" id="ROv-Ga-NuH"/>
+                            <constraint firstItem="YZ3-bB-FG3" firstAttribute="baseline" secondItem="1k0-Ke-V6e" secondAttribute="baseline" id="RP8-jx-J36"/>
+                            <constraint firstItem="1k0-Ke-V6e" firstAttribute="baseline" secondItem="fDt-lJ-DMr" secondAttribute="baseline" id="S0S-3b-2fA"/>
+                            <constraint firstItem="YZ3-bB-FG3" firstAttribute="centerX" secondItem="3AV-ht-xfb" secondAttribute="centerX" id="Uww-9X-ClO"/>
+                            <constraint firstItem="fDt-lJ-DMr" firstAttribute="leading" secondItem="8bC-Xf-vdC" secondAttribute="leading" id="XX4-dU-raL"/>
+                            <constraint firstItem="UvU-XX-KE7" firstAttribute="top" secondItem="8bC-Xf-vdC" secondAttribute="top" id="dex-vL-KbJ"/>
+                            <constraint firstItem="1k0-Ke-V6e" firstAttribute="leading" secondItem="YZ3-bB-FG3" secondAttribute="trailing" id="fxr-be-wQn"/>
+                            <constraint firstItem="1k0-Ke-V6e" firstAttribute="trailing" secondItem="UvU-XX-KE7" secondAttribute="trailing" id="hm7-us-k5p"/>
+                            <constraint firstAttribute="centerX" secondItem="3AV-ht-xfb" secondAttribute="centerX" id="lbN-sm-0JA"/>
+                            <constraint firstItem="ZIi-Fo-uAg" firstAttribute="centerX" secondItem="8bC-Xf-vdC" secondAttribute="centerX" id="nhE-uY-kXM"/>
+                            <constraint firstAttribute="centerY" secondItem="3AV-ht-xfb" secondAttribute="centerY" id="oi5-Wh-C2H"/>
+                            <constraint firstAttribute="trailing" secondItem="UvU-XX-KE7" secondAttribute="trailing" id="t8e-J0-zvh"/>
+                        </constraints>
+                    </view>
+                    <connections>
+                        <outlet property="cropBtn" destination="YZ3-bB-FG3" id="g68-7c-KF2"/>
+                        <outlet property="loadingView" destination="ZIi-Fo-uAg" id="r7L-yn-2W8"/>
+                        <outlet property="saveImageBtn" destination="1k0-Ke-V6e" id="7xk-PT-Khe"/>
+                        <outlet property="scrollView" destination="UvU-XX-KE7" id="IZj-JX-Ff4"/>
+                        <outlet property="spinner" destination="3AV-ht-xfb" id="379-eg-8QM"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="dkx-z0-nzr" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="-26.086956521739133" y="-44.196428571428569"/>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="secondarySystemBackgroundColor">
+            <color red="0.94901960784313721" green="0.94901960784313721" blue="0.96862745098039216" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemGreenColor">
+            <color red="0.20392156862745098" green="0.7803921568627451" blue="0.34901960784313724" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemIndigoColor">
+            <color red="0.34509803921568627" green="0.33725490196078434" blue="0.83921568627450982" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+        <systemColor name="systemTealColor">
+            <color red="0.35294117647058826" green="0.78431372549019607" blue="0.98039215686274506" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+    </resources>
+</document>
