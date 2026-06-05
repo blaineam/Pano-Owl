@@ -47,8 +47,7 @@ struct RootView: View {
         }
         .panoCover(isPresented: $showDemo) {
             NavigationStack {
-                Pano360View(image: DemoPanorama.equirect(), title: "Demo Panorama",
-                            initialPitchDegrees: 32)
+                Pano360View(image: DemoPanorama.equirect(), title: "Demo Panorama")
             }
         }
     }
