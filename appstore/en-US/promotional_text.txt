@@ -1,0 +1,1 @@
+Rebuilt from the ground up on Metal: guided capture, reliable stitching for any number of photos, true 360° equirectangular output, HDR, and an immersive in-app viewer.

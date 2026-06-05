@@ -1,0 +1,10 @@
+Pano Owl 2.0 is a complete rebuild.
+
+• Brand-new Metal stitching engine — faster, more reliable, and able to stitch huge high-resolution panoramas that wouldn't fit in memory before.
+• True 360° spherical (equirectangular) output with standard GPano metadata — view your panoramas immersively in the app, in web viewers, and on Apple Vision Pro.
+• Guided capture with motion targets, auto-capture, telephoto support, and on-device blur detection.
+• HDR exposure fusion, partial panoramas, and multi-panorama detection.
+• Straighten, drag-to-correct distortion, and adjustable crop. Turn a video into a panorama.
+• GPS + compass heading saved with every panorama.
+
+Thanks for flying with Pano Owl.

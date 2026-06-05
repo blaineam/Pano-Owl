@@ -1,0 +1,26 @@
+Pano Owl is the one-stop shop for panoramas — capture, stitch, correct, and view in immersive 360°. Rebuilt from the ground up on a modern Metal pipeline, it reliably combines any number of photos into a single seamless panorama while preserving the quality of your originals.
+
+GUIDED CAPTURE
+• On-screen motion guidance walks you through every frame, auto-capturing when you're on target.
+• Choose any lens — including telephoto — to capture super-fine detail.
+• On-device blur detection flags soft frames so you can re-shoot on the spot.
+• Capture now, stitch later. Location and compass heading are saved with your panorama.
+
+RELIABLE STITCHING
+• Planar, cylindrical, and true 360° spherical (equirectangular) projections.
+• Rotational (tripod/handheld pivot) and planar (flat scan) capture.
+• Partial panoramas and full 360 — stitch whatever arc you shoot.
+• HDR exposure fusion blends brackets into one perfectly exposed image.
+• Detect and stitch multiple separate panoramas from one mixed set of photos.
+• Memory-optimized engine stitches huge, high-resolution panoramas — far beyond what fits in memory.
+
+VIEW & SHARE
+• Immersive in-app 360 viewer — look around by dragging or moving your device.
+• Open any panorama from your photo library to view in 360.
+• Exports carry standard 360 metadata (GPano), so they render correctly in web viewers, the Photos app, and on Apple Vision Pro.
+
+PERFECT IT
+• Straighten the horizon, drag the corners to correct distortion, and fine-tune the crop.
+• Turn a video into a panorama — Pano Owl extracts the cleanest frames for you.
+
+Whether you're capturing a sweeping landscape, a full 360 of a room, or a gigapixel cityscape, Pano Owl makes it effortless.

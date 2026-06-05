@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pano Owl — Stitch any panorama, in 360</title>
+<meta name="description" content="Capture, stitch, correct, and view panoramas in immersive 360. Rebuilt on Metal.">
+<style>
+  :root { --violet:#5c29bd; --blue:#2948dc; --accent:#6b48dc; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         color: #f5f5fa; background: #0e0b1a; }
+  .hero { background: linear-gradient(135deg, var(--violet), var(--blue));
+          padding: 90px 24px 80px; text-align: center; }
+  .icon { width: 120px; height: 120px; border-radius: 27%; box-shadow: 0 12px 40px rgba(0,0,0,.45);
+          display: inline-block; vertical-align: middle; }
+  h1 { font-size: 3rem; margin: 24px 0 8px; letter-spacing: -.02em; }
+  .tag { font-size: 1.4rem; opacity: .92; }
+  .sub { opacity: .75; margin-top: 10px; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 56px 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 22px; }
+  .card { background: #181430; border: 1px solid #271f44; border-radius: 16px; padding: 22px; }
+  .card h3 { font-size: 1.15rem; margin-bottom: 8px; color: #cbb8ff; }
+  .card p { opacity: .82; font-size: .96rem; }
+  footer { text-align: center; opacity: .6; padding: 40px 24px; font-size: .9rem; }
+  a { color: #b9a4ff; }
+</style>
+</head>
+<body>
+  <header class="hero">
+    <img class="icon" src="../PanoOwl/Resources/Assets.xcassets/AppIcon.appiconset/icon_1024.png" alt="Pano Owl">
+    <h1>Pano Owl</h1>
+    <div class="tag">Stitch any panorama, in 360.</div>
+    <div class="sub">The one-stop shop for panoramas — rebuilt on Metal.</div>
+  </header>
+
+  <main class="wrap">
+    <div class="grid">
+      <div class="card"><h3>Guided capture</h3><p>Motion targets walk you through every frame and auto-capture when you're on point. Any lens, including telephoto. On-device blur detection catches soft shots.</p></div>
+      <div class="card"><h3>Reliable stitching</h3><p>Planar, cylindrical, and true 360° equirectangular. Rotational or flat-scan capture. Partial arcs to full sphere — any number of photos.</p></div>
+      <div class="card"><h3>Huge resolution, small memory</h3><p>An out-of-core tiled engine stitches gigapixel panoramas that wouldn't fit in memory — RAM stays bounded no matter the size.</p></div>
+      <div class="card"><h3>HDR &amp; multi-pano</h3><p>Fuse exposure brackets into one perfectly exposed image, and pull multiple separate panoramas out of one mixed set of photos.</p></div>
+      <div class="card"><h3>View in 360</h3><p>Look around your panoramas immersively in the app. Exports carry GPano metadata, so they render in web viewers, Photos, and on Apple Vision Pro.</p></div>
+      <div class="card"><h3>Perfect it</h3><p>Straighten the horizon, drag corners to fix distortion, adjust the crop — and turn a video into a panorama.</p></div>
+    </div>
+  </main>
+
+  <footer>
+    Pano Owl &middot; iOS &amp; iPadOS &middot; Built with a modern SwiftUI + Metal pipeline.
+  </footer>
+</body>
+</html>

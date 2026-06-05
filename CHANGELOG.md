@@ -121,9 +121,16 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   mixed import into connected components of the feature-match graph (union-find) and
   stitches each separately, saving them all. (Validated: two disjoint scenes → 2 panos.)
 
+### Step 7 — Ship polish (in progress)
+- App Store Connect metadata in-repo (`appstore/en-US/`): name, subtitle, keywords,
+  description, promo text, and 2.0 relaunch What's New.
+- GitHub Pages landing page (`docs/index.html`).
+
 ### Planned
-- Step 5 cont. — GSpherical/GPS metadata, persisted project history
+- Step 7 cont. — capture App Store screenshots (no-PII demo mode) via the shared
+  pipeline + ASC upload + submission (needs a device/sim run + ASC credentials)
 - Deghosting (seam-aware blending to remove moving objects at overlaps)
+- Native macOS target (engine is already platform-agnostic)
 - Step 4 — Capture assistant (motion guidance, blur detection, lenses, GPS/heading)
 - Step 5 — 360 viewer, Photos I/O, GPano/GSpherical/GPS metadata
 - Step 6 — Correction & crop UI + video-to-panorama

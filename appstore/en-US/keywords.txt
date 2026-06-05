@@ -1,0 +1,1 @@
+panorama,360,stitch,equirectangular,photo sphere,HDR,gigapixel,VR,pano,wide angle,landscape,virtual tour
