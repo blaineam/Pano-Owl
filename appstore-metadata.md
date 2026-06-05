@@ -6,34 +6,53 @@
 Pano Owl
 
 ## subtitle
-Stitch your DSLR Panoramas
+Stitch any panorama, in 360
 
 ## description
-Pano Owl is a simple iPhone application that allows you to quickly stitch your DSLR photos together quickly and easily into a beautiful Panorama.
+Pano Owl is the one-stop shop for panoramas — capture, stitch, correct, and view in immersive 360°. Rebuilt from the ground up on a modern Metal pipeline, it reliably combines any number of photos into a single seamless panorama while preserving the quality of your originals.
 
-It automatically scales down selected images based on a maximum output size. 
+GUIDED CAPTURE
+• On-screen motion guidance walks you through every frame, auto-capturing when you're on target.
+• Choose any lens — including telephoto — to capture super-fine detail.
+• On-device blur detection flags soft frames so you can re-shoot on the spot.
+• Capture now, stitch later. Location and compass heading are saved with your panorama.
 
-Simply grant access to your photos, select your photos and it will stitch the panorama together for you. 
+RELIABLE STITCHING
+• Planar, cylindrical, and true 360° spherical (equirectangular) projections.
+• Rotational (tripod/handheld pivot) and planar (flat scan) capture.
+• Partial panoramas and full 360 — stitch whatever arc you shoot.
+• HDR exposure fusion blends brackets into one perfectly exposed image.
+• Detect and stitch multiple separate panoramas from one mixed set of photos.
+• Memory-optimized engine stitches huge, high-resolution panoramas — far beyond what fits in memory.
 
-After selecting the different images to merge you can now instruct Pano Owl to apply a HDR merge or a Panorama Merge.
+VIEW & SHARE
+• Immersive in-app 360 viewer — look around by dragging or moving your device.
+• Open any panorama from your photo library to view in 360.
+• Exports carry standard 360 metadata (GPano), so they render correctly in web viewers, the Photos app, and on Apple Vision Pro.
 
-- Panorama will stitch your selected images together based on a minimum of 33% overlap.
-- HDR will align, tone map and even offer to normalize your various exposure images.
+PERFECT IT
+• Straighten the horizon, drag the corners to correct distortion, and fine-tune the crop.
+• Turn a video into a panorama — Pano Owl extracts the cleanest frames for you.
 
-With this you can now also HDR merge your DSLR photos too!
-
-It will also auto crop your raw panorama image to a rectangle that has no black edges. 
-
-If you are unhappy with the auto crop you can toggle it off by un-cropping it and saving the raw panorama. This allows you to have more control in editing it in other apps you may have on your device.
-
-The app automatically scales the output image to a size that can be safely handled by your current device. If your device is newer the resolution will likely be higher than running the app on an older device. For example a 14MP panorama can be exported on an iPhone 13 Pro Max. This scaling is necessary to ensure the app can operate within your device's hardware. The more images you select the longer the stitching process takes. Also make sure you use images that are exactly the same size and orientation. 
-
-It allows you to preview and save the rendered photo to your photos library. 
-
-It can also be used completely offline as no network traffic is needed for this app.
+Whether you're capturing a sweeping landscape, a full 360 of a room, or a gigapixel cityscape, Pano Owl makes it effortless.
 
 ## keywords
-dslr,pano,panoram,stitch,stitching,stitcher,photos,landscape,quick
+panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,pano,landscape,virtual tour
+
+## promotional_text
+Rebuilt from the ground up on Metal: guided capture, reliable stitching for any number of photos, true 360° equirectangular output, HDR, and an immersive in-app viewer.
+
+## whats_new
+Pano Owl 2.0 is a complete rebuild.
+
+• Brand-new Metal stitching engine — faster, more reliable, and able to stitch huge high-resolution panoramas that wouldn't fit in memory before.
+• True 360° spherical (equirectangular) output with standard GPano metadata — view your panoramas immersively in the app, in web viewers, and on Apple Vision Pro.
+• Guided capture with motion targets, auto-capture, telephoto support, and on-device blur detection.
+• HDR exposure fusion, partial panoramas, and multi-panorama detection.
+• Straighten, drag-to-correct distortion, and adjustable crop. Turn a video into a panorama.
+• GPS + compass heading saved with every panorama.
+
+Thanks for flying with Pano Owl.
 
 ## marketing_url
 https://wemiller.com/pano-owl/
