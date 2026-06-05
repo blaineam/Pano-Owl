@@ -125,7 +125,8 @@ struct PanoExporter {
 
     /// Compute the GPano CroppedArea/FullPano fields for an equirectangular band
     /// and embed them. Static so the out-of-core path can call it after encoding.
-    static func injectEquirectGPano(into url: URL, width: Int, height: Int, sphere: SphereInfo) throws {
+    static func injectEquirectGPano(into url: URL, width: Int, height: Int,
+                                    sphere: SphereInfo, heading: Double? = nil) throws {
         let fullW = Int((2 * Double.pi * sphere.scale).rounded())
         let fullH = Int((Double.pi * sphere.scale).rounded())
         let left = min(max(sphere.originX + fullW / 2, 0), max(fullW - width, 0))
@@ -136,8 +137,35 @@ struct PanoExporter {
             croppedAreaImageWidthPixels: width,
             croppedAreaImageHeightPixels: height,
             croppedAreaLeftPixels: left,
-            croppedAreaTopPixels: top)
+            croppedAreaTopPixels: top,
+            poseHeadingDegrees: heading)
         try injectGPano(meta, into: url)
+    }
+
+    /// Write GPS (lat/lon/alt) EXIF into the file. Reliable for HEIC/JPEG; PNG GPS
+    /// support is best-effort.
+    static func injectGPS(_ geo: PanoGeoTag, into url: URL) {
+        guard let lat = geo.latitude, let lon = geo.longitude,
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let type = CGImageSourceGetType(src),
+              let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
+        var gps: [CFString: Any] = [
+            kCGImagePropertyGPSLatitude: abs(lat),
+            kCGImagePropertyGPSLatitudeRef: lat >= 0 ? "N" : "S",
+            kCGImagePropertyGPSLongitude: abs(lon),
+            kCGImagePropertyGPSLongitudeRef: lon >= 0 ? "E" : "W",
+        ]
+        if let alt = geo.altitude {
+            gps[kCGImagePropertyGPSAltitude] = abs(alt)
+            gps[kCGImagePropertyGPSAltitudeRef] = alt >= 0 ? 0 : 1
+        }
+        if let h = geo.headingDegrees {
+            gps[kCGImagePropertyGPSImgDirection] = h
+            gps[kCGImagePropertyGPSImgDirectionRef] = "T"
+        }
+        guard let dst = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else { return }
+        CGImageDestinationAddImage(dst, image, [kCGImagePropertyGPSDictionary: gps] as CFDictionary)
+        CGImageDestinationFinalize(dst)
     }
 
     /// Embed GPano fields as XMP by re-encoding the file with image metadata.

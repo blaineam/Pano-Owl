@@ -149,7 +149,11 @@ struct CaptureView: View {
         let request = StitchRequest(
             images: cam.capturedURLs.map { PanoSourceImage(url: $0) },
             options: StitchOptions(projection: .spherical, geometry: .rotational),
-            outputDirectory: dir)
+            outputDirectory: dir,
+            geoTag: PanoGeoTag(latitude: cam.coordinate?.latitude,
+                               longitude: cam.coordinate?.longitude,
+                               altitude: cam.altitude,
+                               headingDegrees: cam.heading))
         do {
             let results = try await engine.stitch(request)
             guard let first = results.first else { errorText = "No panorama produced."; return }

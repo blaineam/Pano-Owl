@@ -81,14 +81,33 @@ public struct StitchOptions: Sendable, Codable, Equatable {
     }
 }
 
+/// Optional capture location/orientation written into the panorama (GPS EXIF +
+/// GPano pose) so web/Photos/AVP viewers orient it correctly.
+public struct PanoGeoTag: Sendable, Equatable {
+    public var latitude: Double?
+    public var longitude: Double?
+    public var altitude: Double?
+    public var headingDegrees: Double?
+    public init(latitude: Double? = nil, longitude: Double? = nil,
+                altitude: Double? = nil, headingDegrees: Double? = nil) {
+        self.latitude = latitude; self.longitude = longitude
+        self.altitude = altitude; self.headingDegrees = headingDegrees
+    }
+    public var isEmpty: Bool { latitude == nil && longitude == nil && altitude == nil && headingDegrees == nil }
+}
+
 /// A request to stitch one set of frames (which may resolve to multiple panoramas).
 public struct StitchRequest: Sendable {
     public var images: [PanoSourceImage]
     public var options: StitchOptions
     /// Where to write outputs. One file per detected panorama.
     public var outputDirectory: URL
-    public init(images: [PanoSourceImage], options: StitchOptions = .init(), outputDirectory: URL) {
-        self.images = images; self.options = options; self.outputDirectory = outputDirectory
+    /// Optional capture geo/orientation metadata to embed.
+    public var geoTag: PanoGeoTag
+    public init(images: [PanoSourceImage], options: StitchOptions = .init(),
+                outputDirectory: URL, geoTag: PanoGeoTag = .init()) {
+        self.images = images; self.options = options
+        self.outputDirectory = outputDirectory; self.geoTag = geoTag
     }
 }
 

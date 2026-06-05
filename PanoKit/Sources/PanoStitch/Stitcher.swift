@@ -136,7 +136,11 @@ public struct Stitcher: Sendable {
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
         _ = try compositor.composite(footprints: footprints, canvasW: canvasW, canvasH: canvasH,
                                      bitDepth: request.options.bitDepth, to: outURL)
-        if let sphere { try? writeGPano(outURL, width: canvasW, height: canvasH, sphere: sphere) }
+        if let sphere {
+            try? PanoExporter.injectEquirectGPano(into: outURL, width: canvasW, height: canvasH,
+                                                  sphere: sphere, heading: request.geoTag.headingDegrees)
+        }
+        if !request.geoTag.isEmpty { PanoExporter.injectGPS(request.geoTag, into: outURL) }
 
         report(.export, 1.0, "Done")
         return [PanoResult(outputURL: outURL, pixelWidth: canvasW, pixelHeight: canvasH,
@@ -247,12 +251,6 @@ public struct Stitcher: Sendable {
             minX = min(minX, x); minY = min(minY, y); maxX = max(maxX, x); maxY = max(maxY, y) }
         let x0 = Int(minX.rounded(.down)), y0 = Int(minY.rounded(.down))
         return (x0, y0, max(1, Int(maxX.rounded(.up)) - x0), max(1, Int(maxY.rounded(.up)) - y0))
-    }
-
-    private func writeGPano(_ url: URL, width: Int, height: Int, sphere: PanoExporter.SphereInfo) throws {
-        // Reuse the exporter's GPano injection (no pixel re-decode needed beyond
-        // ImageIO's metadata rewrite).
-        try PanoExporter.injectEquirectGPano(into: url, width: width, height: height, sphere: sphere)
     }
 
     private func validate(_ request: StitchRequest) throws {

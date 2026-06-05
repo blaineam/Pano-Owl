@@ -101,7 +101,10 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   keyframes (oversample → variance-of-Laplacian sharpness → keep the sharpest per
   window), then stitches them like any other frame set.
 
-### Step 5 — In-app 360 viewer + Photos import (in progress)
+### Step 5 — In-app 360 viewer + Photos import + metadata
+- **GPS + compass heading + altitude** embedded into exports (EXIF GPS dictionary +
+  GPano `PoseHeadingDegrees`), plumbed from the capture assistant, so panoramas
+  carry their capture location/orientation. Round-trip tested.
 - **Immersive 360 viewer**: equirectangular panoramas mapped onto a sphere with
   the camera at the centre (SceneKit), drag or device-motion (gyro) look-around.
   Works for full 360 and partial bands.
