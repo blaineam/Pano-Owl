@@ -65,7 +65,8 @@ final class CorrectionModel {
     }
 
     private func apply(to cg: CGImage) -> PlatformImage? {
-        let bent = correction.bend(cg)   // CoreGraphics horizon-arch warp, before the CI chain
+        let oriented = correction.reorient(cg)   // 360 sphere reorientation (no-op if 2D)
+        let bent = correction.bend(oriented)     // CoreGraphics horizon-arch warp, before the CI chain
         let out = correction.apply(to: CIImage(cgImage: bent))
         guard let result = context.createCGImage(out, from: out.extent) else { return nil }
         #if os(iOS)

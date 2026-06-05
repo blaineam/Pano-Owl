@@ -50,6 +50,7 @@ struct CaptureView: View {
             ZStack {
                 // Guidance reticle: center crosshair + the next target ring.
                 reticle(in: geo.size)
+                levelIndicator(in: geo.size)
 
                 VStack {
                     statusBar
@@ -77,6 +78,21 @@ struct CaptureView: View {
                     .animation(.easeOut(duration: 0.15), value: offset)
             }
         }
+    }
+
+    /// A spirit-level horizon line: rotates with device roll and snaps green when
+    /// you're within ~1.5° of level — friendly "steer it level" guidance.
+    private func levelIndicator(in size: CGSize) -> some View {
+        let level = abs(cam.roll) < 1.5
+        return Rectangle()
+            .fill(level ? Color.green : .white.opacity(0.7))
+            .frame(width: size.width * 0.5, height: 2)
+            .overlay(alignment: .center) {
+                Circle().fill(level ? Color.green : .white.opacity(0.7)).frame(width: 6, height: 6)
+            }
+            .rotationEffect(.degrees(-cam.roll))
+            .animation(.easeOut(duration: 0.12), value: cam.roll)
+            .allowsHitTesting(false)
     }
 
     private var statusBar: some View {
@@ -110,7 +126,15 @@ struct CaptureView: View {
                 .frame(maxWidth: 260)
             }
 
+            Picker("Shape", selection: Binding(get: { cam.shape }, set: { cam.setShape($0) })) {
+                ForEach(CameraController.Shape.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented).frame(maxWidth: 260)
+
             Toggle("Auto-capture when steady", isOn: $cam.autoCapture)
+                .tint(.green).frame(maxWidth: 260).foregroundStyle(.white)
+            Toggle("Lock exposure & focus", isOn: Binding(get: { cam.settingsLocked },
+                                                          set: { cam.setSettingsLocked($0) }))
                 .tint(.green).frame(maxWidth: 260).foregroundStyle(.white)
 
             HStack {

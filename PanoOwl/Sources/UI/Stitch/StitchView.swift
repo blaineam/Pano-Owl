@@ -226,7 +226,9 @@ struct StitchView: View {
         }
         .panoCover(isPresented: $showAdjust) {
             if let img = model.resultImage {
-                CorrectionView(image: img) { corrected in model.applyCorrected(corrected) }
+                CorrectionView(image: img, isSpherical: model.options.projection == .spherical) { corrected in
+                    model.applyCorrected(corrected)
+                }
             }
         }
     }

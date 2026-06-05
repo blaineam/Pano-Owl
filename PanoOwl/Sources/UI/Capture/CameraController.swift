@@ -64,6 +64,30 @@ final class CameraSession: NSObject, @unchecked Sendable {
 
     func stop() { queue.async { [self] in if session.isRunning { session.stopRunning() } } }
 
+    /// Lock exposure, white balance, and focus at their current (auto-metered)
+    /// values so every frame of the pano matches — the single biggest win for
+    /// reliable stitching. Call once the preview has settled.
+    func lockForPanorama() {
+        queue.async { [self] in
+            guard let dev = device, (try? dev.lockForConfiguration()) != nil else { return }
+            if dev.isExposureModeSupported(.locked) { dev.exposureMode = .locked }
+            if dev.isWhiteBalanceModeSupported(.locked) { dev.whiteBalanceMode = .locked }
+            if dev.isFocusModeSupported(.locked) { dev.focusMode = .locked }
+            dev.unlockForConfiguration()
+        }
+    }
+
+    /// Return to continuous auto (if the user unlocks).
+    func unlockSettings() {
+        queue.async { [self] in
+            guard let dev = device, (try? dev.lockForConfiguration()) != nil else { return }
+            if dev.isExposureModeSupported(.continuousAutoExposure) { dev.exposureMode = .continuousAutoExposure }
+            if dev.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { dev.whiteBalanceMode = .continuousAutoWhiteBalance }
+            if dev.isFocusModeSupported(.continuousAutoFocus) { dev.focusMode = .continuousAutoFocus }
+            dev.unlockForConfiguration()
+        }
+    }
+
     @discardableResult
     private func addInput(_ type: AVCaptureDevice.DeviceType) -> Bool {
         guard let dev = AVCaptureDevice.default(type, for: .video, position: .back),
@@ -115,10 +139,17 @@ final class CameraController: NSObject {
         }
     }
 
+    /// Capture coverage: a single level row (most common — a horizontal pano you can
+    /// end whenever, no full 360 required) or a full multi-row sphere.
+    enum Shape: String, CaseIterable, Identifiable { case levelRow = "Level Row", sphere = "Sphere"; var id: String { rawValue } }
+
     var authorized = false
     var running = false
     var yaw = 0.0
     var pitch = 0.0
+    var roll = 0.0                       // device roll (deg) — drives the level indicator
+    var settingsLocked = true            // lock AE/AWB/focus at start for matched frames
+    var shape: Shape = .levelRow
     var guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
                                                      horizontalFOV: 65, verticalFOV: 48, horizontalSweep: 360))
     var capturedURLs: [URL] = []
@@ -155,6 +186,8 @@ final class CameraController: NSObject {
     private var cooldownFrames = 0       // brief auto-capture pause after a shot
     private var capturing = false
     private var sceneBaseline = 0.0
+    private var blurAttempts: [Int: Int] = [:]   // per-target re-shoot count
+    private let maxBlurAttempts = 3              // …then accept whatever we can get
     private let captureDir: URL = {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("PanoCapture-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -192,19 +225,36 @@ final class CameraController: NSObject {
         availableLenses = lenses.isEmpty ? [.wide] : lenses
         running = true
         rebuildPlan(fov: fov)
+        if settingsLocked { cam.lockForPanorama() }   // match every frame's AE/AWB/focus
     }
 
     func selectLens(_ lens: Lens) {
         currentLens = lens
         cam.selectLens(lens.deviceType) { [weak self] fov in
-            Task { @MainActor in self?.rebuildPlan(fov: fov) }
+            Task { @MainActor in
+                self?.rebuildPlan(fov: fov)
+                if self?.settingsLocked == true { self?.cam.lockForPanorama() }
+            }
         }
     }
 
+    /// Toggle exposure/focus lock (locked = matched frames; unlocked = re-meter).
+    func setSettingsLocked(_ locked: Bool) {
+        settingsLocked = locked
+        locked ? cam.lockForPanorama() : cam.unlockSettings()
+    }
+
+    func setShape(_ s: Shape) { shape = s; rebuildPlan(fov: lastFOV); reset() }
+    private var lastFOV = 65.0
+
     private func rebuildPlan(fov: Double) {
+        lastFOV = fov
+        // Level row = a single horizontal sweep (finish whenever); Sphere = stacked
+        // rows covering ±verticalSweep.
+        let verticalSweep = shape == .sphere ? fov * 1.5 : 0
         guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
                                                      horizontalFOV: fov, verticalFOV: fov * 0.75,
-                                                     horizontalSweep: 360))
+                                                     horizontalSweep: 360, verticalSweep: verticalSweep))
         aimTargetID = nil
     }
 
@@ -223,8 +273,9 @@ final class CameraController: NSObject {
         motion.deviceMotionUpdateInterval = 1.0 / 30.0
         motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] m, _ in
             guard let self, let a = m?.attitude else { return }
-            let yawDeg = a.yaw * 180 / .pi, pitchDeg = a.pitch * 180 / .pi
+            let yawDeg = a.yaw * 180 / .pi, pitchDeg = a.pitch * 180 / .pi, rollDeg = a.roll * 180 / .pi
             MainActor.assumeIsolated {   // CoreMotion delivers on the main thread
+                self.roll = rollDeg
                 if self.startYaw == nil { self.startYaw = yawDeg; self.smoothedYaw = nil }
                 let rel = self.guidance.wrapDegrees(yawDeg - (self.startYaw ?? 0))
                 // Pan speed (deg/frame) from the RAW samples, before smoothing.
@@ -292,21 +343,30 @@ final class CameraController: NSObject {
 
         let sharp = BlurDetector.sharpness(of: cg)
         sceneBaseline = sceneBaseline == 0 ? sharp : (sceneBaseline * 0.7 + sharp * 0.3)
-        if !FrameQuality.confidence(sharpness: sharp, baseline: sceneBaseline).isAcceptable {
-            lastWasBlurry = true
-            cooldownFrames = 10
-            statusText = "That frame looked blurry — hold steadier and try again."
-            return
+        let acceptable = FrameQuality.confidence(sharpness: sharp, baseline: sceneBaseline).isAcceptable
+        if !acceptable {
+            let attempts = (blurAttempts[targetID] ?? 0) + 1
+            // Re-shoot a soft frame a few times… then accept the best we can get so the
+            // user is never blocked on one stubborn spot.
+            if attempts < maxBlurAttempts {
+                blurAttempts[targetID] = attempts
+                lastWasBlurry = true
+                cooldownFrames = 10
+                statusText = "Soft focus — retrying (\(attempts)/\(maxBlurAttempts))…"
+                return
+            }
         }
-        lastWasBlurry = false
+        blurAttempts[targetID] = nil
+        lastWasBlurry = !acceptable
         cooldownFrames = 18   // brief pause so the next target doesn't instantly fire
         let url = captureDir.appendingPathComponent("frame-\(targetID)-\(UUID().uuidString).heic")
         do {
             try data.write(to: url)
             capturedURLs.append(url)
             guidance.markCaptured(targetID)
+            let soft = acceptable ? "" : " (soft — kept anyway)"
             statusText = guidance.isComplete ? "All frames captured — ready to stitch."
-                                             : "Captured \(guidance.capturedCount)/\(guidance.total)"
+                                             : "Captured \(guidance.capturedCount)/\(guidance.total)\(soft)"
         } catch { statusText = "Couldn't save the frame." }
     }
 
@@ -317,6 +377,7 @@ final class CameraController: NSObject {
         smoothedYaw = nil
         prevYaw = nil
         cooldownFrames = 0
+        blurAttempts.removeAll()
         aimTargetID = nil
         lastWasBlurry = false
     }

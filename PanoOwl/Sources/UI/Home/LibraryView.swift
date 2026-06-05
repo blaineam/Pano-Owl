@@ -254,7 +254,7 @@ private struct PanoWorkbench: View {
             #endif
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             .panoCover(isPresented: $showEdit) {
-                CorrectionView(image: current) { edited in current = edited; saved = false }
+                CorrectionView(image: current, isSpherical: looksSpherical) { edited in current = edited; saved = false }
             }
             .panoCover(isPresented: $show360) {
                 NavigationStack { Pano360View(image: current, title: "Panorama") }

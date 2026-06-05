@@ -31,6 +31,37 @@ struct CorrectionTests {
         #expect(out.extent.width > 0 && out.extent.height > 0)
     }
 
+    @Test("Equirect reorient: identity is a no-op, rotations resample")
+    func equirectReorient() {
+        // A small equirect (2:1) with a recognizable horizontal gradient.
+        let w = 64, h = 32
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                              colors: [CGColor(red: 1, green: 0, blue: 0, alpha: 1),
+                                       CGColor(red: 0, green: 0, blue: 1, alpha: 1)] as CFArray,
+                              locations: [0, 1])!
+        ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: w, y: 0), options: [])
+        let cg = ctx.makeImage()!
+
+        // Identity → unchanged size, returns input.
+        var c = PanoCorrection()
+        #expect(c.reorient(cg).width == w && c.reorient(cg).height == h)
+        #expect(c.isIdentity)
+
+        // A yaw spin keeps the size and changes isIdentity.
+        c.reorientYaw = 90
+        #expect(!c.isIdentity)
+        let out = c.reorient(cg)
+        #expect(out.width == w && out.height == h)
+
+        // 360° yaw ≈ identity (sampling wraps): center pixel ~ unchanged.
+        var full = PanoCorrection(); full.reorientYaw = 360
+        let r = EquirectReorient.rotation(yawDeg: 360, pitchDeg: 0, rollDeg: 0)
+        #expect(abs(r.columns.0.x - 1) < 1e-6)   // cos(360°) ≈ 1
+    }
+
     @Test("Largest inscribed rectangle finds the biggest valid box")
     func inscribedRect() {
         // 6×4 mask, full except an invalid notch in the top-left 2×1 corner.

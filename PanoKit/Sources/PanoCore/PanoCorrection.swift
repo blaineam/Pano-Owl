@@ -21,6 +21,13 @@ public struct PanoCorrection: Sendable, Equatable {
     /// be aimed at the actual horizon feature rather than the geometric middle.
     public var horizonBendCenter: Float = 0.5
 
+    /// Equirectangular reorientation (degrees) — only meaningful for 360 panoramas.
+    /// Yaw spins / sets north, pitch lifts the horizon, roll levels a tilted horizon.
+    /// Resamples the viewing sphere (see `EquirectReorient`), unlike the flat tools.
+    public var reorientYaw: Double = 0
+    public var reorientPitch: Double = 0
+    public var reorientRoll: Double = 0
+
     /// Per-corner pull, normalized to image size, in (TL, TR, BR, BL) order.
     /// +x pulls right, +y pulls up (image space). Zero = no perspective change.
     public var cornerOffsets: [CGPoint] = [.zero, .zero, .zero, .zero]
@@ -36,6 +43,13 @@ public struct PanoCorrection: Sendable, Equatable {
     public var isIdentity: Bool {
         straightenRadians == 0 && horizonBend == 0 && cornerOffsets.allSatisfy { $0 == .zero }
             && cropLeft == 0 && cropTop == 0 && cropRight == 0 && cropBottom == 0
+            && reorientYaw == 0 && reorientPitch == 0 && reorientRoll == 0
+    }
+
+    /// Apply the equirectangular reorientation to a CGImage (360 panos only). No-op
+    /// when there's no reorientation. Runs before the flat correction chain.
+    public func reorient(_ cg: CGImage) -> CGImage {
+        EquirectReorient.apply(cg, yawDeg: reorientYaw, pitchDeg: reorientPitch, rollDeg: reorientRoll) ?? cg
     }
 
     /// Vertical displacement (in pixels, +up) of the horizon arch at normalized

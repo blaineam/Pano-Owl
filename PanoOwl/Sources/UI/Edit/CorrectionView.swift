@@ -7,6 +7,7 @@ import PanoCore
 struct CorrectionView: View {
     @State private var model: CorrectionModel
     let onApply: (PlatformImage) -> Void
+    private let isSpherical: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Mode = .straighten
     @State private var zoom: CGFloat = 1
@@ -15,21 +16,20 @@ struct CorrectionView: View {
     @GestureState private var dragPan: CGSize = .zero
 
     enum Mode: String, CaseIterable, Identifiable {
-        case straighten = "Straighten", distort = "Distort", perspective = "Perspective", crop = "Crop"
+        case reorient = "Reorient", straighten = "Straighten", distort = "Distort", perspective = "Perspective", crop = "Crop"
         var id: String { rawValue }
-        var icon: String {
-            switch self {
-            case .straighten: return "level"
-            case .distort: return "wave.3.forward"
-            case .perspective: return "skew"
-            case .crop: return "crop"
-            }
-        }
     }
 
-    init(image: PlatformImage, onApply: @escaping (PlatformImage) -> Void) {
+    /// Reorient is a 360-only sphere operation; the rest are the flat tools.
+    private var modes: [Mode] {
+        isSpherical ? Mode.allCases : Mode.allCases.filter { $0 != .reorient }
+    }
+
+    init(image: PlatformImage, isSpherical: Bool = false, onApply: @escaping (PlatformImage) -> Void) {
         _model = State(initialValue: CorrectionModel(image: image))
+        self.isSpherical = isSpherical
         self.onApply = onApply
+        _mode = State(initialValue: isSpherical ? .reorient : .straighten)
     }
 
     var body: some View {
@@ -138,10 +138,25 @@ struct CorrectionView: View {
     private var controls: some View {
         VStack(spacing: 14) {
             Picker("Mode", selection: $mode) {
-                ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(modes) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
 
             switch mode {
+            case .reorient:
+                Text("Rotate the 360° sphere — spin, lift the horizon, or level a tilt.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                labeledSlider("Spin", value: Binding(
+                    get: { model.correction.reorientYaw },
+                    set: { model.correction.reorientYaw = $0 }), range: -180...180)
+                labeledSlider("Horizon", value: Binding(
+                    get: { model.correction.reorientPitch },
+                    set: { model.correction.reorientPitch = $0 }), range: -45...45)
+                labeledSlider("Level", value: Binding(
+                    get: { model.correction.reorientRoll },
+                    set: { model.correction.reorientRoll = $0 }), range: -45...45)
+                Button("Reset reorientation") {
+                    model.correction.reorientYaw = 0; model.correction.reorientPitch = 0; model.correction.reorientRoll = 0
+                }.buttonStyle(.bordered)
             case .straighten:
                 labeledSlider("Angle", value: Binding(
                     get: { Double(model.correction.straightenRadians) },

@@ -144,6 +144,22 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Capture reliability + 360 reorientation (round 7)
+- **Locked exposure/focus capture**: AE, white balance, and focus are now locked at
+  capture start (toggle in the capture UI) so every frame matches — the single
+  biggest win for reliable stitching.
+- **Re-shoot then accept**: a soft/blurry frame is retried a few times, then kept
+  anyway so one stubborn spot never blocks you. Status shows "(soft — kept anyway)".
+- **Level guidance for non-360 panos**: a spirit-level horizon line snaps green when
+  you're within ~1.5° of level, helping you steer a clean horizontal pan. A **Level
+  Row / Sphere** shape picker — a level row is a horizontal pano you can finish
+  whenever (no full 360 required); Sphere stacks rows for full coverage.
+- **360 reorientation editor (NEW, different from the flat tools)**: for
+  equirectangular panoramas, an **Adjust → Reorient** tab rotates the *viewing
+  sphere* — Spin (set north), Horizon (lift/drop), Level (fix a tilt) — resampling
+  the 360 correctly so the seam/zenith/nadir move right. Pure `EquirectReorient`
+  (unit-tested); only shown for spherical panos.
+
 ### Unlock large / gigapixel panoramas (round 6c)
 - **Removed the artificial 8000-px output cap.** The absolute safety cap is now
   32000 px (≈ hundreds of megapixels → gigapixel), and per-frame detail cap raised
