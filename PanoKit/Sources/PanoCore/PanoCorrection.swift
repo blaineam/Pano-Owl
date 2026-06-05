@@ -76,6 +76,19 @@ public struct PanoCorrection: Sendable, Equatable {
 
     /// Apply the correction, returning an origin-normalized CIImage.
     public func apply(to input: CIImage) -> CIImage {
+        var ci = applyGeometry(to: input)
+        let e = ci.extent
+        let l = e.width * cropLeft, r = e.width * cropRight
+        let t = e.height * cropTop, b = e.height * cropBottom
+        let rect = CGRect(x: e.minX + l, y: e.minY + b,
+                          width: max(1, e.width - l - r), height: max(1, e.height - t - b))
+        ci = ci.cropped(to: rect)
+        return ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX, y: -ci.extent.minY))
+    }
+
+    /// Straighten + perspective only (no crop) — the geometry whose valid-pixel
+    /// region the auto-inscribe crop measures.
+    public func applyGeometry(to input: CIImage) -> CIImage {
         var ci = input
 
         if straightenRadians != 0 {
@@ -95,13 +108,6 @@ public struct PanoCorrection: Sendable, Equatable {
                 "inputBottomLeft": corner(CGPoint(x: e.minX, y: e.minY), cornerOffsets[3]),
             ])
         }
-
-        let e = ci.extent
-        let l = e.width * cropLeft, r = e.width * cropRight
-        let t = e.height * cropTop, b = e.height * cropBottom
-        let rect = CGRect(x: e.minX + l, y: e.minY + b,
-                          width: max(1, e.width - l - r), height: max(1, e.height - t - b))
-        ci = ci.cropped(to: rect)
-        return ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX, y: -ci.extent.minY))
+        return ci
     }
 }

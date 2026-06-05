@@ -31,6 +31,32 @@ struct CorrectionTests {
         #expect(out.extent.width > 0 && out.extent.height > 0)
     }
 
+    @Test("Largest inscribed rectangle finds the biggest valid box")
+    func inscribedRect() {
+        // 6×4 mask, full except an invalid notch in the top-left 2×1 corner.
+        let w = 6, h = 4
+        var mask = [Bool](repeating: true, count: w * h)
+        mask[0] = false; mask[1] = false                 // top row, two invalid cells
+        let r = InscribedRect.largest(mask: mask, width: w, height: h)
+        #expect(r != nil)
+        // Biggest solid box is rows 1–3 full width (6×3 = 18) — beats the 4-wide top band.
+        #expect(r?.height == 3 && r?.width == 6, "got \(String(describing: r))")
+        #expect(r?.y == 1)
+    }
+
+    @Test("Inscribed rectangle is nil for an empty mask")
+    func inscribedEmpty() {
+        #expect(InscribedRect.largest(mask: [Bool](repeating: false, count: 9), width: 3, height: 3) == nil)
+    }
+
+    @Test("applyGeometry leaves the crop out (full extent preserved)")
+    func geometryNoCrop() {
+        var c = PanoCorrection()
+        c.cropLeft = 0.3; c.cropRight = 0.3
+        let g = c.applyGeometry(to: img)
+        #expect(g.extent.width == 400)   // crop not applied by applyGeometry
+    }
+
     @Test("Horizon bend arches at center, anchored at edges, sign follows amplitude")
     func horizonBendCurve() {
         var c = PanoCorrection()

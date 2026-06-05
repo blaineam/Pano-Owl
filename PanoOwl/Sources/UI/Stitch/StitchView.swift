@@ -163,11 +163,7 @@ struct StitchView: View {
     private var resultView: some View {
         VStack(spacing: 0) {
             if let image = model.resultImage {
-                ScrollView([.horizontal, .vertical]) {
-                    Image(platformImage: image)
-                        .resizable().scaledToFit()
-                        .frame(minWidth: 320)
-                }
+                ZoomableImageView(image: image)
             }
             VStack(spacing: 12) {
                 Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px"

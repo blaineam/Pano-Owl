@@ -144,6 +144,15 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Viewer + crop (round 5)
+- **Zoomable panorama viewer**: results and opened panoramas now show in a viewer
+  that aspect-fits the image, then supports **pinch-to-zoom (1–12×), drag-to-pan,
+  and double-tap** to toggle — replacing the old scroll-only preview.
+- **Auto-inscribe crop**: the Crop tab has an "Auto-inscribe largest area" button
+  that finds the **largest solid rectangle of real image data** inside the stitched
+  panorama (after straighten/distort/perspective) and sets the crop to it — trimming
+  the transparent borders a warp leaves. Algorithm in `InscribedRect` (unit-tested).
+
 ### Capture & stitch robustness (round 4)
 - **Lens switching now works (0.5× / Tele).** `addInput` checked `canAddInput`
   while the old lens was still attached — which always fails, so switching silently

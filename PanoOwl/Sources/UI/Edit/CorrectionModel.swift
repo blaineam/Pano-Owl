@@ -32,6 +32,38 @@ final class CorrectionModel {
         return apply(to: cg)
     }
 
+    /// Auto-crop to the **largest rectangle of real image data** — finds the biggest
+    /// solid box inside the stitched panorama's valid (non-transparent) pixels,
+    /// after the current straighten/distort/perspective, and sets the crop insets.
+    func autoInscribe() {
+        guard let base = fullImage.cgImageValue else { return }
+        let bent = correction.bend(base)
+        let geom = correction.applyGeometry(to: CIImage(cgImage: bent))
+        guard let geomCG = context.createCGImage(geom, from: geom.extent),
+              let small = Self.downscale(geomCG, maxDimension: 700) else { return }
+
+        let w = small.width, h = small.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let bmp = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: bmp) else { return }
+        ctx.translateBy(x: 0, y: CGFloat(h)); ctx.scaleBy(x: 1, y: -1)   // row 0 = top
+        ctx.draw(small, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        var mask = [Bool](repeating: false, count: w * h)
+        for i in 0..<(w * h) { mask[i] = px[i * 4 + 3] > 24 }   // opaque = real data
+
+        guard let rect = InscribedRect.largest(mask: mask, width: w, height: h),
+              rect.width > 4, rect.height > 4 else { return }
+        var c = correction
+        c.cropLeft = Double(rect.x) / Double(w)
+        c.cropRight = Double(w - (rect.x + rect.width)) / Double(w)
+        c.cropTop = Double(rect.y) / Double(h)
+        c.cropBottom = Double(h - (rect.y + rect.height)) / Double(h)
+        correction = c
+    }
+
     private func apply(to cg: CGImage) -> PlatformImage? {
         let bent = correction.bend(cg)   // CoreGraphics horizon-arch warp, before the CI chain
         let out = correction.apply(to: CIImage(cgImage: bent))

@@ -224,9 +224,7 @@ private struct PanoWorkbench: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ScrollView([.horizontal, .vertical]) {
-                    Image(platformImage: current).resizable().scaledToFit().frame(minWidth: 320)
-                }
+                ZoomableImageView(image: current)
                 HStack {
                     Button { showEdit = true } label: {
                         Label("Edit", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity).padding(.vertical, 6)

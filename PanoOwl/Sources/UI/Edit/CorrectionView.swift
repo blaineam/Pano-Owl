@@ -166,6 +166,15 @@ struct CorrectionView: View {
                     model.correction.cornerOffsets = [.zero, .zero, .zero, .zero]
                 }.buttonStyle(.bordered)
             case .crop:
+                HStack {
+                    Button { model.autoInscribe() } label: {
+                        Label("Auto-inscribe largest area", systemImage: "rectangle.dashed")
+                    }.buttonStyle(.borderedProminent)
+                    Button("Reset") {
+                        model.correction.cropLeft = 0; model.correction.cropRight = 0
+                        model.correction.cropTop = 0; model.correction.cropBottom = 0
+                    }.buttonStyle(.bordered)
+                }
                 cropSlider("Left", \.cropLeft)
                 cropSlider("Right", \.cropRight)
                 cropSlider("Top", \.cropTop)
