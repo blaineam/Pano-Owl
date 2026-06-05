@@ -19,9 +19,18 @@ public struct Stitcher: Sendable {
     /// used for feature matching, never for the output pixels. Kept modest because
     /// registration holds every frame at once (peak ∝ frames × this²).
     public var registrationMaxLongSide: Int = 1200
-    /// Per-frame full-res cap (Metal 2D texture limit). The panorama itself is
-    /// unbounded; this only bounds a single source frame.
-    public var fullFrameCap: Int = 16384
+    /// Per-frame full-res cap. Kept well below the 16384 Metal limit so a multi-
+    /// frame stitch stays inside the in-memory budget (and doesn't spew gigabytes of
+    /// warped-footprint scratch to disk — which got the app jetsam-killed for disk
+    /// writes). 6000 px/frame is plenty for a stitched panorama.
+    public var fullFrameCap: Int = 6000
+    /// Cap on a full-360 panorama's circumference (px). Bounds the canvas so a 360
+    /// fits the in-memory budget; partial panos are usually smaller anyway.
+    public var maxPanoCircumference: Double = 8000
+    /// Composite entirely in RAM (no scratch temp files, encode straight from
+    /// memory) when (footprints + canvas) bytes are within this budget. Above it,
+    /// fall back to the disk-streaming out-of-core path.
+    public var inMemoryBudgetBytes: Int = 800_000_000
     /// Out-of-core compositor tile size + warp chunk size (peak RAM ∝ these²,
     /// independent of panorama resolution). Tunable for tests / device budgets.
     public var compositorTileSize: Int = 1024
@@ -111,6 +120,7 @@ public struct Stitcher: Sendable {
         var sphere: PanoExporter.SphereInfo?
         var canvasW = 0, canvasH = 0
         var footprints: [OutOfCoreCompositor.Footprint] = []
+        var inMemory = false
 
         if wantsProjection, let reg = registration, reg.hasCameraGeometry,
            let proj = try? projectionFootprints(ctx: ctx, ingest: ingest, compositor: compositor,
@@ -121,7 +131,8 @@ public struct Stitcher: Sendable {
                                                  rawScale: reg.warpedImageScale,
                                                  deghost: request.options.deghost,
                                                  workDir: workDir, report: report) {
-            footprints = proj.footprints; canvasW = proj.w; canvasH = proj.h; sphere = proj.sphere
+            footprints = proj.footprints; canvasW = proj.w; canvasH = proj.h
+            sphere = proj.sphere; inMemory = proj.inMemory
         } else {
             let plan = try planarFootprints(ingest: ingest, compositor: compositor,
                                             urls: usedIdx.map { urls[$0] },
@@ -130,13 +141,14 @@ public struct Stitcher: Sendable {
                                             fullSizes: fullSizes, fScales: fScales,
                                             deghost: request.options.deghost,
                                             workDir: workDir, report: report)
-            footprints = plan.footprints; canvasW = plan.w; canvasH = plan.h
+            footprints = plan.footprints; canvasW = plan.w; canvasH = plan.h; inMemory = plan.inMemory
         }
 
         guard canvasW > 0, canvasH > 0, !footprints.isEmpty else { throw PanoError.needMoreImages }
 
-        // Compose tile-by-tile + stream-encode.
+        // Compose tile-by-tile (RAM-only when it fits the budget; else stream-encode).
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
+        compositor.inMemory = inMemory
         _ = try compositor.composite(footprints: footprints, canvasW: canvasW, canvasH: canvasH,
                                      bitDepth: request.options.bitDepth, to: outURL)
         if let sphere {
@@ -172,7 +184,7 @@ public struct Stitcher: Sendable {
                                   regSizes: [(Int, Int)], fullSizes: [(w: Int, h: Int)],
                                   fScales: [Double], deghost: Bool, workDir: URL,
                                   report: (StitchProgress.Stage, Double, String?) -> Void)
-        throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int) {
+        throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int, inMemory: Bool) {
         let exponent: Float = deghost ? 6 : 1
         // Wide feather ramp (∝ frame size) so exposure differences cross-fade over a
         // band instead of leaving a hard seam line.
@@ -190,17 +202,29 @@ public struct Stitcher: Sendable {
         let maxX = rects.map { $0.x + $0.w }.max()!, maxY = rects.map { $0.y + $0.h }.max()!
         let canvasW = maxX - minX, canvasH = maxY - minY
 
+        var c = compositor
+        c.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
+
         var footprints: [OutOfCoreCompositor.Footprint] = []
         for i in 0..<urls.count {
             report(.warp, 0.4 + 0.35 * Double(i) / Double(urls.count), "Warping frame \(i + 1)/\(urls.count)")
             let full = try ingest.loadFullTexture(url: urls[i], cap: fullFrameCap)
             let fp = (x: rects[i].x - minX, y: rects[i].y - minY, w: rects[i].w, h: rects[i].h)
             let tmp = workDir.appendingPathComponent("fp\(i).raw16")
-            footprints.append(try compositor.warpHomography(
+            footprints.append(try c.warpHomography(
                 source: full.texture, hInv: fullH[i].inverse, footprint: fp,
                 srcW: full.width, srcH: full.height, feather: feather, weightExponent: exponent, to: tmp))
         }
-        return (footprints, canvasW, canvasH)
+        return (footprints, canvasW, canvasH, c.inMemory)
+    }
+
+    /// True when warped footprints + the output canvas fit the in-memory budget, so
+    /// the compositor can keep everything in RAM and write only the final image.
+    private func fitsInMemory(footprints: [(x: Int, y: Int, w: Int, h: Int)],
+                              canvasW: Int, canvasH: Int) -> Bool {
+        let fpBytes = footprints.reduce(0) { $0 + $1.w * $1.h * 8 }
+        let canvasBytes = canvasW * canvasH * 8
+        return (fpBytes + canvasBytes) <= inMemoryBudgetBytes
     }
 
     // MARK: - Projection footprints (equirectangular / cylindrical, out-of-core)
@@ -210,12 +234,14 @@ public struct Stitcher: Sendable {
                                       fullSizes: [(w: Int, h: Int)], fScale: Double,
                                       projection: PanoProjection, rawScale: Double, deghost: Bool, workDir: URL,
                                       report: (StitchProgress.Stage, Double, String?) -> Void)
-        throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int, sphere: PanoExporter.SphereInfo?)? {
+        throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int,
+                   sphere: PanoExporter.SphereInfo?, inMemory: Bool)? {
         let exponent: Float = deghost ? 6 : 1
         let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
 
-        // Scale cameras + pano scale from registration res to full res.
-        let scale = min(rawScale * fScale, 60_000.0 / (2 * .pi))   // cap full-360 circumference
+        // Scale cameras + pano scale from registration res to full res, capping the
+        // full-360 circumference so the canvas stays inside the in-memory budget.
+        let scale = min(rawScale * fScale, maxPanoCircumference / (2 * .pi))
         let fullCameras = cameras.map { c in
             CVBackend.CVCamera(focal: c.focal * fScale, aspect: c.aspect,
                                ppx: c.ppx * fScale, ppy: c.ppy * fScale, R: c.R, valid: c.valid)
@@ -230,6 +256,11 @@ public struct Stitcher: Sendable {
         let maxY = valid.map { maps[$0].cornerY + maps[$0].mapH }.max()!
         let canvasW = maxX - minX, canvasH = maxY - minY
 
+        let rects = valid.map { (x: maps[$0].cornerX - minX, y: maps[$0].cornerY - minY,
+                                 w: maps[$0].mapW, h: maps[$0].mapH) }
+        var c = compositor
+        c.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
+
         var footprints: [OutOfCoreCompositor.Footprint] = []
         for (n, i) in valid.enumerated() {
             report(.warp, 0.4 + 0.35 * Double(n) / Double(valid.count), "Warping frame \(n + 1)/\(valid.count)")
@@ -237,13 +268,13 @@ public struct Stitcher: Sendable {
             let full = try ingest.loadFullTexture(url: urls[i], cap: fullFrameCap)
             let fp = (x: m.cornerX - minX, y: m.cornerY - minY, w: m.mapW, h: m.mapH)
             let tmp = workDir.appendingPathComponent("fp\(i).raw16")
-            footprints.append(try compositor.warpMaps(
+            footprints.append(try c.warpMaps(
                 source: full.texture, xmap: m.xmap, ymap: m.ymap, footprint: fp,
                 srcW: full.width, srcH: full.height, feather: feather, weightExponent: exponent, to: tmp))
         }
         let sphere = projection == .spherical
             ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil
-        return (footprints, canvasW, canvasH, sphere)
+        return (footprints, canvasW, canvasH, sphere, c.inMemory)
     }
 
     // MARK: - Helpers

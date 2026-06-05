@@ -95,6 +95,38 @@ struct SyntheticStitchTests {
                 "tiled output should not be blank")
     }
 
+    @Test("In-memory and disk compositing produce the same panorama")
+    func inMemoryEquivalence() async throws {
+        guard Stitcher.isOnline else { return }
+        let fullW = 900, fullH = 400
+        let original = Self.makeTexturedImage(width: fullW, height: fullH)
+        let halfW = (fullW + 220) / 2
+        let left = Self.crop(original, CGRect(x: 0, y: 0, width: halfW, height: fullH))
+        let right = Self.crop(original, CGRect(x: fullW - halfW, y: 0, width: halfW, height: fullH))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lURL = dir.appendingPathComponent("l.png"), rURL = dir.appendingPathComponent("r.png")
+        try Self.writePNG(left, to: lURL); try Self.writePNG(right, to: rURL)
+
+        func stitch(budget: Int, label: String) async throws -> PanoResult {
+            var s = Stitcher()
+            s.inMemoryBudgetBytes = budget   // 0 → disk path; huge → in-memory path
+            let req = StitchRequest(images: [PanoSourceImage(url: lURL), PanoSourceImage(url: rURL)],
+                                    options: StitchOptions(projection: .planar, geometry: .planar, bitDepth: .eight),
+                                    outputDirectory: dir.appendingPathComponent(label))
+            return try #require(try await s.run(req, progress: nil).first)
+        }
+
+        let disk = try await stitch(budget: 0, label: "disk")
+        let mem = try await stitch(budget: 1 << 34, label: "mem")
+        #expect(abs(disk.pixelWidth - mem.pixelWidth) <= 2, "w \(disk.pixelWidth) vs \(mem.pixelWidth)")
+        #expect(abs(disk.pixelHeight - mem.pixelHeight) <= 2)
+        let lDisk = Self.averageLuminance(disk.outputURL), lMem = Self.averageLuminance(mem.outputURL)
+        #expect(lMem > 0.03, "in-memory output should not be blank")
+        #expect(abs(lDisk - lMem) < 0.02, "paths should match: disk \(lDisk) vs mem \(lMem)")
+    }
+
     /// Average luminance of an image file in [0,1] — a cheap "not blank" check.
     static func averageLuminance(_ url: URL) -> Double {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),

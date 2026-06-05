@@ -144,6 +144,17 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Fix disk-writes crash (round 6)
+- **The stitch no longer gets killed for excessive disk writes** (iOS "diskWrites"
+  jetsam — what looked like the algorithm crashing). The out-of-core compositor wrote
+  a per-source footprint temp file *plus* a full raw16 canvas file — multiple GB of
+  scratch for a multi-frame pano. It now **composites entirely in RAM and encodes the
+  image straight from memory** when the job fits a budget, so only the final PNG/HEIC
+  touches disk; it falls back to the disk-streaming path only for jobs too big for RAM.
+- Bounded the working resolution (per-frame cap 6000 px; 360 circumference ≤ 8000 px)
+  so typical stitches stay inside the in-memory budget.
+- Verified the in-memory and disk paths produce identical panoramas (new unit test).
+
 ### Viewer + crop (round 5)
 - **Zoomable panorama viewer**: results and opened panoramas now show in a viewer
   that aspect-fits the image, then supports **pinch-to-zoom (1–12×), drag-to-pan,

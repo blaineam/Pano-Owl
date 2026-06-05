@@ -7,33 +7,42 @@ import simd
 import PanoTypes
 import PanoMetal
 
-/// Memory-bounded, arbitrarily-large stitching. Instead of holding the whole
-/// panorama canvas in memory (the old "downscale to fit" approach), it:
-///   Phase A — warps each FULL-RES source into a premultiplied footprint, written
-///             to a temp file in chunks (RAM bounded by one chunk).
-///   Phase B — composes the output one TILE at a time into a raw file, reading
-///             only the footprint crops that overlap each tile (RAM bounded by
-///             one tile + its overlaps).
-///   Encode  — streams the raw file to PNG/HEIF via a data provider (the OS pages
-///             it in row-by-row, so encode RAM is bounded too).
-/// Peak RAM is governed by tile/chunk size, NOT by the panorama's resolution.
+/// Memory-bounded, arbitrarily-large stitching. Two modes:
+///
+///  • **In-memory** (`inMemory == true`, chosen when the job fits a RAM budget):
+///    warped source footprints and the output canvas live in RAM, and the image is
+///    encoded straight from memory — so the ONLY thing written to disk is the final
+///    PNG/HEIC. This avoids the multi-gigabyte scratch writes that made iOS kill the
+///    app for excessive disk I/O ("diskWrites" jetsam).
+///
+///  • **Out-of-core** (`inMemory == false`, for jobs too large for RAM): footprints
+///    and the raw canvas stream through temp files so peak RAM stays ≈ one tile,
+///    letting panoramas exceed device memory. Heavier on disk; used only when the
+///    in-memory budget would be blown.
+///
+/// Either way peak RAM is governed by tile/chunk size (out-of-core) or the budget
+/// gate (in-memory), never the unbounded panorama resolution.
 struct OutOfCoreCompositor {
 
     let ctx: MetalContext
     var tileSize = 1024      // output composite tile
     var chunkSize = 1024     // Phase-A warp chunk
+    /// Keep scratch in RAM and encode from memory (no temp files) — set by the
+    /// Stitcher when the job fits the budget.
+    var inMemory = false
 
-    /// A warped source on disk: raw premultiplied rgba16Float, width*height*8 bytes.
+    /// A warped source: raw premultiplied rgba16Float, width*height*8 bytes, held in
+    /// `data` (in-memory mode) or in the temp file at `url` (out-of-core mode).
     struct Footprint {
         let x: Int, y: Int, width: Int, height: Int
         let url: URL
+        var data: [UInt8]? = nil
     }
 
     enum CompError: Error { case io(String) }
 
-    // MARK: - Phase A: warp one full-res source → footprint temp (chunked)
+    // MARK: - Phase A: warp one full-res source → footprint (chunked)
 
-    /// Planar homography warp. `hInv` maps canvas(pano) coords → full-res source.
     func warpHomography(source: MTLTexture, hInv: simd_float3x3,
                         footprint fp: (x: Int, y: Int, w: Int, h: Int),
                         srcW: Int, srcH: Int, feather: Float, weightExponent: Float = 1,
@@ -54,14 +63,12 @@ struct OutOfCoreCompositor {
         }
     }
 
-    /// Projection warp (equirectangular / cylindrical) from OpenCV-built maps.
     func warpMaps(source: MTLTexture, xmap: [Float], ymap: [Float],
                   footprint fp: (x: Int, y: Int, w: Int, h: Int),
                   srcW: Int, srcH: Int, feather: Float, weightExponent: Float = 1,
                   to url: URL) throws -> Footprint {
         try writeFootprint(fp: fp, to: url) { chunkAccum, chunkOriginX, chunkOriginY, cmd in
             let pipe = try ctx.pipeline("warp_maps_accumulate")
-            // Upload only this chunk's slice of the maps.
             let cw = chunkAccum.width, ch = chunkAccum.height
             let offX = chunkOriginX - fp.x, offY = chunkOriginY - fp.y
             var xs = [Float](repeating: -1, count: cw * ch)
@@ -91,14 +98,19 @@ struct OutOfCoreCompositor {
     }
 
     /// Drive Phase-A chunking: for each chunk, clear an accum, let `warp` fill it
-    /// (premultiplied), read it back, and append to the footprint temp file.
+    /// (premultiplied), read it back, and write into the footprint (RAM or file).
     private func writeFootprint(fp: (x: Int, y: Int, w: Int, h: Int), to url: URL,
                                 warp: (MTLTexture, Int, Int, MTLCommandBuffer) throws -> Void) throws -> Footprint {
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        guard let fh = try? FileHandle(forWritingTo: url) else { throw CompError.io("temp open") }
-        defer { try? fh.close() }
         let rowBytes = fp.w * 8
-        try fh.truncate(atOffset: UInt64(rowBytes * fp.h))
+        var memBuf: [UInt8]? = inMemory ? [UInt8](repeating: 0, count: rowBytes * fp.h) : nil
+        var fh: FileHandle?
+        if !inMemory {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            guard let h = try? FileHandle(forWritingTo: url) else { throw CompError.io("temp open") }
+            try h.truncate(atOffset: UInt64(rowBytes * fp.h))
+            fh = h
+        }
+        defer { try? fh?.close() }
         let clear = try ctx.pipeline("clear_rgba")
 
         var cy = 0
@@ -107,8 +119,6 @@ struct OutOfCoreCompositor {
             var cx = 0
             while cx < fp.w {
                 let cw = min(chunkSize, fp.w - cx)
-                // Drain Metal textures/command buffers every chunk — without this
-                // they accumulate until the function returns (OOM on big sources).
                 try autoreleasepool {
                     guard let accum = ctx.makeWorkingTexture(width: cw, height: ch, cpuReadable: true),
                           let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
@@ -121,37 +131,44 @@ struct OutOfCoreCompositor {
                     cmd.commit(); cmd.waitUntilCompleted()
                     if let e = cmd.error { throw CompError.io("warp \(e.localizedDescription)") }
 
-                    // Read chunk back (rgba16Float = 8 bytes/px) and scatter into the
-                    // footprint file row by row.
                     var bytes = [UInt8](repeating: 0, count: cw * ch * 8)
                     bytes.withUnsafeMutableBytes { raw in
                         accum.getBytes(raw.baseAddress!, bytesPerRow: cw * 8,
                                        from: MTLRegionMake2D(0, 0, cw, ch), mipmapLevel: 0)
                     }
                     for ry in 0..<ch {
-                        let offset = (cy + ry) * rowBytes + cx * 8
-                        try fh.seek(toOffset: UInt64(offset))
+                        let dstOffset = (cy + ry) * rowBytes + cx * 8
                         let rowStart = ry * cw * 8
-                        fh.write(Data(bytes[rowStart..<rowStart + cw * 8]))
+                        if memBuf != nil {
+                            memBuf!.replaceSubrange(dstOffset..<dstOffset + cw * 8,
+                                                    with: bytes[rowStart..<rowStart + cw * 8])
+                        } else {
+                            try fh!.seek(toOffset: UInt64(dstOffset))
+                            fh!.write(Data(bytes[rowStart..<rowStart + cw * 8]))
+                        }
                     }
                 }
                 cx += cw
             }
             cy += ch
         }
-        return Footprint(x: fp.x, y: fp.y, width: fp.w, height: fp.h, url: url)
+        return Footprint(x: fp.x, y: fp.y, width: fp.w, height: fp.h, url: url, data: memBuf)
     }
 
     // MARK: - Phase B: composite footprints → output (tiled) → encode
 
     func composite(footprints: [Footprint], canvasW: Int, canvasH: Int,
                    bitDepth: BitDepth, to outputURL: URL) throws -> (w: Int, h: Int) {
-        // Raw 16-bit RGBA output backing file (on disk, not RAM).
-        let rawURL = outputURL.deletingPathExtension().appendingPathExtension("raw16")
-        FileManager.default.createFile(atPath: rawURL.path, contents: nil)
-        guard let outFH = try? FileHandle(forWritingTo: rawURL) else { throw CompError.io("out open") }
         let outRowBytes = canvasW * 8
-        try outFH.truncate(atOffset: UInt64(outRowBytes * canvasH))
+        var rawData: [UInt8]? = inMemory ? [UInt8](repeating: 0, count: outRowBytes * canvasH) : nil
+        let rawURL = outputURL.deletingPathExtension().appendingPathExtension("raw16")
+        var outFH: FileHandle?
+        if !inMemory {
+            FileManager.default.createFile(atPath: rawURL.path, contents: nil)
+            guard let h = try? FileHandle(forWritingTo: rawURL) else { throw CompError.io("out open") }
+            try h.truncate(atOffset: UInt64(outRowBytes * canvasH))
+            outFH = h
+        }
 
         let clear = try ctx.pipeline("clear_rgba")
         let add = try ctx.pipeline("add_premult_crop")
@@ -163,14 +180,11 @@ struct OutOfCoreCompositor {
             var tx = 0
             while tx < canvasW {
                 let tw = min(tileSize, canvasW - tx)
-                // Per-tile autorelease pool — thousands of tiles each allocate
-                // Metal textures/command buffers; drain them every tile or RAM
-                // grows with tile count → OOM on large canvases.
                 try autoreleasepool {
                     let overlapping = footprints.filter {
                         rectsIntersect(($0.x, $0.y, $0.width, $0.height), (tx, ty, tw, th))
                     }
-                    if overlapping.isEmpty { return } // leaves zeros (transparent)
+                    if overlapping.isEmpty { return }
 
                     guard let accum = ctx.makeWorkingTexture(width: tw, height: th),
                           let outTex = ctx.makeWorkingTexture(width: tw, height: th, cpuReadable: true),
@@ -202,34 +216,44 @@ struct OutOfCoreCompositor {
                     cmd.commit(); cmd.waitUntilCompleted()
                     if let e = cmd.error { throw CompError.io("composite \(e.localizedDescription)") }
 
-                    try writeTileToRaw(outTex, tx: tx, ty: ty, tw: tw, th: th,
-                                       outFH: outFH, outRowBytes: outRowBytes)
+                    try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th,
+                                  outRowBytes: outRowBytes, into: &rawData, file: outFH)
                 }
                 tx += tw
             }
             ty += th
         }
-        try? outFH.close()
 
-        try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH,
-                      to: outputURL, bitDepth: bitDepth)
-        try? FileManager.default.removeItem(at: rawURL)
+        if let rawData {
+            try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
+        } else {
+            try? outFH?.close()
+            try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
+            try? FileManager.default.removeItem(at: rawURL)
+        }
         return (canvasW, canvasH)
     }
 
     // MARK: - IO helpers
 
-    /// Read a crop from a footprint temp into an rgba16Float texture.
+    /// Read a crop from a footprint (RAM buffer or temp file) into an rgba16Float texture.
     private func readCrop(_ fp: Footprint, x: Int, y: Int, w: Int, h: Int) -> MTLTexture? {
-        guard let fh = try? FileHandle(forReadingFrom: fp.url) else { return nil }
-        defer { try? fh.close() }
         let fpRowBytes = fp.width * 8
         var bytes = [UInt8](repeating: 0, count: w * h * 8)
-        for ry in 0..<h {
-            let off = (y - fp.y + ry) * fpRowBytes + (x - fp.x) * 8
-            guard (try? fh.seek(toOffset: UInt64(off))) != nil,
-                  let row = try? fh.read(upToCount: w * 8), row.count == w * 8 else { return nil }
-            bytes.replaceSubrange(ry * w * 8 ..< ry * w * 8 + w * 8, with: row)
+        if let data = fp.data {
+            for ry in 0..<h {
+                let off = (y - fp.y + ry) * fpRowBytes + (x - fp.x) * 8
+                bytes.replaceSubrange(ry * w * 8 ..< ry * w * 8 + w * 8, with: data[off ..< off + w * 8])
+            }
+        } else {
+            guard let fh = try? FileHandle(forReadingFrom: fp.url) else { return nil }
+            defer { try? fh.close() }
+            for ry in 0..<h {
+                let off = (y - fp.y + ry) * fpRowBytes + (x - fp.x) * 8
+                guard (try? fh.seek(toOffset: UInt64(off))) != nil,
+                      let row = try? fh.read(upToCount: w * 8), row.count == w * 8 else { return nil }
+                bytes.replaceSubrange(ry * w * 8 ..< ry * w * 8 + w * 8, with: row)
+            }
         }
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
                                                             width: w, height: h, mipmapped: false)
@@ -242,10 +266,10 @@ struct OutOfCoreCompositor {
         return tex
     }
 
-    /// Read a normalized tile (rgba16Float, straight alpha) and write it into the
-    /// raw 16-bit-uint output file, converting half→uint16.
-    private func writeTileToRaw(_ tex: MTLTexture, tx: Int, ty: Int, tw: Int, th: Int,
-                                outFH: FileHandle, outRowBytes: Int) throws {
+    /// Read a normalized tile (rgba16Float) and convert half→uint16 into the output
+    /// (RAM buffer or raw file).
+    private func writeTile(_ tex: MTLTexture, tx: Int, ty: Int, tw: Int, th: Int,
+                           outRowBytes: Int, into rawData: inout [UInt8]?, file outFH: FileHandle?) throws {
         var halfBytes = [UInt16](repeating: 0, count: tw * th * 4)
         halfBytes.withUnsafeMutableBytes { raw in
             tex.getBytes(raw.baseAddress!, bytesPerRow: tw * 8,
@@ -258,20 +282,31 @@ struct OutOfCoreCompositor {
                 u16[rx] = UInt16(max(0, min(1, h)) * 65535 + 0.5)
             }
             let off = (ty + ry) * outRowBytes + tx * 8
-            try outFH.seek(toOffset: UInt64(off))
-            u16.withUnsafeBytes { outFH.write(Data($0)) }
+            if rawData != nil {
+                u16.withUnsafeBytes { rawData!.replaceSubrange(off..<off + tw * 8, with: $0) }
+            } else if let outFH {
+                try outFH.seek(toOffset: UInt64(off))
+                u16.withUnsafeBytes { outFH.write(Data($0)) }
+            }
         }
     }
 
-    /// Stream-encode the raw 16-bit file to PNG/HEIF via a data provider so the OS
-    /// pages it in rather than loading the whole image into RAM.
     private func encodeRaw(rawURL: URL, width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
         guard let provider = CGDataProvider(url: rawURL as CFURL) else { throw CompError.io("provider") }
-        let bitsPerComponent = 16, bitsPerPixel = 64
+        try encode(provider: provider, width: width, height: height, to: url, bitDepth: bitDepth)
+    }
+
+    private func encodeRaw(data: [UInt8], width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
+        let cfData = Data(data) as CFData
+        guard let provider = CGDataProvider(data: cfData) else { throw CompError.io("provider") }
+        try encode(provider: provider, width: width, height: height, to: url, bitDepth: bitDepth)
+    }
+
+    private func encode(provider: CGDataProvider, width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
         let info: CGBitmapInfo = [CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
                                   CGBitmapInfo.byteOrder16Little]
         guard let cg = CGImage(width: width, height: height,
-                               bitsPerComponent: bitsPerComponent, bitsPerPixel: bitsPerPixel,
+                               bitsPerComponent: 16, bitsPerPixel: 64,
                                bytesPerRow: width * 8, space: CGColorSpaceCreateDeviceRGB(),
                                bitmapInfo: info, provider: provider, decode: nil,
                                shouldInterpolate: false, intent: .defaultIntent) else {
