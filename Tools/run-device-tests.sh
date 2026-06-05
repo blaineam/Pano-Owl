@@ -46,4 +46,4 @@ xcodebuild test \
   -authenticationKeyID "$KEY_ID" \
   -authenticationKeyIssuerID "$ASC_API_ISSUER_ID" \
   DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
-  | grep -E '✔|✘|Test (run|case|Suite)|TEST (SUCCEEDED|FAILED)|error:' || true
+  | grep -aiE 'passed after|failed|Test (run|case|Suite)|TEST (SUCCEEDED|FAILED)|error:' || true

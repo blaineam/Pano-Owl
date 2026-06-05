@@ -61,9 +61,14 @@ struct StitchRuntimeTests {
                                 options: StitchOptions(projection: .spherical, geometry: .rotational, bitDepth: .eight),
                                 outputDirectory: dir.appendingPathComponent("out"))
         guard engine.isEngineOnline else { return }
+        let t0 = Date()
         let results = try await engine.stitch(req)
+        let elapsed = Date().timeIntervalSince(t0)
         let r = try #require(results.first)
         #expect(r.projection == .spherical)
+        // Perf guard: this small stitch is ~1s. A blown-up time means a hot-loop
+        // regression (e.g. copying the whole canvas buffer per row). Generous bound.
+        #expect(elapsed < 20, "spherical stitch took \(elapsed)s — perf regression?")
         // Equatorial band from ~140° of yaw+FOV: wider than tall, well past one frame.
         #expect(r.pixelWidth > r.pixelHeight, "band w \(r.pixelWidth) h \(r.pixelHeight)")
         #expect(r.pixelWidth > 600, "band w \(r.pixelWidth) should span multiple frames")

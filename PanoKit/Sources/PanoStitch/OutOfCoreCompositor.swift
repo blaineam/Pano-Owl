@@ -102,7 +102,8 @@ struct OutOfCoreCompositor {
     private func writeFootprint(fp: (x: Int, y: Int, w: Int, h: Int), to url: URL,
                                 warp: (MTLTexture, Int, Int, MTLCommandBuffer) throws -> Void) throws -> Footprint {
         let rowBytes = fp.w * 8
-        var memBuf: [UInt8]? = inMemory ? [UInt8](repeating: 0, count: rowBytes * fp.h) : nil
+        let useMemory = inMemory
+        var memBuf = useMemory ? [UInt8](repeating: 0, count: rowBytes * fp.h) : []
         var fh: FileHandle?
         if !inMemory {
             FileManager.default.createFile(atPath: url.path, contents: nil)
@@ -136,15 +137,19 @@ struct OutOfCoreCompositor {
                         accum.getBytes(raw.baseAddress!, bytesPerRow: cw * 8,
                                        from: MTLRegionMake2D(0, 0, cw, ch), mipmapLevel: 0)
                     }
-                    for ry in 0..<ch {
-                        let dstOffset = (cy + ry) * rowBytes + cx * 8
-                        let rowStart = ry * cw * 8
-                        if memBuf != nil {
-                            memBuf!.replaceSubrange(dstOffset..<dstOffset + cw * 8,
-                                                    with: bytes[rowStart..<rowStart + cw * 8])
-                        } else {
-                            try fh!.seek(toOffset: UInt64(dstOffset))
-                            fh!.write(Data(bytes[rowStart..<rowStart + cw * 8]))
+                    if useMemory {
+                        bytes.withUnsafeBytes { src in
+                            memBuf.withUnsafeMutableBytes { dst in
+                                for ry in 0..<ch {
+                                    memcpy(dst.baseAddress!.advanced(by: (cy + ry) * rowBytes + cx * 8),
+                                           src.baseAddress!.advanced(by: ry * cw * 8), cw * 8)
+                                }
+                            }
+                        }
+                    } else {
+                        for ry in 0..<ch {
+                            try fh!.seek(toOffset: UInt64((cy + ry) * rowBytes + cx * 8))
+                            fh!.write(Data(bytes[ry * cw * 8 ..< ry * cw * 8 + cw * 8]))
                         }
                     }
                 }
@@ -152,7 +157,7 @@ struct OutOfCoreCompositor {
             }
             cy += ch
         }
-        return Footprint(x: fp.x, y: fp.y, width: fp.w, height: fp.h, url: url, data: memBuf)
+        return Footprint(x: fp.x, y: fp.y, width: fp.w, height: fp.h, url: url, data: useMemory ? memBuf : nil)
     }
 
     // MARK: - Phase B: composite footprints → output (tiled) → encode
@@ -160,7 +165,7 @@ struct OutOfCoreCompositor {
     func composite(footprints: [Footprint], canvasW: Int, canvasH: Int,
                    bitDepth: BitDepth, to outputURL: URL) throws -> (w: Int, h: Int) {
         let outRowBytes = canvasW * 8
-        var rawData: [UInt8]? = inMemory ? [UInt8](repeating: 0, count: outRowBytes * canvasH) : nil
+        var rawData = inMemory ? [UInt8](repeating: 0, count: outRowBytes * canvasH) : []
         let rawURL = outputURL.deletingPathExtension().appendingPathExtension("raw16")
         var outFH: FileHandle?
         if !inMemory {
@@ -217,14 +222,15 @@ struct OutOfCoreCompositor {
                     if let e = cmd.error { throw CompError.io("composite \(e.localizedDescription)") }
 
                     try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th,
-                                  outRowBytes: outRowBytes, into: &rawData, file: outFH)
+                                  outRowBytes: outRowBytes, rawData: &rawData,
+                                  useMemory: inMemory, file: outFH)
                 }
                 tx += tw
             }
             ty += th
         }
 
-        if let rawData {
+        if inMemory {
             try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
         } else {
             try? outFH?.close()
@@ -269,7 +275,8 @@ struct OutOfCoreCompositor {
     /// Read a normalized tile (rgba16Float) and convert half→uint16 into the output
     /// (RAM buffer or raw file).
     private func writeTile(_ tex: MTLTexture, tx: Int, ty: Int, tw: Int, th: Int,
-                           outRowBytes: Int, into rawData: inout [UInt8]?, file outFH: FileHandle?) throws {
+                           outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
+                           file outFH: FileHandle?) throws {
         var halfBytes = [UInt16](repeating: 0, count: tw * th * 4)
         halfBytes.withUnsafeMutableBytes { raw in
             tex.getBytes(raw.baseAddress!, bytesPerRow: tw * 8,
@@ -282,8 +289,12 @@ struct OutOfCoreCompositor {
                 u16[rx] = UInt16(max(0, min(1, h)) * 65535 + 0.5)
             }
             let off = (ty + ry) * outRowBytes + tx * 8
-            if rawData != nil {
-                u16.withUnsafeBytes { rawData!.replaceSubrange(off..<off + tw * 8, with: $0) }
+            if useMemory {
+                u16.withUnsafeBytes { src in
+                    rawData.withUnsafeMutableBytes { dst in
+                        memcpy(dst.baseAddress!.advanced(by: off), src.baseAddress!, tw * 8)
+                    }
+                }
             } else if let outFH {
                 try outFH.seek(toOffset: UInt64(off))
                 u16.withUnsafeBytes { outFH.write(Data($0)) }
