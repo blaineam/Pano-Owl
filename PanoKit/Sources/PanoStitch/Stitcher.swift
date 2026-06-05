@@ -19,22 +19,20 @@ public struct Stitcher: Sendable {
     /// used for feature matching, never for the output pixels. Kept modest because
     /// registration holds every frame at once (peak ∝ frames × this²).
     public var registrationMaxLongSide: Int = 1200
-    /// Per-frame full-res cap. Kept well below the 16384 Metal limit so a multi-
-    /// frame stitch stays inside the in-memory budget (and doesn't spew gigabytes of
-    /// warped-footprint scratch to disk — which got the app jetsam-killed for disk
-    /// writes). 6000 px/frame is plenty for a stitched panorama.
-    public var fullFrameCap: Int = 6000
-    /// Hard cap on the output canvas's longest side (px). If a projection warp would
-    /// exceed it, the maps are rebuilt at a reduced scale. Bounds compose time +
-    /// memory (a 100 MP canvas took ~46 s to composite on device).
-    public var maxCanvasLongSide: Int = 8000
-    /// Composite entirely in RAM (no scratch temp files) when (footprints + canvas)
-    /// bytes are within this budget. **Disabled by default (0)**: the in-memory path
-    /// is ~50× slower than the disk path on-device (a CoreGraphics quirk still under
-    /// investigation), and the real disk-writes jetsam is already prevented by the
-    /// resolution caps below — which shrink the scratch volume ~50×. The in-memory
-    /// code + its equivalence test remain for when the slowdown is resolved.
-    public var inMemoryBudgetBytes: Int = 0
+    /// Per-frame full-res cap (Metal 2D texture limit is 16384). High so telephoto
+    /// detail survives; the panorama itself is unbounded via tiling.
+    public var fullFrameCap: Int = 12000
+    /// Absolute safety cap on the output canvas's longest side (px). Set very high so
+    /// real multi-hundred-megapixel / gigapixel panoramas are allowed; it only trips
+    /// on pathological geometry. The planar path additionally caps the canvas to a
+    /// multiple of the total source area (see `planarFootprints`) to catch degenerate
+    /// homographies without limiting legitimate large stitches.
+    public var maxCanvasLongSide: Int = 32000
+    /// Composite entirely in RAM (no scratch temp files, encode straight from memory)
+    /// when (footprints + canvas) bytes fit this budget — so a large stitch writes
+    /// only the final image and never trips the iOS disk-writes jetsam. Above it, the
+    /// disk-streaming out-of-core path handles arbitrarily large (gigapixel) canvases.
+    public var inMemoryBudgetBytes: Int = 1_500_000_000
     /// Out-of-core compositor tile size + warp chunk size (peak RAM ∝ these²,
     /// independent of panorama resolution). Bigger tiles → far fewer per-tile
     /// allocate/dispatch/readback round-trips, which dominated compose time.
@@ -209,11 +207,16 @@ public struct Stitcher: Sendable {
         }
         var b = bbox()
         // Rotated views warped planarly (the fallback when camera geometry isn't
-        // recovered) can blow up to a huge canvas — cap it by scaling the homographies.
-        let longest = max(b.w, b.h)
-        if longest > maxCanvasLongSide {
-            let s = Float(Double(maxCanvasLongSide) / Double(longest))
-            fullH = fullH.map { scaleMat(s) * $0 }
+        // recovered) can blow up to an absurd canvas via near-degenerate homographies.
+        // Bound it two ways without limiting legitimate large stitches: an absolute
+        // long-side cap, and a cap at a generous multiple of the total source area (a
+        // sane planar pano's canvas ≈ the un-overlapped source area, never 100×).
+        let totalSrcArea = fullSizes.reduce(0) { $0 + $1.w * $1.h }
+        var s = 1.0
+        if max(b.w, b.h) > maxCanvasLongSide { s = min(s, Double(maxCanvasLongSide) / Double(max(b.w, b.h))) }
+        if b.w * b.h > 24 * totalSrcArea { s = min(s, (Double(24 * totalSrcArea) / Double(b.w * b.h)).squareRoot()) }
+        if s < 1.0 {
+            fullH = fullH.map { scaleMat(Float(s)) * $0 }
             b = bbox()
         }
         let rects = b.rects, minX = b.minX, minY = b.minY, canvasW = b.w, canvasH = b.h

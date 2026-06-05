@@ -144,6 +144,21 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Unlock large / gigapixel panoramas (round 6c)
+- **Removed the artificial 8000-px output cap.** The absolute safety cap is now
+  32000 px (≈ hundreds of megapixels → gigapixel), and per-frame detail cap raised
+  to 12000 px (telephoto).
+- **Re-enabled in-memory compositing** (it was wrongly blamed for the slowdown — the
+  real cause was a 100 MP canvas hitting *both* paths). Stitches up to the budget
+  (~1.5 GB, ≈180 MP) now composite entirely in RAM and write **only the final image**
+  — no scratch files, so no disk-writes jetsam. Bigger panoramas fall back to the
+  disk-streaming path.
+- **Fixed the planar-fallback blow-up at the source**: when camera geometry isn't
+  recovered, rotated views warped planarly could explode a tiny input into a 100 MP
+  canvas. The planar canvas is now bounded to a generous multiple (24×) of the total
+  source area — catching degenerate homographies without limiting real large stitches.
+  Synthetic spherical runtime test: 52 s → 9.8 s on device.
+
 ### Fix the slow/huge stitch (round 6b)
 - **A stitch could balloon to a ~100-megapixel canvas and take ~50 s** (and write
   gigabytes). Root cause: when registration doesn't recover camera geometry, the
