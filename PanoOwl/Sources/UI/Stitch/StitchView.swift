@@ -6,6 +6,7 @@ import PanoCore
 struct StitchView: View {
     @Environment(\.panoEngine) private var engine
     @State private var model = StitchModel()
+    @State private var show360 = false
 
     var body: some View {
         NavigationStack {
@@ -125,18 +126,33 @@ struct StitchView: View {
             VStack(spacing: 12) {
                 Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button {
-                    Task { await model.saveToPhotos() }
-                } label: {
-                    Label(model.didSave ? "Saved to Photos" : "Save to Photos",
-                          systemImage: model.didSave ? "checkmark.circle.fill" : "square.and.arrow.down")
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                HStack {
+                    Button {
+                        Task { await model.saveToPhotos() }
+                    } label: {
+                        Label(model.didSave ? "Saved" : "Save to Photos",
+                              systemImage: model.didSave ? "checkmark.circle.fill" : "square.and.arrow.down")
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.didSave)
+
+                    if model.options.projection != .planar, model.resultImage != nil {
+                        Button { show360 = true } label: {
+                            Label("View in 360", systemImage: "rotate.3d")
+                                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.didSave)
             }
             .padding()
             .background(.ultraThinMaterial)
+        }
+        .fullScreenCover(isPresented: $show360) {
+            if let img = model.resultImage {
+                NavigationStack { Pano360View(image: img, title: "Panorama") }
+            }
         }
     }
 

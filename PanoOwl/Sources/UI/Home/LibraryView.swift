@@ -1,33 +1,55 @@
 import SwiftUI
+import PhotosUI
 import PanoCore
 
-/// The panorama library — finished and in-progress projects. Step 1 shows the
-/// empty state and brand header; Step 5 wires Photos import and the 360 viewer.
+/// The panorama library. Step 5 wires Photos import → open any panorama in the
+/// in-app 360 viewer. (Persisted project history lands with the capture step.)
 struct LibraryView: View {
-    @State private var projects: [PanoProject] = []
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var viewerImage: UIImage?
+    @State private var loading = false
 
     var body: some View {
         NavigationStack {
             ZStack {
                 PanoTheme.backgroundGradient.opacity(0.18).ignoresSafeArea()
-                if projects.isEmpty {
-                    ContentUnavailableView {
-                        Label("No Panoramas Yet", systemImage: "photo.on.rectangle.angled")
-                    } description: {
-                        Text("Capture a new sweep or import frames to stitch your first panorama.")
-                    } actions: {
-                        Button("Import Frames") {}
-                            .buttonStyle(.borderedProminent)
+                ContentUnavailableView {
+                    Label("View a Panorama", systemImage: "rotate.3d")
+                } description: {
+                    Text("Open a panorama from your photos and look around it in immersive 360.")
+                } actions: {
+                    PhotosPicker(selection: $pickerItem, matching: .images) {
+                        Label(loading ? "Loading…" : "Open Panorama", systemImage: "photo.on.rectangle.angled")
                     }
-                } else {
-                    List(projects) { project in
-                        Text(project.name)
-                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(loading)
                 }
             }
             .navigationTitle("Pano Owl")
+            .onChange(of: pickerItem) { _, newItem in
+                guard let newItem else { return }
+                loading = true
+                Task {
+                    if let data = try? await newItem.loadTransferable(type: Data.self),
+                       let img = UIImage(data: data) {
+                        viewerImage = img
+                    }
+                    loading = false
+                }
+            }
+            .fullScreenCover(item: Binding(
+                get: { viewerImage.map { IdentifiableImage(image: $0) } },
+                set: { if $0 == nil { viewerImage = nil; pickerItem = nil } }
+            )) { wrapped in
+                NavigationStack { Pano360View(image: wrapped.image, title: "Panorama") }
+            }
         }
     }
+}
+
+private struct IdentifiableImage: Identifiable {
+    let id = UUID()
+    let image: UIImage
 }
 
 #Preview {

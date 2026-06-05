@@ -16,6 +16,15 @@ struct RootView: View {
         return .library
     }()
 
+    /// `-PanoOwlDemo 360` opens the immersive viewer on a synthetic panorama —
+    /// for previews, screenshots, and no-device verification.
+    private static var demoViewer: Bool {
+        let a = ProcessInfo.processInfo.arguments
+        if let i = a.firstIndex(of: "-PanoOwlDemo"), i + 1 < a.count { return a[i + 1] == "360" }
+        return false
+    }
+    @State private var showDemo = RootView.demoViewer
+
     var body: some View {
         TabView(selection: $selection) {
             LibraryView()
@@ -36,6 +45,11 @@ struct RootView: View {
             AboutView()
                 .tabItem { Label("About", systemImage: "info.circle") }
                 .tag(Tab.about)
+        }
+        .fullScreenCover(isPresented: $showDemo) {
+            NavigationStack {
+                Pano360View(image: DemoPanorama.equirect(), title: "Demo Panorama")
+            }
         }
     }
 }

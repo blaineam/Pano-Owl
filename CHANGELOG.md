@@ -79,7 +79,17 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   the union of what you captured, and equirectangular partials carry GPano
   CroppedArea so viewers place them correctly. Renamed "Spherical (360)" → "Spherical".
 
+### Step 5 — In-app 360 viewer + Photos import (in progress)
+- **Immersive 360 viewer**: equirectangular panoramas mapped onto a sphere with
+  the camera at the centre (SceneKit), drag or device-motion (gyro) look-around.
+  Works for full 360 and partial bands.
+- Wired into the **stitch result** ("View in 360") and a **Library → Open
+  Panorama** Photos-import path (look around any panorama from your library).
+- Launch arg `-PanoOwlDemo 360` opens the viewer on a synthetic equirectangular
+  test image (previews / screenshots / no-device verification).
+
 ### Planned
+- Step 5 cont. — GSpherical/GPS metadata, persisted project history
 - HDR merge + deghosting + multi-panorama detection (from one mixed image set)
 - Step 4 — Capture assistant (motion guidance, blur detection, lenses, GPS/heading)
 - Step 5 — 360 viewer, Photos I/O, GPano/GSpherical/GPS metadata
