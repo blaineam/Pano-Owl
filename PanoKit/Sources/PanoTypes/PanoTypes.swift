@@ -69,7 +69,9 @@ public struct StitchOptions: Sendable, Codable, Equatable {
                                          // when moving objects ghost.
                 exposureCompensation: Bool = true,
                 autoCrop: Bool = true,
-                matchConfidence: Float = 0.65,
+                matchConfidence: Float = 0.5,   // permissive enough for handheld
+                                                // video/photo overlaps to register
+
                 detectMultiplePanoramas: Bool = false) {
         self.projection = projection
         self.geometry = geometry

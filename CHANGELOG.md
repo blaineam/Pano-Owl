@@ -144,6 +144,18 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### On-device automated tests (proof it works on hardware)
+- Added an **on-device pixel-correctness test** (`PanoOwlTests`): it stitches a
+  red-left/blue-right image on the real GPU, reads the **output pixels back**, and
+  asserts the colours land on the right channels and the canvas isn't blank — the
+  exact failure mode ("only the blue channel") that passed every host/sim test yet
+  was wrong on hardware. Now part of the suite that runs on the iPhone.
+- `Tools/run-device-tests.sh`: one command to build + run the device suite against
+  a connected iPhone (handles signing + the iCloud-xattr codesign gotcha).
+- Loosened the default match threshold (0.65 → 0.5) so handheld video/photo
+  overlaps register more readily.
+- Verified: all 4 device tests pass on iPhone 17 Pro Max (**TEST SUCCEEDED**).
+
 ### Library, Files & owl polish (round 3)
 - **Library auto-pulls your panoramas**: with photo access it fetches panorama-
   shaped images (wide aspect or tagged 360) from your library into a grid; tap to

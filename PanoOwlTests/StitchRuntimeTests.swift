@@ -69,6 +69,102 @@ struct StitchRuntimeTests {
         #expect(r.pixelWidth > 600, "band w \(r.pixelWidth) should span multiple frames")
     }
 
+    /// THE device-correctness test: stitch a red-left / blue-right image and read
+    /// the OUTPUT PIXELS back. Asserts the colours land on the right channels (a
+    /// BGRA/RGBA swap on the device GPU — the "only the blue channel" bug — makes
+    /// this fail) and that the panorama is not blank. Dimensions alone never caught
+    /// this; pixels do.
+    @Test("iOS runtime: stitched output has correct colour channels (not swapped/blank)")
+    func runtimeColorChannelsPreserved() async throws {
+        let fullW = 900, fullH = 400
+        let original = Self.colorSignatureImage(fullW, fullH)   // red→blue left→right + features
+        let halfW = (fullW + 240) / 2
+        let left = original.cropping(to: CGRect(x: 0, y: 0, width: halfW, height: fullH))!
+        let right = original.cropping(to: CGRect(x: fullW - halfW, y: 0, width: halfW, height: fullH))!
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lURL = dir.appendingPathComponent("l.png"), rURL = dir.appendingPathComponent("r.png")
+        try Self.write(left, lURL); try Self.write(right, rURL)
+
+        let engine = PanoEngine()
+        let req = StitchRequest(images: [PanoSourceImage(url: lURL), PanoSourceImage(url: rURL)],
+                                options: StitchOptions(projection: .planar, geometry: .planar, bitDepth: .eight),
+                                outputDirectory: dir.appendingPathComponent("out"))
+        guard engine.isEngineOnline else { return }
+        let results = try await engine.stitch(req)
+        let r = try #require(results.first)
+
+        let stats = try #require(Self.readRGBA(of: r.outputURL))
+        // Not blank: a real fraction of the canvas is opaque.
+        #expect(stats.coverage > 0.5, "panorama is mostly empty (coverage \(stats.coverage))")
+
+        // Left 20% should be red-dominant, right 20% blue-dominant. Swap → fails.
+        let lhs = stats.regionAverage(xFrac: 0.0...0.2)
+        let rhs = stats.regionAverage(xFrac: 0.8...1.0)
+        #expect(lhs.r > lhs.b + 0.15, "left should be RED-dominant, got r=\(lhs.r) b=\(lhs.b) (channel swap?)")
+        #expect(rhs.b > rhs.r + 0.15, "right should be BLUE-dominant, got r=\(rhs.r) b=\(rhs.b) (channel swap?)")
+        // Green stays the mid-channel both ends (catches a full RGB→GBR style rotate).
+        #expect(lhs.g < 0.6 && rhs.g < 0.6, "green unexpectedly dominant — channels rotated")
+    }
+
+    /// Decoded RGBA pixels of an output file, drawn into an explicit
+    /// premultipliedLast/byteOrder32Big context so the READER is channel-correct
+    /// regardless of the file's internal format — any swap is in the stitch, not here.
+    struct RGBAStats {
+        let px: [UInt8]; let w: Int; let h: Int
+        var coverage: Double {
+            var opaque = 0
+            var i = 3; while i < px.count { if px[i] > 8 { opaque += 1 }; i += 4 }
+            return Double(opaque) / Double(w * h)
+        }
+        /// Average normalized (r,g,b) over opaque pixels in an x-fraction band.
+        func regionAverage(xFrac: ClosedRange<Double>) -> (r: Double, g: Double, b: Double) {
+            let x0 = Int(xFrac.lowerBound * Double(w)), x1 = Int(xFrac.upperBound * Double(w))
+            var sr = 0.0, sg = 0.0, sb = 0.0, n = 0.0
+            for y in 0..<h { for x in x0..<max(x0 + 1, x1) {
+                let i = (y * w + x) * 4
+                if px[i + 3] > 8 { sr += Double(px[i]); sg += Double(px[i+1]); sb += Double(px[i+2]); n += 1 }
+            } }
+            guard n > 0 else { return (0, 0, 0) }
+            return (sr / n / 255, sg / n / 255, sb / n / 255)
+        }
+    }
+
+    static func readRGBA(of url: URL) -> RGBAStats? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        let w = cg.width, h = cg.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmap) else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return RGBAStats(px: px, w: w, h: h)
+    }
+
+    /// Textured image with a strong RED→BLUE horizontal gradient (so each end has an
+    /// unambiguous channel signature) plus bright features for registration to lock.
+    static func colorSignatureImage(_ w: Int, _ h: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                              colors: [CGColor(red: 0.85, green: 0.12, blue: 0.12, alpha: 1),
+                                       CGColor(red: 0.12, green: 0.12, blue: 0.85, alpha: 1)] as CFArray,
+                              locations: [0, 1])!
+        ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: w, y: 0), options: [])
+        var seed: UInt64 = 0x2545F4914F6CDD1D
+        func rnd() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(UInt64(1) << 53) }
+        for _ in 0..<120 {   // sparse bright features — enough to register, not enough to wash out the gradient
+            ctx.setFillColor(CGColor(gray: rnd() > 0.5 ? 0.95 : 0.05, alpha: 1))
+            let x = rnd() * Double(w), y = rnd() * Double(h), s = 6 + rnd() * 16
+            ctx.fillEllipse(in: CGRect(x: x, y: y, width: s, height: s))
+        }
+        return ctx.makeImage()!
+    }
+
     static func equirect(_ w: Int, _ h: Int) -> [UInt8] {
         var px = [UInt8](repeating: 0, count: w * h * 4)
         var seed: UInt64 = 0xD1B54A32D192ED03
