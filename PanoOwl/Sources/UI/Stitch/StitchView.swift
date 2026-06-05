@@ -31,6 +31,7 @@ struct StitchView: View {
                 content
             }
             .navigationTitle("Stitch")
+            .keepAwake(model.isBusy)
             .toolbar {
                 if model.resultImage != nil || !model.pickerItems.isEmpty {
                     ToolbarItem(placement: .primaryAction) {

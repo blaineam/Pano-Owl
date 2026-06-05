@@ -144,6 +144,22 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Capture & stitch robustness (round 4)
+- **Lens switching now works (0.5× / Tele).** `addInput` checked `canAddInput`
+  while the old lens was still attached — which always fails, so switching silently
+  kept the wide camera. It now detaches first, then attaches (restoring on failure).
+- **Manual shutter button** on the capture screen — always captures the current
+  frame against the nearest target, so you're never stuck waiting on auto-capture.
+- **Steady-aim auto-capture**: auto-capture now fires only when you're on target
+  *and holding still*, with a short cooldown after each shot — stopping the
+  rapid-fire that made the reticle jump around. Stronger aim smoothing too.
+- **Screen stays awake** while capturing or stitching (no more sleeping mid-stitch).
+- **Real owl loading animation**: the progress screen now plays the original Pano
+  Owl animated owl (`owl-simple.gif`, bundled as a data set), not the procedural one.
+- **Video/photo projection fallback**: a first stitch that can't register now
+  automatically retries the other projections (cylindrical → planar → spherical)
+  before failing — fixes the spurious "couldn't stitch" on planar pans.
+
 ### Capture aiming stability
 - **The reticle no longer bounces when you get close to a target.** The aim is now
   wrap-aware low-pass filtered, so the ring tracks your intent instead of raw 30 Hz

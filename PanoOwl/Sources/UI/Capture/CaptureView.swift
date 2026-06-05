@@ -28,6 +28,7 @@ struct CaptureView: View {
             }
             .navigationTitle("Capture")
             .navigationBarTitleDisplayMode(.inline)
+            .keepAwake(cam.running || stitching)
             .task { await cam.start() }
             .onDisappear { cam.stop() }
             .fullScreenCover(isPresented: $show360) {
@@ -108,11 +109,27 @@ struct CaptureView: View {
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 260)
             }
+
+            Toggle("Auto-capture when steady", isOn: $cam.autoCapture)
+                .tint(.green).frame(maxWidth: 260).foregroundStyle(.white)
+
             HStack {
                 Button(role: .destructive) { cam.reset() } label: {
                     Label("Reset", systemImage: "arrow.counterclockwise")
                 }
                 .buttonStyle(.bordered).tint(.white)
+
+                Spacer()
+
+                // Manual shutter — always works, so you're never stuck on the reticle.
+                Button { cam.captureManually() } label: {
+                    ZStack {
+                        Circle().stroke(.white, lineWidth: 4).frame(width: 70, height: 70)
+                        Circle().fill(cam.onTargetNow ? Color.green : .white).frame(width: 56, height: 56)
+                    }
+                }
+                .disabled(stitching)
+                .accessibilityLabel("Capture frame")
 
                 Spacer()
 

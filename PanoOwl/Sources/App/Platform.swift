@@ -118,6 +118,20 @@ extension PlatformImage {
     }
 }
 
+extension View {
+    /// Keep the screen awake while `active` (e.g. during a long stitch or capture).
+    /// No-op on macOS.
+    @ViewBuilder
+    func keepAwake(_ active: Bool) -> some View {
+        #if os(iOS)
+        self.onChange(of: active, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
+            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        #else
+        self
+        #endif
+    }
+}
+
 extension Image {
     /// `Image(platformImage:)` works on both platforms.
     init(platformImage: PlatformImage) {

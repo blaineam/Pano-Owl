@@ -67,12 +67,20 @@ final class CameraSession: NSObject, @unchecked Sendable {
     @discardableResult
     private func addInput(_ type: AVCaptureDevice.DeviceType) -> Bool {
         guard let dev = AVCaptureDevice.default(type, for: .video, position: .back),
-              let input = try? AVCaptureDeviceInput(device: dev),
-              session.canAddInput(input) else { return false }
-        session.inputs.forEach { session.removeInput($0) }
-        session.addInput(input)
-        device = dev
-        return true
+              let input = try? AVCaptureDeviceInput(device: dev) else { return false }
+        // Remove the existing video input FIRST. A session only accepts one video
+        // input, so checking canAddInput while the old lens is still attached always
+        // fails — which is why switching to 0.5×/Tele silently did nothing.
+        let previous = session.inputs
+        previous.forEach { session.removeInput($0) }
+        if session.canAddInput(input) {
+            session.addInput(input)
+            device = dev
+            return true
+        }
+        // Couldn't switch — restore whatever was attached before.
+        previous.forEach { if session.canAddInput($0) { session.addInput($0) } }
+        return false
     }
 }
 
@@ -123,6 +131,11 @@ final class CameraController: NSObject {
     var aimTarget: CapturePlan.Target? {
         aimTargetID.flatMap { id in guidance.plan.targets.first { $0.id == id } }
     }
+    /// Auto-capture when you hold steady on a target. Can be turned off to shoot
+    /// every frame manually with the shutter.
+    var autoCapture = true
+    /// Current pan speed (deg/frame) — used to gate auto-capture to steady aim.
+    var angularSpeed = 0.0
     var lastWasBlurry = false
     var statusText = "Pan slowly to the highlighted target"
     var heading: Double?
@@ -137,6 +150,9 @@ final class CameraController: NSObject {
     private var startYaw: Double?
     private var smoothedYaw: Double?     // low-pass filtered aim (kills reticle jitter)
     private var smoothedPitch = 0.0
+    private var prevYaw: Double?         // previous raw sample, for pan-speed
+    private var prevPitch = 0.0
+    private var cooldownFrames = 0       // brief auto-capture pause after a shot
     private var capturing = false
     private var sceneBaseline = 0.0
     private let captureDir: URL = {
@@ -211,9 +227,13 @@ final class CameraController: NSObject {
             MainActor.assumeIsolated {   // CoreMotion delivers on the main thread
                 if self.startYaw == nil { self.startYaw = yawDeg; self.smoothedYaw = nil }
                 let rel = self.guidance.wrapDegrees(yawDeg - (self.startYaw ?? 0))
+                // Pan speed (deg/frame) from the RAW samples, before smoothing.
+                self.angularSpeed = hypot(self.guidance.wrapDegrees(rel - (self.prevYaw ?? rel)),
+                                          pitchDeg - self.prevPitch)
+                self.prevYaw = rel; self.prevPitch = pitchDeg
                 // Wrap-aware exponential low-pass so the reticle tracks intent, not
                 // sensor noise (raw 30 Hz attitude makes it vibrate near a target).
-                let alpha = 0.18
+                let alpha = 0.12
                 if let prev = self.smoothedYaw {
                     self.smoothedYaw = self.guidance.wrapDegrees(prev + alpha * self.guidance.wrapDegrees(rel - prev))
                     self.smoothedPitch += alpha * (pitchDeg - self.smoothedPitch)
@@ -228,15 +248,27 @@ final class CameraController: NSObject {
     }
 
     private func evaluate() {
+        if cooldownFrames > 0 { cooldownFrames -= 1 }
         updateAimTarget()
         guard running, !capturing, let target = aimTarget else {
             onTargetNow = false
-            if guidance.isComplete { statusText = "All frames captured — ready to stitch." }
+            if guidance.isComplete { statusText = "All frames captured — tap Stitch." }
             return
         }
         onTargetNow = guidance.isOnTarget(target, yaw: yaw, pitch: pitch)
-        statusText = onTargetNow ? "Hold steady…" : "Pan to the highlighted target"
-        if onTargetNow { capture(for: target.id) }
+        let steady = angularSpeed < 0.9        // ~27°/s — hold still to lock
+        statusText = onTargetNow ? (steady ? "Hold steady…" : "Slow down to lock") : "Pan to the highlighted target"
+        // Auto-capture only when ON target, STEADY, and not just after a shot — this
+        // stops the rapid-fire-and-jump that made the reticle impossible to catch.
+        if onTargetNow && steady && autoCapture && cooldownFrames == 0 { capture(for: target.id) }
+    }
+
+    /// Manual shutter — always captures the current frame against the nearest
+    /// target, so the user is never stuck waiting on auto-capture.
+    func captureManually() {
+        guard running, !capturing,
+              let t = aimTarget ?? guidance.nextTarget(yaw: yaw, pitch: pitch) else { return }
+        capture(for: t.id)
     }
 
     /// Sticky guidance target (hysteresis lives in `CaptureGuidance.stableTarget`),
@@ -262,10 +294,12 @@ final class CameraController: NSObject {
         sceneBaseline = sceneBaseline == 0 ? sharp : (sceneBaseline * 0.7 + sharp * 0.3)
         if !FrameQuality.confidence(sharpness: sharp, baseline: sceneBaseline).isAcceptable {
             lastWasBlurry = true
+            cooldownFrames = 10
             statusText = "That frame looked blurry — hold steadier and try again."
             return
         }
         lastWasBlurry = false
+        cooldownFrames = 18   // brief pause so the next target doesn't instantly fire
         let url = captureDir.appendingPathComponent("frame-\(targetID)-\(UUID().uuidString).heic")
         do {
             try data.write(to: url)
@@ -281,6 +315,8 @@ final class CameraController: NSObject {
         guidance = CaptureGuidance(plan: guidance.plan)
         startYaw = nil
         smoothedYaw = nil
+        prevYaw = nil
+        cooldownFrames = 0
         aimTargetID = nil
         lastWasBlurry = false
     }

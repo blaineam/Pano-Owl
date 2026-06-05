@@ -56,7 +56,7 @@ final class StitchModel {
         phase = .preparing; didSave = false; resultImage = nil
         do {
             let urls = try await loadFrames()
-            await runStitch(urls: urls, using: engine)
+            await runStitch(urls: urls, using: engine, fallback: true)
         } catch let error as PanoError { phase = .failed(error.description) }
         catch { phase = .failed(error.localizedDescription) }
     }
@@ -85,7 +85,7 @@ final class StitchModel {
             let frameDir = workDir.appendingPathComponent("vframes-\(UUID().uuidString)", isDirectory: true)
             let urls = try await VideoFrameExtractor().extractFrames(from: url, into: frameDir)
             guard urls.count >= 2 else { phase = .failed("Couldn't find enough clean frames in that video."); return }
-            await runStitch(urls: urls, using: engine)
+            await runStitch(urls: urls, using: engine, fallback: true)
         } catch { phase = .failed("Video import failed: \(error.localizedDescription)") }
     }
 
@@ -101,28 +101,58 @@ final class StitchModel {
         await runStitch(urls: sourceURLs, using: engine)
     }
 
-    private func runStitch(urls: [URL], using engine: PanoEngine) async {
+    private func runStitch(urls: [URL], using engine: PanoEngine, fallback: Bool = false) async {
         sourceURLs = urls
-        let outDir = workDir.appendingPathComponent("out-\(UUID().uuidString)", isDirectory: true)
-        let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
-                                    options: options, outputDirectory: outDir)
-        do {
-            let results = try await engine.stitch(request) { [weak self] progress in
-                Task { @MainActor in
-                    self?.phase = .stitching(stage: progress.detail ?? progress.stage.rawValue,
-                                             fraction: progress.fraction)
+        // Try the chosen projection first; if `fallback` (initial photo/video import)
+        // and it can't register or comes out empty, try the other projections before
+        // giving up — a planar pan fails as spherical and vice-versa, so this stops
+        // the spurious "couldn't stitch" on footage that just needed a different mode.
+        var candidates = [options]
+        if fallback {
+            for opt in fallbackOptions()
+            where !candidates.contains(where: { $0.projection == opt.projection && $0.geometry == opt.geometry }) {
+                candidates.append(opt)
+            }
+        }
+
+        var lastError: String?
+        for opt in candidates {
+            let outDir = workDir.appendingPathComponent("out-\(UUID().uuidString)", isDirectory: true)
+            let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
+                                        options: opt, outputDirectory: outDir)
+            do {
+                let results = try await engine.stitch(request) { [weak self] progress in
+                    Task { @MainActor in
+                        self?.phase = .stitching(stage: progress.detail ?? progress.stage.rawValue,
+                                                 fraction: progress.fraction)
+                    }
                 }
-            }
-            guard let first = results.first else { phase = .failed("No panorama was produced."); return }
-            guard presentResult(url: first.outputURL,
-                                size: CGSize(width: first.pixelWidth, height: first.pixelHeight)) else {
-                phase = .failed("The stitch finished but the panorama came out empty — the frames likely don't overlap enough. Pan more slowly with ~30% overlap, or pick a clip with steadier motion.")
-                return
-            }
-            extraResultURLs = results.dropFirst().map(\.outputURL)
-            phase = .done
-        } catch let error as PanoError { phase = .failed(error.description) }
-        catch { phase = .failed(error.localizedDescription) }
+                if let first = results.first,
+                   presentResult(url: first.outputURL,
+                                 size: CGSize(width: first.pixelWidth, height: first.pixelHeight)) {
+                    options = opt   // reflect the projection that actually worked
+                    extraResultURLs = results.dropFirst().map(\.outputURL)
+                    phase = .done
+                    return
+                }
+                lastError = "empty"
+            } catch let error as PanoError { lastError = error.description }
+            catch { lastError = error.localizedDescription }
+        }
+
+        phase = .failed(candidates.count > 1
+            ? "Couldn't stitch this in any projection — the frames likely don't overlap enough. Use ~30% overlap and steadier motion (a slow pan, not a walk)."
+            : (lastError ?? "Couldn't stitch."))
+    }
+
+    /// Alternative projection/geometry pairs to try when the first attempt fails.
+    private func fallbackOptions() -> [StitchOptions] {
+        func variant(_ p: PanoProjection, _ g: CaptureGeometry) -> StitchOptions {
+            var o = options; o.projection = p; o.geometry = g; return o
+        }
+        return [variant(.cylindrical, .rotational),
+                variant(.planar, .planar),
+                variant(.spherical, .rotational)]
     }
 
     /// Point the UI at a finished panorama file. Loads a **bounded** preview (the
