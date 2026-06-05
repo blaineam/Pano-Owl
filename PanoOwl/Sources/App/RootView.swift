@@ -31,9 +31,11 @@ struct RootView: View {
                 .tabItem { Label("Library", systemImage: "photo.stack") }
                 .tag(Tab.library)
 
+            #if os(iOS)
             CaptureView()
                 .tabItem { Label("Capture", systemImage: "camera.viewfinder") }
                 .tag(Tab.capture)
+            #endif
 
             StitchView()
                 .tabItem { Label("Stitch", systemImage: "square.grid.3x3.square") }
@@ -43,7 +45,7 @@ struct RootView: View {
                 .tabItem { Label("About", systemImage: "info.circle") }
                 .tag(Tab.about)
         }
-        .fullScreenCover(isPresented: $showDemo) {
+        .panoCover(isPresented: $showDemo) {
             NavigationStack {
                 Pano360View(image: DemoPanorama.equirect(), title: "Demo Panorama")
             }

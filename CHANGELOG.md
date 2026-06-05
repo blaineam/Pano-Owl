@@ -132,10 +132,15 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   overlap, so moving objects don't double into ghosts. "Reduce ghosting" toggle.
   (Validated: it changes the overlap composite vs. smooth blending.)
 
+### Native macOS app
+- Added a **native macOS target** (multiplatform SwiftUI) reusing the same engine
+  and UI — import/stitch/correct/view/save all work on the Mac (camera capture is
+  iOS-only). Cross-platform image/representable/cover shims; builds and runs on
+  macOS with no iOS regression.
+
 ### Planned
 - Step 7 cont. — capture App Store screenshots (no-PII demo mode) via the shared
   pipeline + ASC upload + submission (needs a device/sim run + ASC credentials)
-- Native macOS target (engine is already platform-agnostic)
 - Step 4 — Capture assistant (motion guidance, blur detection, lenses, GPS/heading)
 - Step 5 — 360 viewer, Photos I/O, GPano/GSpherical/GPS metadata
 - Step 6 — Correction & crop UI + video-to-panorama

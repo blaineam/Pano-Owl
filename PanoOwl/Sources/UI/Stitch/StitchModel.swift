@@ -21,7 +21,7 @@ final class StitchModel {
     var options = StitchOptions(projection: .spherical, geometry: .rotational)
     var pickerItems: [PhotosPickerItem] = []
     var resultURL: URL?
-    var resultImage: UIImage?
+    var resultImage: PlatformImage?
     var resultSize: CGSize = .zero
     var extraResultURLs: [URL] = []   // additional detected panoramas
     var didSave = false
@@ -69,7 +69,7 @@ final class StitchModel {
                                                         bitDepth: options.bitDepth)
             resultURL = result.outputURL
             resultSize = CGSize(width: result.pixelWidth, height: result.pixelHeight)
-            resultImage = UIImage(contentsOfFile: result.outputURL.path)
+            resultImage = PlatformImage.load(contentsOf: result.outputURL)
             phase = .done
         } catch let error as PanoError { phase = .failed(error.description) }
         catch { phase = .failed(error.localizedDescription) }
@@ -100,7 +100,7 @@ final class StitchModel {
             guard let first = results.first else { phase = .failed("No panorama was produced."); return }
             resultURL = first.outputURL
             resultSize = CGSize(width: first.pixelWidth, height: first.pixelHeight)
-            resultImage = UIImage(contentsOfFile: first.outputURL.path)
+            resultImage = PlatformImage.load(contentsOf: first.outputURL)
             extraResultURLs = results.dropFirst().map(\.outputURL)
             phase = .done
         } catch let error as PanoError { phase = .failed(error.description) }
@@ -122,14 +122,14 @@ final class StitchModel {
     }
 
     /// Replace the result with a corrected version from the editor.
-    func applyCorrected(_ image: UIImage) {
-        guard let data = image.pngData() else { return }
+    func applyCorrected(_ image: PlatformImage) {
+        guard let data = image.pngRepresentation() else { return }
         let url = workDir.appendingPathComponent("corrected-\(UUID().uuidString).png")
         do {
             try data.write(to: url)
             resultURL = url
             resultImage = image
-            resultSize = image.size
+            resultSize = image.pixelSize
             didSave = false
         } catch { phase = .failed("Couldn't save the correction.") }
     }

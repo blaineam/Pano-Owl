@@ -1,48 +1,58 @@
 import SwiftUI
 import CoreImage
+import CoreGraphics
 import PanoCore
 
 /// Backs the correction editor: renders a `PanoCorrection` over a downscaled
-/// preview live, and the full-resolution result on apply.
+/// preview live, and the full-resolution result on apply. Cross-platform.
 @MainActor
 @Observable
 final class CorrectionModel {
-    let fullImage: UIImage
-    private let preview: UIImage
+    let fullImage: PlatformImage
+    private let previewCG: CGImage?
     var correction = PanoCorrection() { didSet { render() } }
-    var rendered: UIImage?
+    var rendered: PlatformImage?
 
     private let context = CIContext(options: [.useSoftwareRenderer: false])
 
-    init(image: UIImage) {
+    init(image: PlatformImage) {
         fullImage = image
-        preview = image.downscaled(maxDimension: 1400)
+        previewCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 1400) }
         render()
     }
 
-    func render() { rendered = apply(to: preview) }
+    func render() {
+        guard let cg = previewCG else { return }
+        rendered = apply(to: cg)
+    }
 
     /// Full-resolution corrected image (for save / view).
-    func finalImage() -> UIImage? { apply(to: fullImage) }
-
-    private func apply(to image: UIImage) -> UIImage? {
-        guard let input = CIImage(image: image) else { return nil }
-        let out = correction.apply(to: input)
-        guard let cg = context.createCGImage(out, from: out.extent) else { return nil }
-        return UIImage(cgImage: cg)
+    func finalImage() -> PlatformImage? {
+        guard let cg = fullImage.cgImageValue else { return nil }
+        return apply(to: cg)
     }
-}
 
-extension UIImage {
-    func downscaled(maxDimension: CGFloat) -> UIImage {
-        let longest = max(size.width, size.height)
-        guard longest > maxDimension else { return self }
+    private func apply(to cg: CGImage) -> PlatformImage? {
+        let out = correction.apply(to: CIImage(cgImage: cg))
+        guard let result = context.createCGImage(out, from: out.extent) else { return nil }
+        #if os(iOS)
+        return PlatformImage(cgImage: result)
+        #else
+        return PlatformImage(cgImage: result, size: NSSize(width: result.width, height: result.height))
+        #endif
+    }
+
+    /// Downscale a CGImage so its longest side ≤ maxDimension (cross-platform).
+    static func downscale(_ cg: CGImage, maxDimension: CGFloat) -> CGImage? {
+        let longest = CGFloat(max(cg.width, cg.height))
+        guard longest > maxDimension else { return cg }
         let scale = maxDimension / longest
-        let newSize = CGSize(width: size.width * scale, height: size.height * scale)
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: newSize, format: format).image { _ in
-            draw(in: CGRect(origin: .zero, size: newSize))
-        }
+        let w = Int(CGFloat(cg.width) * scale), h = Int(CGFloat(cg.height) * scale)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return cg }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
     }
 }

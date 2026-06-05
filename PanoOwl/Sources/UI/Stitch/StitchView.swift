@@ -33,7 +33,7 @@ struct StitchView: View {
             .navigationTitle("Stitch")
             .toolbar {
                 if model.resultImage != nil || !model.pickerItems.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .primaryAction) {
                         Button("New") { model.reset() }
                     }
                 }
@@ -161,7 +161,7 @@ struct StitchView: View {
         VStack(spacing: 0) {
             if let image = model.resultImage {
                 ScrollView([.horizontal, .vertical]) {
-                    Image(uiImage: image)
+                    Image(platformImage: image)
                         .resizable().scaledToFit()
                         .frame(minWidth: 320)
                 }
@@ -198,12 +198,12 @@ struct StitchView: View {
             .padding()
             .background(.ultraThinMaterial)
         }
-        .fullScreenCover(isPresented: $show360) {
+        .panoCover(isPresented: $show360) {
             if let img = model.resultImage {
                 NavigationStack { Pano360View(image: img, title: "Panorama") }
             }
         }
-        .fullScreenCover(isPresented: $showAdjust) {
+        .panoCover(isPresented: $showAdjust) {
             if let img = model.resultImage {
                 CorrectionView(image: img) { corrected in model.applyCorrected(corrected) }
             }

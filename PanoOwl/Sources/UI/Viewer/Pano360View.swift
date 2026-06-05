@@ -1,13 +1,15 @@
 import SwiftUI
 import SceneKit
-import CoreMotion
 import PanoCore
+#if os(iOS)
+import CoreMotion
+#endif
 
 /// Immersive equirectangular viewer: maps the panorama onto the inside of a
-/// sphere with the camera at the centre, so dragging (or moving the device)
-/// looks around the scene. Works for full 360 and partial bands alike.
+/// sphere with the camera at the centre, so dragging (or, on iOS, moving the
+/// device) looks around the scene. Works for full 360 and partial bands.
 struct Pano360View: View {
-    let image: UIImage
+    let image: PlatformImage
     let title: String
     @Environment(\.dismiss) private var dismiss
     @State private var useGyro = false
@@ -18,15 +20,13 @@ struct Pano360View: View {
                 .ignoresSafeArea()
 
             HStack(spacing: 12) {
-                Button {
-                    useGyro.toggle()
-                } label: {
+                #if os(iOS)
+                Button { useGyro.toggle() } label: {
                     Image(systemName: useGyro ? "gyroscope" : "hand.draw")
                         .padding(10).background(.ultraThinMaterial, in: Circle())
                 }
-                Button {
-                    dismiss()
-                } label: {
+                #endif
+                Button { dismiss() } label: {
                     Image(systemName: "xmark")
                         .padding(10).background(.ultraThinMaterial, in: Circle())
                 }
@@ -34,50 +34,59 @@ struct Pano360View: View {
             .padding()
         }
         .navigationTitle(title)
+        #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        #endif
         .preferredColorScheme(.dark)
     }
 }
 
-/// SceneKit equirectangular sphere. UIKit lives in the app target; the package
-/// stays UI-free.
-private struct SphereSceneView: UIViewRepresentable {
-    let image: UIImage
+/// SceneKit equirectangular sphere. UIKit/AppKit live in the app target; the
+/// package stays UI-free.
+private struct SphereSceneView: PlatformViewRepresentable {
+    let image: PlatformImage
     let useGyro: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> SCNView {
+    private func makeView(_ coordinator: Coordinator) -> SCNView {
         let view = SCNView()
         view.backgroundColor = .black
-        view.scene = context.coordinator.makeScene(image: image)
-        view.pointOfView = context.coordinator.cameraNode
-        view.allowsCameraControl = true        // drag to look around
+        view.scene = coordinator.makeScene(image: image)
+        view.pointOfView = coordinator.cameraNode
+        view.allowsCameraControl = true
         view.antialiasingMode = .multisampling4X
         return view
     }
-
-    func updateUIView(_ view: SCNView, context: Context) {
+    private func update(_ view: SCNView, _ coordinator: Coordinator) {
         view.allowsCameraControl = !useGyro
-        context.coordinator.setGyro(useGyro)
+        coordinator.setGyro(useGyro)
     }
 
-    static func dismantleUIView(_ view: SCNView, coordinator: Coordinator) {
-        coordinator.setGyro(false)
-    }
+    #if os(iOS)
+    func makeUIView(context: Context) -> SCNView { makeView(context.coordinator) }
+    func updateUIView(_ view: SCNView, context: Context) { update(view, context.coordinator) }
+    static func dismantleUIView(_ view: SCNView, coordinator: Coordinator) { coordinator.setGyro(false) }
+    #else
+    func makeNSView(context: Context) -> SCNView { makeView(context.coordinator) }
+    func updateNSView(_ view: SCNView, context: Context) { update(view, context.coordinator) }
+    static func dismantleNSView(_ view: SCNView, coordinator: Coordinator) { coordinator.setGyro(false) }
+    #endif
 
     final class Coordinator {
         let cameraNode = SCNNode()
+        #if os(iOS)
         private let motion = CMMotionManager()
+        #endif
 
-        func makeScene(image: UIImage) -> SCNScene {
+        func makeScene(image: PlatformImage) -> SCNScene {
             let scene = SCNScene()
             let sphere = SCNSphere(radius: 10)
             sphere.segmentCount = 96
             let mat = SCNMaterial()
             mat.diffuse.contents = image
             mat.isDoubleSided = true
-            mat.cullMode = .front               // view the inside
+            mat.cullMode = .front
             sphere.firstMaterial = mat
             let node = SCNNode(geometry: sphere)
             node.scale = SCNVector3(-1, 1, 1)   // un-mirror the equirectangular map
@@ -92,18 +101,19 @@ private struct SphereSceneView: UIViewRepresentable {
         }
 
         func setGyro(_ on: Bool) {
+            #if os(iOS)
             if on {
                 guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
                 motion.deviceMotionUpdateInterval = 1.0 / 60.0
                 motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] m, _ in
                     guard let self, let a = m?.attitude else { return }
-                    // Map device attitude to the look direction.
                     self.cameraNode.eulerAngles = SCNVector3(Float(a.pitch - .pi / 2),
                                                              Float(a.yaw), Float(a.roll))
                 }
-            } else {
-                if motion.isDeviceMotionActive { motion.stopDeviceMotionUpdates() }
+            } else if motion.isDeviceMotionActive {
+                motion.stopDeviceMotionUpdates()
             }
+            #endif
         }
     }
 }

@@ -6,7 +6,7 @@ import PanoCore
 /// returns the full-resolution corrected image.
 struct CorrectionView: View {
     @State private var model: CorrectionModel
-    let onApply: (UIImage) -> Void
+    let onApply: (PlatformImage) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Mode = .perspective
 
@@ -18,7 +18,7 @@ struct CorrectionView: View {
         }
     }
 
-    init(image: UIImage, onApply: @escaping (UIImage) -> Void) {
+    init(image: PlatformImage, onApply: @escaping (PlatformImage) -> Void) {
         _model = State(initialValue: CorrectionModel(image: image))
         self.onApply = onApply
     }
@@ -31,10 +31,12 @@ struct CorrectionView: View {
             }
             .background(Color.black)
             .navigationTitle("Adjust")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
                         if let final = model.finalImage() { onApply(final) }
                         dismiss()
@@ -51,7 +53,7 @@ struct CorrectionView: View {
         GeometryReader { geo in
             ZStack {
                 if let img = model.rendered {
-                    Image(uiImage: img).resizable().scaledToFit()
+                    Image(platformImage: img).resizable().scaledToFit()
                 }
                 if mode == .perspective { cornerHandles(in: geo.size) }
             }
@@ -62,7 +64,7 @@ struct CorrectionView: View {
     /// Four draggable corners. Offsets are normalized to image size; +y is up in
     /// image space, so on-screen downward drag decreases y.
     private func cornerHandles(in size: CGSize) -> some View {
-        let rect = fittedRect(imageSize: model.rendered?.size ?? size, in: size)
+        let rect = fittedRect(imageSize: model.rendered?.pixelSize ?? size, in: size)
         let positions = [CGPoint(x: rect.minX, y: rect.minY),  // TL
                          CGPoint(x: rect.maxX, y: rect.minY),  // TR
                          CGPoint(x: rect.maxX, y: rect.maxY),  // BR

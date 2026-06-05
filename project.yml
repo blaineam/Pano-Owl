@@ -48,6 +48,35 @@ targets:
         ENABLE_PREVIEWS: YES
         CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl.entitlements
 
+  # ---------- Native macOS app (multiplatform SwiftUI, shares PanoKit) ----------
+  PanoOwlMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: PanoOwl/Sources
+        excludes:
+          - "UI/Capture/**"        # camera capture is iOS-only
+      - path: PanoOwl/Resources/Assets.xcassets
+    resources:
+      - path: PanoOwl/Resources/Assets.xcassets
+    dependencies:
+      - package: PanoKit
+        product: PanoKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPano
+        PRODUCT_NAME: PanoOwl
+        INFOPLIST_FILE: PanoOwl/Resources/Info-macOS.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "100"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_PREVIEWS: YES
+        CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl-macOS.entitlements
+
   PanoOwlTests:
     type: bundle.unit-test
     platform: iOS

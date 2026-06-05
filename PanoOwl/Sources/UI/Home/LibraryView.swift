@@ -6,7 +6,7 @@ import PanoCore
 /// in-app 360 viewer. (Persisted project history lands with the capture step.)
 struct LibraryView: View {
     @State private var pickerItem: PhotosPickerItem?
-    @State private var viewerImage: UIImage?
+    @State private var viewerImage: PlatformImage?
     @State private var loading = false
 
     var body: some View {
@@ -31,13 +31,13 @@ struct LibraryView: View {
                 loading = true
                 Task {
                     if let data = try? await newItem.loadTransferable(type: Data.self),
-                       let img = UIImage(data: data) {
+                       let img = PlatformImage.load(data: data) {
                         viewerImage = img
                     }
                     loading = false
                 }
             }
-            .fullScreenCover(item: Binding(
+            .panoCover(item: Binding(
                 get: { viewerImage.map { IdentifiableImage(image: $0) } },
                 set: { if $0 == nil { viewerImage = nil; pickerItem = nil } }
             )) { wrapped in
@@ -49,7 +49,7 @@ struct LibraryView: View {
 
 private struct IdentifiableImage: Identifiable {
     let id = UUID()
-    let image: UIImage
+    let image: PlatformImage
 }
 
 #Preview {
