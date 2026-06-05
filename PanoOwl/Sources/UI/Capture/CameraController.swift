@@ -117,6 +117,12 @@ final class CameraController: NSObject {
     var currentLens: Lens = .wide
     var availableLenses: [Lens] = [.wide]
     var onTargetNow = false
+    /// The target the reticle is currently guiding toward. Sticky (see `evaluate`)
+    /// so it doesn't flip between neighbours when you're hovering near one.
+    var aimTargetID: Int?
+    var aimTarget: CapturePlan.Target? {
+        aimTargetID.flatMap { id in guidance.plan.targets.first { $0.id == id } }
+    }
     var lastWasBlurry = false
     var statusText = "Pan slowly to the highlighted target"
     var heading: Double?
@@ -129,6 +135,8 @@ final class CameraController: NSObject {
     private let motion = CMMotionManager()
     private let location = CLLocationManager()
     private var startYaw: Double?
+    private var smoothedYaw: Double?     // low-pass filtered aim (kills reticle jitter)
+    private var smoothedPitch = 0.0
     private var capturing = false
     private var sceneBaseline = 0.0
     private let captureDir: URL = {
@@ -181,6 +189,7 @@ final class CameraController: NSObject {
         guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
                                                      horizontalFOV: fov, verticalFOV: fov * 0.75,
                                                      horizontalSweep: 360))
+        aimTargetID = nil
     }
 
     private func requestCameraAccess() async -> Bool {
@@ -200,16 +209,27 @@ final class CameraController: NSObject {
             guard let self, let a = m?.attitude else { return }
             let yawDeg = a.yaw * 180 / .pi, pitchDeg = a.pitch * 180 / .pi
             MainActor.assumeIsolated {   // CoreMotion delivers on the main thread
-                if self.startYaw == nil { self.startYaw = yawDeg }
-                self.yaw = self.guidance.wrapDegrees(yawDeg - (self.startYaw ?? 0))
-                self.pitch = pitchDeg
+                if self.startYaw == nil { self.startYaw = yawDeg; self.smoothedYaw = nil }
+                let rel = self.guidance.wrapDegrees(yawDeg - (self.startYaw ?? 0))
+                // Wrap-aware exponential low-pass so the reticle tracks intent, not
+                // sensor noise (raw 30 Hz attitude makes it vibrate near a target).
+                let alpha = 0.18
+                if let prev = self.smoothedYaw {
+                    self.smoothedYaw = self.guidance.wrapDegrees(prev + alpha * self.guidance.wrapDegrees(rel - prev))
+                    self.smoothedPitch += alpha * (pitchDeg - self.smoothedPitch)
+                } else {
+                    self.smoothedYaw = rel; self.smoothedPitch = pitchDeg
+                }
+                self.yaw = self.smoothedYaw ?? rel
+                self.pitch = self.smoothedPitch
                 self.evaluate()
             }
         }
     }
 
     private func evaluate() {
-        guard running, !capturing, let target = guidance.nextTarget(yaw: yaw, pitch: pitch) else {
+        updateAimTarget()
+        guard running, !capturing, let target = aimTarget else {
             onTargetNow = false
             if guidance.isComplete { statusText = "All frames captured — ready to stitch." }
             return
@@ -217,6 +237,12 @@ final class CameraController: NSObject {
         onTargetNow = guidance.isOnTarget(target, yaw: yaw, pitch: pitch)
         statusText = onTargetNow ? "Hold steady…" : "Pan to the highlighted target"
         if onTargetNow { capture(for: target.id) }
+    }
+
+    /// Sticky guidance target (hysteresis lives in `CaptureGuidance.stableTarget`),
+    /// so the reticle doesn't flip between neighbours while you hover near one.
+    private func updateAimTarget() {
+        aimTargetID = guidance.stableTarget(current: aimTargetID, yaw: yaw, pitch: pitch)?.id
     }
 
     private func capture(for targetID: Int) {
@@ -254,6 +280,8 @@ final class CameraController: NSObject {
         capturedURLs.removeAll()
         guidance = CaptureGuidance(plan: guidance.plan)
         startYaw = nil
+        smoothedYaw = nil
+        aimTargetID = nil
         lastWasBlurry = false
     }
 }

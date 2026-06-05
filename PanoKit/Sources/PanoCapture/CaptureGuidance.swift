@@ -25,6 +25,24 @@ public struct CaptureGuidance: Sendable {
             .min { angularDistance($0, yaw: yaw, pitch: pitch) < angularDistance($1, yaw: yaw, pitch: pitch) }
     }
 
+    /// Hysteretic target choice for the reticle: keep `current` until it's captured
+    /// or another target is clearly closer (distance < `switchRatio` × current's).
+    /// This stops the reticle flipping between neighbouring targets — the "it
+    /// bounces around when I get close" problem — when you hover near one.
+    public func stableTarget(current: Int?, yaw: Double, pitch: Double,
+                             switchRatio: Double = 0.7) -> CapturePlan.Target? {
+        let candidate = nextTarget(yaw: yaw, pitch: pitch)
+        if let cur = current, !captured.contains(cur),
+           let curT = plan.targets.first(where: { $0.id == cur }) {
+            if let cand = candidate, cand.id != cur,
+               angularDistance(cand, yaw: yaw, pitch: pitch) < angularDistance(curT, yaw: yaw, pitch: pitch) * switchRatio {
+                return cand
+            }
+            return curT
+        }
+        return candidate
+    }
+
     /// Whether the current aim is within tolerance of a target (ready to shoot).
     public func isOnTarget(_ t: CapturePlan.Target, yaw: Double, pitch: Double) -> Bool {
         angularDistance(t, yaw: yaw, pitch: pitch) <= plan.tolerance

@@ -144,6 +144,13 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Capture aiming stability
+- **The reticle no longer bounces when you get close to a target.** The aim is now
+  wrap-aware low-pass filtered, so the ring tracks your intent instead of raw 30 Hz
+  gyro noise, and target selection is hysteretic (`CaptureGuidance.stableTarget`) —
+  it holds the current target until it's captured or another is clearly closer,
+  instead of flipping between neighbours. Covered by new guidance unit tests.
+
 ### On-device automated tests (proof it works on hardware)
 - Added an **on-device pixel-correctness test** (`PanoOwlTests`): it stitches a
   red-left/blue-right image on the real GPU, reads the **output pixels back**, and

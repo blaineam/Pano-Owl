@@ -63,7 +63,7 @@ struct CaptureView: View {
     }
 
     private func reticle(in size: CGSize) -> some View {
-        let target = cam.guidance.nextTarget(yaw: cam.yaw, pitch: cam.pitch)
+        let target = cam.aimTarget
         let nudge = target.map { cam.guidance.nudge(to: $0, yaw: cam.yaw, pitch: cam.pitch) } ?? (x: 0.0, y: 0.0)
         let offset = CGSize(width: nudge.x * size.width * 0.4, height: nudge.y * size.height * 0.4)
         return ZStack {

@@ -40,6 +40,33 @@ struct CaptureGuidanceTests {
         #expect(n.x <= 1 && n.x >= -1)
     }
 
+    @Test("Sticky target: doesn't flip to a neighbour on a small nudge past midpoint")
+    func stickyTarget() {
+        let g = CaptureGuidance(plan: plan())
+        let ts = g.plan.targets.sorted { $0.yawDegrees < $1.yawDegrees }
+        let a = ts[0], b = ts[1]                       // two adjacent targets
+        let mid = (a.yawDegrees + b.yawDegrees) / 2
+
+        // Aiming at A, A is the choice.
+        #expect(g.stableTarget(current: nil, yaw: a.yawDegrees, pitch: 0)?.id == a.id)
+        // Drift just past the midpoint toward B: without hysteresis the nearest flips
+        // to B; with it, A is held (B isn't 30% closer yet).
+        let held = g.stableTarget(current: a.id, yaw: mid + 1, pitch: 0)
+        #expect(held?.id == a.id, "should hold A, got \(held?.id ?? -1)")
+        // Move clearly into B's basin: now it switches.
+        let switched = g.stableTarget(current: a.id, yaw: b.yawDegrees - 2, pitch: 0)
+        #expect(switched?.id == b.id)
+    }
+
+    @Test("Sticky target skips the current once it's captured")
+    func stickyAfterCapture() {
+        var g = CaptureGuidance(plan: plan())
+        let ts = g.plan.targets.sorted { $0.yawDegrees < $1.yawDegrees }
+        g.markCaptured(ts[0].id)
+        // Even aiming right at the captured target, it won't be chosen again.
+        #expect(g.stableTarget(current: ts[0].id, yaw: ts[0].yawDegrees, pitch: 0)?.id != ts[0].id)
+    }
+
     @Test("Completion tracks captured set")
     func completion() {
         var g = CaptureGuidance(plan: plan())
