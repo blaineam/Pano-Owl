@@ -36,14 +36,16 @@ struct OutOfCoreCompositor {
     /// Planar homography warp. `hInv` maps canvas(pano) coords → full-res source.
     func warpHomography(source: MTLTexture, hInv: simd_float3x3,
                         footprint fp: (x: Int, y: Int, w: Int, h: Int),
-                        srcW: Int, srcH: Int, feather: Float, to url: URL) throws -> Footprint {
+                        srcW: Int, srcH: Int, feather: Float, weightExponent: Float = 1,
+                        to url: URL) throws -> Footprint {
         try writeFootprint(fp: fp, to: url) { chunkAccum, chunkOriginX, chunkOriginY, cmd in
             let pipe = try ctx.pipeline("warp_accumulate_homography")
             guard let enc = cmd.makeComputeCommandEncoder() else { return }
             var params = WarpHomographyParams(
                 hInv: hInv,
                 canvasOrigin: SIMD2(Int32(chunkOriginX), Int32(chunkOriginY)),
-                srcW: Int32(srcW), srcH: Int32(srcH), featherMargin: feather)
+                srcW: Int32(srcW), srcH: Int32(srcH), featherMargin: feather,
+                weightExponent: weightExponent)
             enc.setTexture(source, index: 0)
             enc.setTexture(chunkAccum, index: 1)
             enc.setBytes(&params, length: MemoryLayout<WarpHomographyParams>.stride, index: 0)
@@ -55,7 +57,8 @@ struct OutOfCoreCompositor {
     /// Projection warp (equirectangular / cylindrical) from OpenCV-built maps.
     func warpMaps(source: MTLTexture, xmap: [Float], ymap: [Float],
                   footprint fp: (x: Int, y: Int, w: Int, h: Int),
-                  srcW: Int, srcH: Int, feather: Float, to url: URL) throws -> Footprint {
+                  srcW: Int, srcH: Int, feather: Float, weightExponent: Float = 1,
+                  to url: URL) throws -> Footprint {
         try writeFootprint(fp: fp, to: url) { chunkAccum, chunkOriginX, chunkOriginY, cmd in
             let pipe = try ctx.pipeline("warp_maps_accumulate")
             // Upload only this chunk's slice of the maps.
@@ -75,7 +78,8 @@ struct OutOfCoreCompositor {
                   let yt = floatTexture(ys, width: cw, height: ch),
                   let enc = cmd.makeComputeCommandEncoder() else { return }
             var params = WarpMapParams(tileOrigin: SIMD2(0, 0), tileW: Int32(cw), tileH: Int32(ch),
-                                       srcW: Int32(srcW), srcH: Int32(srcH), featherMargin: feather)
+                                       srcW: Int32(srcW), srcH: Int32(srcH), featherMargin: feather,
+                                       weightExponent: weightExponent)
             enc.setTexture(source, index: 0)
             enc.setTexture(xt, index: 1)
             enc.setTexture(yt, index: 2)

@@ -138,6 +138,7 @@ struct StitchView: View {
                 }.pickerStyle(.segmented)
             }
             Toggle("Auto-crop edges", isOn: $model.options.autoCrop)
+            Toggle("Reduce ghosting (moving objects)", isOn: $model.options.deghost)
             Toggle("Detect multiple panoramas", isOn: $model.options.detectMultiplePanoramas)
         }
         .padding()

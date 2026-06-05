@@ -118,6 +118,7 @@ public struct Stitcher: Sendable {
                                                  fullSizes: fullSizes, fScale: fScales.first ?? 1,
                                                  projection: request.options.projection,
                                                  rawScale: reg.warpedImageScale,
+                                                 deghost: request.options.deghost,
                                                  workDir: workDir, report: report) {
             footprints = proj.footprints; canvasW = proj.w; canvasH = proj.h; sphere = proj.sphere
         } else {
@@ -126,6 +127,7 @@ public struct Stitcher: Sendable {
                                             homographies: usedIdx.map { homographies[$0] },
                                             regSizes: usedIdx.map { (regCGs[$0].width, regCGs[$0].height) },
                                             fullSizes: fullSizes, fScales: fScales,
+                                            deghost: request.options.deghost,
                                             workDir: workDir, report: report)
             footprints = plan.footprints; canvasW = plan.w; canvasH = plan.h
         }
@@ -167,9 +169,10 @@ public struct Stitcher: Sendable {
     private func planarFootprints(ingest: ImageIngest, compositor: OutOfCoreCompositor,
                                   urls: [URL], homographies: [simd_float3x3],
                                   regSizes: [(Int, Int)], fullSizes: [(w: Int, h: Int)],
-                                  fScales: [Double], workDir: URL,
+                                  fScales: [Double], deghost: Bool, workDir: URL,
                                   report: (StitchProgress.Stage, Double, String?) -> Void)
         throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int) {
+        let exponent: Float = deghost ? 6 : 1
 
         let fRef = fScales.first ?? 1
         // Scale each registration homography into full-res reference coordinates.
@@ -191,7 +194,7 @@ public struct Stitcher: Sendable {
             let tmp = workDir.appendingPathComponent("fp\(i).raw16")
             footprints.append(try compositor.warpHomography(
                 source: full.texture, hInv: fullH[i].inverse, footprint: fp,
-                srcW: full.width, srcH: full.height, feather: 48, to: tmp))
+                srcW: full.width, srcH: full.height, feather: 48, weightExponent: exponent, to: tmp))
         }
         return (footprints, canvasW, canvasH)
     }
@@ -201,9 +204,10 @@ public struct Stitcher: Sendable {
     private func projectionFootprints(ctx: MetalContext, ingest: ImageIngest, compositor: OutOfCoreCompositor,
                                       urls: [URL], cameras: [CVBackend.CVCamera],
                                       fullSizes: [(w: Int, h: Int)], fScale: Double,
-                                      projection: PanoProjection, rawScale: Double, workDir: URL,
+                                      projection: PanoProjection, rawScale: Double, deghost: Bool, workDir: URL,
                                       report: (StitchProgress.Stage, Double, String?) -> Void)
         throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int, sphere: PanoExporter.SphereInfo?)? {
+        let exponent: Float = deghost ? 6 : 1
 
         // Scale cameras + pano scale from registration res to full res.
         let scale = min(rawScale * fScale, 60_000.0 / (2 * .pi))   // cap full-360 circumference
@@ -230,7 +234,7 @@ public struct Stitcher: Sendable {
             let tmp = workDir.appendingPathComponent("fp\(i).raw16")
             footprints.append(try compositor.warpMaps(
                 source: full.texture, xmap: m.xmap, ymap: m.ymap, footprint: fp,
-                srcW: full.width, srcH: full.height, feather: 48, to: tmp))
+                srcW: full.width, srcH: full.height, feather: 48, weightExponent: exponent, to: tmp))
         }
         let sphere = projection == .spherical
             ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil

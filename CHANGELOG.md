@@ -126,10 +126,15 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   description, promo text, and 2.0 relaunch What's New.
 - GitHub Pages landing page (`docs/index.html`).
 
+### Engine — deghosting
+- **Deghosting** (on by default): a seam-weight exponent makes each overlap pixel
+  come predominantly from its most-central source instead of averaging the
+  overlap, so moving objects don't double into ghosts. "Reduce ghosting" toggle.
+  (Validated: it changes the overlap composite vs. smooth blending.)
+
 ### Planned
 - Step 7 cont. — capture App Store screenshots (no-PII demo mode) via the shared
   pipeline + ASC upload + submission (needs a device/sim run + ASC credentials)
-- Deghosting (seam-aware blending to remove moving objects at overlaps)
 - Native macOS target (engine is already platform-agnostic)
 - Step 4 — Capture assistant (motion guidance, blur detection, lenses, GPS/heading)
 - Step 5 — 360 viewer, Photos I/O, GPano/GSpherical/GPS metadata

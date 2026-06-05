@@ -10,10 +10,12 @@ public struct WarpMapParams {
     public var srcW: Int32
     public var srcH: Int32
     public var featherMargin: Float
+    public var weightExponent: Float
     public init(tileOrigin: SIMD2<Int32>, tileW: Int32, tileH: Int32,
-                srcW: Int32, srcH: Int32, featherMargin: Float) {
+                srcW: Int32, srcH: Int32, featherMargin: Float, weightExponent: Float = 1) {
         self.tileOrigin = tileOrigin; self.tileW = tileW; self.tileH = tileH
-        self.srcW = srcW; self.srcH = srcH; self.featherMargin = featherMargin
+        self.srcW = srcW; self.srcH = srcH
+        self.featherMargin = featherMargin; self.weightExponent = weightExponent
     }
 }
 

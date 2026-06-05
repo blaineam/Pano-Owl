@@ -70,7 +70,8 @@ struct WarpHomoParams {
     int2     canvasOrigin; // canvas (0,0) expressed in reference coords
     int      srcW;
     int      srcH;
-    float    featherMargin; // px ramp from image edge for smooth overlap blend
+    float    featherMargin;   // px ramp from image edge for smooth overlap blend
+    float    weightExponent;  // 1 = smooth blend; >1 = seam-like (deghosting)
 };
 
 // Warp one source image into the shared accumulator, premultiplied by a feather
@@ -96,6 +97,7 @@ kernel void warp_accumulate_homography(texture2d<float, access::sample>     src 
     float dEdge = min(min(uv.x, float(p.srcW - 1) - uv.x),
                       min(uv.y, float(p.srcH - 1) - uv.y));
     float w = clamp(dEdge / max(p.featherMargin, 1.0), 0.0, 1.0);
+    w = pow(w, max(p.weightExponent, 1.0));   // >1 → seam-like (deghosting)
     if (w <= 0.0) return;
 
     constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
@@ -183,6 +185,7 @@ struct WarpMapParams {
     int   tileW, tileH;
     int   srcW, srcH;
     float featherMargin;
+    float weightExponent;   // 1 = smooth blend; >1 = seam-like (deghosting)
 };
 
 // Resample one source image into the canvas using OpenCV-computed source-coord
@@ -207,6 +210,7 @@ kernel void warp_maps_accumulate(texture2d<float, access::sample>     src   [[te
 
     float dEdge = min(min(sx, float(p.srcW - 1) - sx), min(sy, float(p.srcH - 1) - sy));
     float w = clamp(dEdge / max(p.featherMargin, 1.0), 0.0, 1.0);
+    w = pow(w, max(p.weightExponent, 1.0));   // >1 → seam-like (deghosting)
     if (w <= 0.0) return;
 
     constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);

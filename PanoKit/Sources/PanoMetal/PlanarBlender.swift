@@ -10,9 +10,12 @@ public struct WarpHomographyParams {
     public var srcW: Int32
     public var srcH: Int32
     public var featherMargin: Float
-    public init(hInv: simd_float3x3, canvasOrigin: SIMD2<Int32>, srcW: Int32, srcH: Int32, featherMargin: Float) {
+    public var weightExponent: Float
+    public init(hInv: simd_float3x3, canvasOrigin: SIMD2<Int32>, srcW: Int32, srcH: Int32,
+                featherMargin: Float, weightExponent: Float = 1) {
         self.hInv = hInv; self.canvasOrigin = canvasOrigin
-        self.srcW = srcW; self.srcH = srcH; self.featherMargin = featherMargin
+        self.srcW = srcW; self.srcH = srcH
+        self.featherMargin = featherMargin; self.weightExponent = weightExponent
     }
 }
 
