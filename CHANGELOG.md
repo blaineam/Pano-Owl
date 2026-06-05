@@ -144,6 +144,23 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Device hardening (on-device testing)
+- **Camera no longer crashes on init** (real devices): all `AVCaptureSession` work
+  moved off the main actor into a dedicated non-isolated `CameraSession` so no
+  main-actor code runs on the capture queue (a Swift 6 trap that only fired on
+  hardware, never the simulator).
+- **4K video → panorama OOM fixed**: the frame extractor now *streams* the timeline
+  (≤2 frames in memory at once instead of all ~48 4K candidates), and the
+  out-of-core compositor drains Metal textures per tile/chunk via `autoreleasepool`.
+- **Blank/“nothing rendered” + crash on Save fixed**: a finished panorama can be
+  gigapixel (a 360° pan is ~60 000 px wide). The preview now decodes a **bounded
+  downsample** via ImageIO instead of loading the whole file into memory, and Save
+  streams the full-resolution file. Genuinely empty results (frames that don’t
+  overlap) now **fail with a clear message** instead of silently “succeeding.”
+- **New Distort tab** in Adjust: **bend the horizon up or down along a smooth arch**
+  with adjustable amplitude and re-centerable peak — for taming or adding the curve
+  a wide pano puts on a level horizon.
+
 ### Remaining (needs your involvement)
 - Monkr framing of the raw screenshots + **App Store Connect upload + submission**
   of the 2.0 build (requires ASC credentials and a signed archive on your account).

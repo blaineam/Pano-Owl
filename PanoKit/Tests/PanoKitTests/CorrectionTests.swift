@@ -30,4 +30,37 @@ struct CorrectionTests {
         let out = c.apply(to: img)
         #expect(out.extent.width > 0 && out.extent.height > 0)
     }
+
+    @Test("Horizon bend arches at center, anchored at edges, sign follows amplitude")
+    func horizonBendCurve() {
+        var c = PanoCorrection()
+        #expect(c.isIdentity)
+        c.horizonBend = 0.2
+        #expect(!c.isIdentity)
+        let h = 1000.0
+        let center = c.bendDisplacement(at: 0.5, height: h)
+        let edge = c.bendDisplacement(at: 0.0, height: h)
+        #expect(abs(center - 200) <= 1)        // 0.2 * 1000 at the peak
+        #expect(abs(edge) <= 1)                // pinned at the edge
+        #expect(c.bendDisplacement(at: 0.25, height: h) > 0)  // smooth hump in between
+        c.horizonBend = -0.2
+        #expect(c.bendDisplacement(at: 0.5, height: h) < 0)   // down bows negative
+    }
+
+    @Test("Bend re-centers the arch peak")
+    func horizonBendOffCenter() {
+        var c = PanoCorrection()
+        c.horizonBend = 0.2; c.horizonBendCenter = 0.25
+        #expect(c.bendDisplacement(at: 0.25, height: 1000) > c.bendDisplacement(at: 0.5, height: 1000))
+    }
+
+    @Test("Bend renders a CGImage of the same size with no bend = passthrough")
+    func bendPassthrough() {
+        let cg = CIContext().createCGImage(img, from: img.extent)!
+        let c = PanoCorrection()
+        #expect(c.bend(cg).width == cg.width && c.bend(cg).height == cg.height)
+        var b = PanoCorrection(); b.horizonBend = 0.15
+        let out = b.bend(cg)
+        #expect(out.width == cg.width && out.height == cg.height)
+    }
 }

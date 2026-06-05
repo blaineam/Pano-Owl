@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 
 #if os(iOS)
 import UIKit
@@ -28,6 +29,51 @@ extension PlatformImage {
         #else
         return NSImage(data: data)
         #endif
+    }
+
+    /// Decode a *bounded* preview of a possibly-gigapixel file without ever
+    /// allocating the full image. Panoramas can be 60000+ px wide (≈1 GP); loading
+    /// the whole thing for an on-screen preview blows device memory (blank render +
+    /// crash on the next touch). ImageIO downsamples while decoding, so peak memory
+    /// is ∝ `maxPixel²`, not the source. The full-res file is kept for export.
+    static func downsampled(contentsOf url: URL, maxPixel: Int = 4096) -> PlatformImage? {
+        guard let cg = Self.downsampledCGImage(contentsOf: url, maxPixel: maxPixel) else { return nil }
+        #if os(iOS)
+        return UIImage(cgImage: cg)
+        #else
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        #endif
+    }
+
+    static func downsampledCGImage(contentsOf url: URL, maxPixel: Int = 4096) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+
+    /// Fraction of opaque (alpha > ~0) pixels, sampled at low res. ~0 means the
+    /// stitch produced an empty/transparent canvas (frames didn't overlap) rather
+    /// than a real panorama — so we can fail honestly instead of "saving" a blank.
+    static func opaqueFraction(of cg: CGImage, sample: Int = 96) -> Double {
+        let w = min(sample, cg.width), h = min(sample, cg.height)
+        guard w > 0, h > 0 else { return 0 }
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return 1 }   // can't tell → assume content (don't false-fail)
+        var opaque = 0
+        for i in stride(from: 3, to: px.count, by: 4) where px[i] > 8 { opaque += 1 }
+        return Double(opaque) / Double(w * h)
     }
 
     /// Pixel dimensions (NSImage.size is in points; use the bitmap rep).

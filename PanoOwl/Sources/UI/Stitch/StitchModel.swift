@@ -67,9 +67,8 @@ final class StitchModel {
             let result = try await engine.fuseExposures(urls.map { PanoSourceImage(url: $0) },
                                                         outputDirectory: outDir,
                                                         bitDepth: options.bitDepth)
-            resultURL = result.outputURL
-            resultSize = CGSize(width: result.pixelWidth, height: result.pixelHeight)
-            resultImage = PlatformImage.load(contentsOf: result.outputURL)
+            _ = presentResult(url: result.outputURL,
+                              size: CGSize(width: result.pixelWidth, height: result.pixelHeight))
             phase = .done
         } catch let error as PanoError { phase = .failed(error.description) }
         catch { phase = .failed(error.localizedDescription) }
@@ -98,13 +97,35 @@ final class StitchModel {
                 }
             }
             guard let first = results.first else { phase = .failed("No panorama was produced."); return }
-            resultURL = first.outputURL
-            resultSize = CGSize(width: first.pixelWidth, height: first.pixelHeight)
-            resultImage = PlatformImage.load(contentsOf: first.outputURL)
+            guard presentResult(url: first.outputURL,
+                                size: CGSize(width: first.pixelWidth, height: first.pixelHeight)) else {
+                phase = .failed("The stitch finished but the panorama came out empty — the frames likely don't overlap enough. Pan more slowly with ~30% overlap, or pick a clip with steadier motion.")
+                return
+            }
             extraResultURLs = results.dropFirst().map(\.outputURL)
             phase = .done
         } catch let error as PanoError { phase = .failed(error.description) }
         catch { phase = .failed(error.localizedDescription) }
+    }
+
+    /// Point the UI at a finished panorama file. Loads a **bounded** preview (the
+    /// file itself can be gigapixel — never decode it whole for display) and keeps
+    /// the full-res URL for export. Returns false if the panorama is empty/blank.
+    @discardableResult
+    private func presentResult(url: URL, size: CGSize) -> Bool {
+        guard let cg = PlatformImage.downsampledCGImage(contentsOf: url, maxPixel: 4096) else {
+            resultURL = url; resultSize = size; resultImage = nil
+            return false
+        }
+        guard PlatformImage.opaqueFraction(of: cg) > 0.005 else { return false }
+        resultURL = url
+        resultSize = size
+        #if os(iOS)
+        resultImage = UIImage(cgImage: cg)
+        #else
+        resultImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        #endif
+        return true
     }
 
     /// Write each picked item's data to a temp file the engine can read.

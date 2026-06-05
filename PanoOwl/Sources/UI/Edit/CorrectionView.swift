@@ -11,10 +11,15 @@ struct CorrectionView: View {
     @State private var mode: Mode = .perspective
 
     enum Mode: String, CaseIterable, Identifiable {
-        case straighten = "Straighten", perspective = "Perspective", crop = "Crop"
+        case straighten = "Straighten", distort = "Distort", perspective = "Perspective", crop = "Crop"
         var id: String { rawValue }
         var icon: String {
-            switch self { case .straighten: return "level"; case .perspective: return "skew"; case .crop: return "crop" }
+            switch self {
+            case .straighten: return "level"
+            case .distort: return "wave.3.forward"
+            case .perspective: return "skew"
+            case .crop: return "crop"
+            }
         }
     }
 
@@ -99,6 +104,19 @@ struct CorrectionView: View {
                 labeledSlider("Angle", value: Binding(
                     get: { Double(model.correction.straightenRadians) },
                     set: { model.correction.straightenRadians = Float($0) }), range: -0.26...0.26)
+            case .distort:
+                Text("Bend the horizon up or down along a curve.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                labeledSlider("Amplitude", value: Binding(
+                    get: { Double(model.correction.horizonBend) },
+                    set: { model.correction.horizonBend = Float($0) }), range: -0.3...0.3)
+                labeledSlider("Center", value: Binding(
+                    get: { Double(model.correction.horizonBendCenter) },
+                    set: { model.correction.horizonBendCenter = Float($0) }), range: 0...1)
+                Button("Reset bend") {
+                    model.correction.horizonBend = 0
+                    model.correction.horizonBendCenter = 0.5
+                }.buttonStyle(.bordered)
             case .perspective:
                 Text("Drag the corners to correct distortion.")
                     .font(.footnote).foregroundStyle(.secondary)

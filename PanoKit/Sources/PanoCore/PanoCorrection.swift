@@ -11,6 +11,16 @@ public struct PanoCorrection: Sendable, Equatable {
     /// Straighten/level angle in radians.
     public var straightenRadians: Float = 0
 
+    /// Horizon bend: vertical displacement following a smooth arch across the
+    /// width, as a signed fraction of image height (≈ -0.3…0.3). Positive bows the
+    /// horizon up at the center, negative bows it down — for taming, or adding,
+    /// the curve a wide pano puts on a level horizon. 0 = no bend.
+    public var horizonBend: Float = 0
+
+    /// Where the arch peaks across the width, 0…1 (0.5 = center), so the bend can
+    /// be aimed at the actual horizon feature rather than the geometric middle.
+    public var horizonBendCenter: Float = 0.5
+
     /// Per-corner pull, normalized to image size, in (TL, TR, BR, BL) order.
     /// +x pulls right, +y pulls up (image space). Zero = no perspective change.
     public var cornerOffsets: [CGPoint] = [.zero, .zero, .zero, .zero]
@@ -24,8 +34,44 @@ public struct PanoCorrection: Sendable, Equatable {
     public init() {}
 
     public var isIdentity: Bool {
-        straightenRadians == 0 && cornerOffsets.allSatisfy { $0 == .zero }
+        straightenRadians == 0 && horizonBend == 0 && cornerOffsets.allSatisfy { $0 == .zero }
             && cropLeft == 0 && cropTop == 0 && cropRight == 0 && cropBottom == 0
+    }
+
+    /// Vertical displacement (in pixels, +up) of the horizon arch at normalized
+    /// x = `t` (0…1) for an image `height` px tall. Raised-cosine hump centered at
+    /// `horizonBendCenter`, pinned to 0 a half-width away so edges stay anchored.
+    public func bendDisplacement(at t: Double, height: Double) -> Double {
+        guard horizonBend != 0 else { return 0 }
+        let dist = min(1.0, abs(t - Double(horizonBendCenter)) / 0.5)
+        let hump = 0.5 * (1 + cos(.pi * dist))          // 1 at center → 0 at edges
+        return Double(horizonBend) * height * hump
+    }
+
+    /// Apply the horizon bend to a CGImage (pure CoreGraphics so it composes before
+    /// the Core Image chain and unit-tests without a GPU). Each thin vertical strip
+    /// is shifted by `bendDisplacement`, approximating output(x,y)=input(x,y−d(x)).
+    /// Returns the input unchanged when there's no bend.
+    public func bend(_ cg: CGImage) -> CGImage {
+        guard horizonBend != 0 else { return cg }
+        let w = cg.width, h = cg.height
+        guard w > 1, h > 1,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return cg }
+        ctx.interpolationQuality = .high
+        let strips = min(w, 256)
+        for s in 0..<strips {
+            let x0 = s * w / strips
+            let x1 = (s + 1) * w / strips
+            let cx = (Double(x0) + Double(x1)) / 2
+            let d = bendDisplacement(at: cx / Double(w), height: Double(h))
+            ctx.saveGState()
+            ctx.clip(to: CGRect(x: x0, y: 0, width: max(1, x1 - x0), height: h))
+            ctx.draw(cg, in: CGRect(x: 0, y: d, width: Double(w), height: Double(h)))   // +d = up
+            ctx.restoreGState()
+        }
+        return ctx.makeImage() ?? cg
     }
 
     /// Apply the correction, returning an origin-normalized CIImage.
