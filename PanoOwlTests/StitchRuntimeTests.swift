@@ -1,0 +1,125 @@
+import Testing
+import Foundation
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+import PanoCore
+
+/// Runs ON the iOS simulator (the app test target) to validate the iOS OpenCV
+/// slice + Metal pipeline at runtime — not just the host macOS slice that
+/// PanoKitTests exercises. Same self-reconstruction idea: split a textured image
+/// into two overlapping halves and stitch them back.
+struct StitchRuntimeTests {
+
+    @Test("iOS runtime: two overlapping halves reconstruct the full width")
+    func runtimeReconstruct() async throws {
+        let fullW = 900, fullH = 400
+        let original = Self.texturedImage(fullW, fullH)
+        let halfW = (fullW + 220) / 2
+        let left = original.cropping(to: CGRect(x: 0, y: 0, width: halfW, height: fullH))!
+        let right = original.cropping(to: CGRect(x: fullW - halfW, y: 0, width: halfW, height: fullH))!
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lURL = dir.appendingPathComponent("l.png"), rURL = dir.appendingPathComponent("r.png")
+        try Self.write(left, lURL); try Self.write(right, rURL)
+
+        let engine = PanoEngine()
+        let req = StitchRequest(images: [PanoSourceImage(url: lURL), PanoSourceImage(url: rURL)],
+                                options: StitchOptions(projection: .planar, geometry: .planar, bitDepth: .eight),
+                                outputDirectory: dir.appendingPathComponent("out"))
+
+        guard engine.isEngineOnline else {
+            await #expect(throws: PanoError.self) { _ = try await engine.stitch(req) }
+            return
+        }
+        let results = try await engine.stitch(req)
+        let r = try #require(results.first)
+        #expect(r.pixelWidth > 760 && r.pixelWidth < 1040, "width \(r.pixelWidth) ~ \(fullW)")
+        #expect(r.pixelHeight > 330 && r.pixelHeight < 470)
+    }
+
+    @Test("iOS runtime: rotational views make an equirectangular equatorial band")
+    func runtimeSpherical() async throws {
+        // Rich, well-overlapped views so registration keeps the whole set and the
+        // projection (warp-maps) Metal kernel actually runs on the device GPU.
+        let eqW = 1600, eqH = 800
+        let src = Self.equirect(eqW, eqH)
+        let vW = 480, vH = 360
+        let focal = Double(vW) / (2 * tan(30.0 * .pi / 180))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var urls: [URL] = []
+        for (i, yaw) in [-40.0, -20.0, 0.0, 20.0, 40.0].enumerated() {
+            let v = Self.view(src: src, eqW: eqW, eqH: eqH, yaw: yaw, vW: vW, vH: vH, focal: focal)
+            let u = dir.appendingPathComponent("s\(i).png"); try Self.write(v, u); urls.append(u)
+        }
+        let engine = PanoEngine()
+        let req = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
+                                options: StitchOptions(projection: .spherical, geometry: .rotational, bitDepth: .eight),
+                                outputDirectory: dir.appendingPathComponent("out"))
+        guard engine.isEngineOnline else { return }
+        let results = try await engine.stitch(req)
+        let r = try #require(results.first)
+        #expect(r.projection == .spherical)
+        // Equatorial band from ~140° of yaw+FOV: wider than tall, well past one frame.
+        #expect(r.pixelWidth > r.pixelHeight, "band w \(r.pixelWidth) h \(r.pixelHeight)")
+        #expect(r.pixelWidth > 600, "band w \(r.pixelWidth) should span multiple frames")
+    }
+
+    static func equirect(_ w: Int, _ h: Int) -> [UInt8] {
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        var seed: UInt64 = 0xD1B54A32D192ED03
+        func rnd() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(UInt64(1) << 53) }
+        for y in 0..<h { for x in 0..<w { let i = (y*w+x)*4
+            let g = (x % 48 < 3 || y % 48 < 3) ? 60 : 0
+            px[i] = UInt8(min(255, 30 + x*200/w + g)); px[i+1] = UInt8(min(255, 30 + y*200/h + g)); px[i+2] = UInt8(min(255,80+g)); px[i+3] = 255 } }
+        for _ in 0..<400 { let cx = Int(rnd()*Double(w)), cy = Int(rnd()*Double(h)), rad = 4+Int(rnd()*12)
+            let rr = UInt8(rnd()*255), gg = UInt8(rnd()*255), bb = UInt8(rnd()*255)
+            for dy in -rad...rad { for dx in -rad...rad where dx*dx+dy*dy <= rad*rad {
+                let xx = cx+dx, yy = cy+dy; if xx>=0, xx<w, yy>=0, yy<h { let i=(yy*w+xx)*4; px[i]=rr; px[i+1]=gg; px[i+2]=bb } } } }
+        return px
+    }
+
+    static func view(src: [UInt8], eqW: Int, eqH: Int, yaw: Double, vW: Int, vH: Int, focal: Double) -> CGImage {
+        let cx = Double(vW)/2, cy = Double(vH)/2, t = yaw * .pi/180, ct = cos(t), st = sin(t)
+        var out = [UInt8](repeating: 0, count: vW*vH*4)
+        for y in 0..<vH { for x in 0..<vW {
+            var rx = (Double(x)-cx)/focal, ry = (Double(y)-cy)/focal, rz = 1.0
+            let n = (rx*rx+ry*ry+rz*rz).squareRoot(); rx/=n; ry/=n; rz/=n
+            let wx = ct*rx + st*rz, wy = ry, wz = -st*rx + ct*rz
+            let lon = atan2(wx, wz), lat = asin(max(-1, min(1, wy)))
+            var su = Int((lon + .pi)/(2 * .pi)*Double(eqW)); su = ((su % eqW)+eqW)%eqW
+            let sv = max(0, min(eqH-1, Int((.pi/2 - lat)/( .pi)*Double(eqH))))
+            let si = (sv*eqW+su)*4, oi = (y*vW+x)*4
+            out[oi]=src[si]; out[oi+1]=src[si+1]; out[oi+2]=src[si+2]; out[oi+3]=255 } }
+        let ctx = CGContext(data: &out, width: vW, height: vH, bitsPerComponent: 8, bytesPerRow: vW*4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        return ctx.makeImage()!
+    }
+
+    static func texturedImage(_ w: Int, _ h: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 0.1, green: 0.1, blue: 0.12, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func rnd() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(UInt64(1) << 53) }
+        for _ in 0..<140 {
+            ctx.setFillColor(CGColor(red: rnd(), green: rnd(), blue: rnd(), alpha: 1))
+            let x = rnd() * Double(w), y = rnd() * Double(h), s = 12 + rnd() * 48
+            if rnd() > 0.5 { ctx.fillEllipse(in: CGRect(x: x, y: y, width: s, height: s)) }
+            else { ctx.fill(CGRect(x: x, y: y, width: s, height: s)) }
+        }
+        return ctx.makeImage()!
+    }
+
+    static func write(_ image: CGImage, _ url: URL) throws {
+        let dst = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dst, image, nil)
+        _ = CGImageDestinationFinalize(dst)
+    }
+}

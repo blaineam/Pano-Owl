@@ -1,0 +1,136 @@
+// PanoCVBridge.h — narrow C API over the lean OpenCV stitching detail pipeline.
+//
+// This is the ONLY surface OpenCV exposes to the rest of PanoKit. No cv:: types,
+// no C++ types — plain C structs and functions so Swift imports it cleanly and the
+// Apple-only fast path (PanoVision) can replace it case-by-case later.
+//
+// Memory model: the caller owns all input buffers for the duration of a call.
+// Any buffer returned via an out-pointer is heap-allocated here and must be freed
+// with pano_cv_free().
+
+#ifndef PANO_CV_BRIDGE_H
+#define PANO_CV_BRIDGE_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// Camera model used during bundle adjustment.
+typedef enum {
+    PANO_CAMERA_HOMOGRAPHY = 0, // rotational / nodal capture (perspective)
+    PANO_CAMERA_AFFINE     = 1, // planar / scanner capture (6-DOF affine)
+} pano_camera_model_t;
+
+/// Output surface / projection the camera params are warped onto.
+typedef enum {
+    PANO_PROJECTION_PLANAR      = 0,
+    PANO_PROJECTION_CYLINDRICAL = 1,
+    PANO_PROJECTION_SPHERICAL   = 2, // equirectangular
+} pano_projection_t;
+
+/// Status codes mirror the user-facing errors the legacy app surfaced.
+typedef enum {
+    PANO_OK                       = 0,
+    PANO_ERR_NEED_MORE_IMAGES     = 1, // insufficient overlap between frames
+    PANO_ERR_HOMOGRAPHY_FAIL      = 2, // subject too close / not pure rotation
+    PANO_ERR_CAMERA_PARAMS_FAIL   = 3, // mismatched focal / exposure between shots
+    PANO_ERR_INVALID_INPUT        = 4,
+    PANO_ERR_NOT_IMPLEMENTED      = 5, // stub build (no OpenCV linked yet)
+    PANO_ERR_OUT_OF_MEMORY        = 6,
+} pano_status_t;
+
+/// A single source image described to the bridge. Pixels are interleaved,
+/// row-major. `bytes_per_component` is 1 (8-bit) or 2 (16-bit) — bit depth is
+/// preserved end to end.
+typedef struct {
+    const uint8_t *data;
+    int32_t        width;
+    int32_t        height;
+    int32_t        components;          // 3 (RGB) or 4 (RGBA)
+    int32_t        bytes_per_component; // 1 or 2
+    size_t         row_stride;          // bytes per row
+} pano_image_t;
+
+/// Estimated camera parameters for one input image, in the panorama's reference
+/// frame. PanoMetal consumes these to do the actual warp/resample on the GPU —
+/// OpenCV does the math, Metal does the pixels.
+typedef struct {
+    double focal;        // focal length in pixels
+    double aspect;       // pixel aspect ratio
+    double ppx, ppy;     // principal point
+    double R[9];         // 3x3 rotation (relative to the reference), row-major
+    double H[9];         // image -> reference-plane homography, row-major.
+                         // Directly usable for PLANAR warping (the Metal homography
+                         // path). For affine capture this is the affine-as-3x3.
+    int32_t valid;       // 1 if this image was successfully registered
+    int32_t pano_group;  // which output panorama this image belongs to (>=0)
+} pano_camera_t;
+
+/// Result of a registration pass. `cameras` has `image_count` entries and must be
+/// freed with pano_cv_free(). `pano_count` is how many distinct panoramas the
+/// connected-component matcher found.
+typedef struct {
+    pano_camera_t *cameras;
+    int32_t        image_count;
+    int32_t        pano_count;
+    double         warped_image_scale; // median focal — canvas scale hint
+} pano_registration_t;
+
+/// Library identity / capability probe. Returns a static string like
+/// "stub" or "opencv-4.x (features2d,calib3d,stitching)".
+const char *pano_cv_backend(void);
+
+/// Register N images: feature detect → pairwise match → bundle adjust → wave
+/// correct → group into panoramas. Pixel warping is NOT done here.
+pano_status_t pano_cv_register(const pano_image_t *images,
+                               int32_t image_count,
+                               pano_camera_model_t model,
+                               float match_conf,
+                               pano_registration_t *out_result);
+
+/// Estimate seam masks for an already-registered, warped image set. `masks_out`
+/// receives `image_count` 8-bit single-channel buffers (caller frees each, then
+/// the array, via pano_cv_free()).
+pano_status_t pano_cv_find_seams(const pano_image_t *warped_images,
+                                 const int32_t *corner_x,
+                                 const int32_t *corner_y,
+                                 int32_t image_count,
+                                 uint8_t ***masks_out);
+
+/// Per-image projection warp map: for every pixel of the image's warped tile
+/// (in pano space) it gives the source coordinate to sample. OpenCV's projection
+/// warpers compute these (correct spherical/cylindrical/planar math); Metal does
+/// the resampling + blending. `xmap`/`ymap` are map_w*map_h floats (row-major);
+/// a negative value marks "no source" (outside the image).
+typedef struct {
+    int32_t corner_x, corner_y; // tile top-left in pano coordinates
+    int32_t map_w, map_h;
+    float  *xmap;               // source x per pano pixel
+    float  *ymap;               // source y per pano pixel
+    int32_t valid;
+} pano_warp_map_t;
+
+/// Build per-image warp maps for the chosen projection using the estimated
+/// cameras (focal/principal point in K, rotation in R). `scale` is the pano
+/// canvas scale (median focal from registration). `out_maps` receives a
+/// `count`-length array; free it with pano_cv_free_warp_maps().
+pano_status_t pano_cv_build_warp_maps(const pano_camera_t *cameras,
+                                      const int32_t *img_w, const int32_t *img_h,
+                                      int32_t count,
+                                      pano_projection_t projection,
+                                      double scale,
+                                      pano_warp_map_t **out_maps);
+
+void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count);
+
+/// Free any buffer returned by the bridge.
+void pano_cv_free(void *ptr);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PANO_CV_BRIDGE_H */

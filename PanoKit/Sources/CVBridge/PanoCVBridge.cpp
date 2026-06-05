@@ -1,0 +1,345 @@
+// PanoCVBridge.cpp
+//
+// Two implementations behind one narrow C header:
+//   * PANO_CV_STUB == 1 → no OpenCV linked; register/find_seams report
+//     NOT_IMPLEMENTED (the Step 1 foundation build).
+//   * PANO_CV_STUB == 0 → the real lean-OpenCV registration: ORB features →
+//     pairwise matching → biggest-component selection → per-image image→reference
+//     homography by chaining matches over a BFS spanning tree (robust to the
+//     ~30% overlap of real panorama frames, where Vision registration fails),
+//     plus best-effort camera (focal/R) estimation for the spherical path.
+//
+// The pixel warp/blend happens in Metal (PanoMetal) — OpenCV only supplies
+// geometry here.
+
+#include "PanoCVBridge.h"
+#include <cstdlib>
+#include <cstring>
+
+#if PANO_CV_STUB
+
+extern "C" {
+
+const char *pano_cv_backend(void) { return "stub (no OpenCV linked)"; }
+
+pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
+                               pano_camera_model_t model, float match_conf,
+                               pano_registration_t *out_result) {
+    (void)images; (void)image_count; (void)model; (void)match_conf;
+    if (out_result) { memset(out_result, 0, sizeof(*out_result)); }
+    return PANO_ERR_NOT_IMPLEMENTED;
+}
+
+pano_status_t pano_cv_find_seams(const pano_image_t *warped_images, const int32_t *cx,
+                                 const int32_t *cy, int32_t image_count, uint8_t ***masks_out) {
+    (void)warped_images; (void)cx; (void)cy; (void)image_count;
+    if (masks_out) *masks_out = nullptr;
+    return PANO_ERR_NOT_IMPLEMENTED;
+}
+
+pano_status_t pano_cv_build_warp_maps(const pano_camera_t *cameras, const int32_t *img_w,
+                                      const int32_t *img_h, int32_t count,
+                                      pano_projection_t projection, double scale,
+                                      pano_warp_map_t **out_maps) {
+    (void)cameras; (void)img_w; (void)img_h; (void)count; (void)projection; (void)scale;
+    if (out_maps) *out_maps = nullptr;
+    return PANO_ERR_NOT_IMPLEMENTED;
+}
+
+void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count) {
+    (void)maps; (void)count;
+}
+
+void pano_cv_free(void *ptr) { std::free(ptr); }
+
+} // extern "C"
+
+#else  // ───────────────────────── real OpenCV implementation ─────────────────────────
+
+#include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#include <opencv2/features2d.hpp>
+#include <opencv2/stitching/detail/matchers.hpp>
+#include <opencv2/stitching/detail/motion_estimators.hpp>
+#include <opencv2/stitching/detail/autocalib.hpp>
+#include <opencv2/stitching/detail/camera.hpp>
+#include <opencv2/stitching/detail/warpers.hpp>
+#include <vector>
+#include <queue>
+#include <algorithm>
+
+using namespace cv;
+
+namespace {
+
+// Build an 8-bit BGR Mat from a caller-provided interleaved buffer.
+Mat toBGR(const pano_image_t &img) {
+    int type8 = (img.components == 4) ? CV_8UC4 : CV_8UC3;
+    if (img.bytes_per_component == 2) {
+        int type16 = (img.components == 4) ? CV_16UC4 : CV_16UC3;
+        Mat m16(img.height, img.width, type16, const_cast<uint8_t *>(img.data), img.row_stride);
+        Mat m8; m16.convertTo(m8, type8, 1.0 / 257.0);
+        Mat bgr; cvtColor(m8, bgr, img.components == 4 ? COLOR_RGBA2BGR : COLOR_RGB2BGR);
+        return bgr;
+    }
+    Mat m(img.height, img.width, type8, const_cast<uint8_t *>(img.data), img.row_stride);
+    Mat bgr; cvtColor(m, bgr, img.components == 4 ? COLOR_RGBA2BGR : COLOR_RGB2BGR);
+    return bgr;
+}
+
+void writeRowMajor(const Mat &m3x3, double out[9]) {
+    Mat d; m3x3.convertTo(d, CV_64F);
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            out[r * 3 + c] = d.at<double>(r, c);
+}
+
+void identity9(double out[9]) {
+    static const double I[9] = {1,0,0, 0,1,0, 0,0,1};
+    memcpy(out, I, sizeof(I));
+}
+
+} // namespace
+
+extern "C" {
+
+const char *pano_cv_backend(void) {
+    return "opencv (features2d,calib3d,stitching)";
+}
+
+pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
+                               pano_camera_model_t model, float match_conf,
+                               pano_registration_t *out_result) {
+    using namespace cv::detail;
+    if (!out_result || !images || image_count <= 0) return PANO_ERR_INVALID_INPUT;
+    memset(out_result, 0, sizeof(*out_result));
+
+    const int n = image_count;
+    const bool affine = (model == PANO_CAMERA_AFFINE);
+    const float conf = (match_conf > 0.f && match_conf <= 1.f) ? match_conf : 0.65f;
+
+    // Allocate the full-size output up front; unmatched images stay valid=0.
+    pano_camera_t *cams = (pano_camera_t *)calloc((size_t)n, sizeof(pano_camera_t));
+    if (!cams) return PANO_ERR_OUT_OF_MEMORY;
+    for (int i = 0; i < n; ++i) { identity9(cams[i].H); identity9(cams[i].R); cams[i].pano_group = -1; }
+
+    try {
+        // 1) Features.
+        Ptr<Feature2D> finder = ORB::create(2500);
+        std::vector<ImageFeatures> features(n);
+        for (int i = 0; i < n; ++i) {
+            Mat bgr = toBGR(images[i]);
+            computeImageFeatures(finder, bgr, features[i]);
+            features[i].img_idx = i;
+        }
+
+        // 2) Pairwise matching.
+        std::vector<MatchesInfo> pairwise;
+        if (affine) {
+            AffineBestOf2NearestMatcher matcher(false, false, conf);
+            matcher(features, pairwise);
+            matcher.collectGarbage();
+        } else {
+            BestOf2NearestMatcher matcher(false, conf);
+            matcher(features, pairwise);
+            matcher.collectGarbage();
+        }
+
+        // 3) Keep the largest connected set of matched images = one panorama.
+        std::vector<int> kept = leaveBiggestComponent(features, pairwise, conf);
+        const int k = (int)features.size();
+        if (k < 1) { free(cams); return PANO_ERR_NEED_MORE_IMAGES; }
+        if (k == 1) {
+            // Single usable image — trivial pass-through.
+            cams[kept[0]].valid = 1; cams[kept[0]].pano_group = 0;
+            identity9(cams[kept[0]].H); identity9(cams[kept[0]].R);
+            out_result->cameras = cams; out_result->image_count = n;
+            out_result->pano_count = 1; out_result->warped_image_scale = 0;
+            return PANO_OK;
+        }
+
+        // 4) Chain pairwise homographies over a BFS tree rooted at subset 0 to get
+        //    each image → reference (subset 0) homography. Robust for partial overlap.
+        auto matchH = [&](int a, int b, Mat &Hout) -> bool {
+            const MatchesInfo &m = pairwise[a * k + b];
+            if (m.H.empty() || m.num_inliers <= 0) return false;
+            m.H.convertTo(Hout, CV_64F);
+            return true;
+        };
+
+        std::vector<Mat> Href(k);              // image i (subset) → reference
+        std::vector<char> have(k, 0);
+        Href[0] = Mat::eye(3, 3, CV_64F); have[0] = 1;
+        std::queue<int> q; q.push(0);
+        while (!q.empty()) {
+            int p = q.front(); q.pop();
+            for (int c = 0; c < k; ++c) {
+                if (have[c] || c == p) continue;
+                Mat Hcp; // child → parent
+                Mat tmp;
+                if (matchH(c, p, tmp)) {           // c→p directly
+                    Hcp = tmp;
+                } else if (matchH(p, c, tmp)) {     // invert p→c
+                    Hcp = tmp.inv();
+                } else {
+                    continue;
+                }
+                Href[c] = Href[p] * Hcp;            // c→ref = p→ref ∘ c→p
+                have[c] = 1; q.push(c);
+            }
+        }
+
+        // 5) Best-effort camera params (focal/R) for the spherical/cylindrical path.
+        std::vector<CameraParams> cameras;
+        bool haveCameras = false;
+        try {
+            Ptr<Estimator> estimator = affine
+                ? Ptr<Estimator>(makePtr<AffineBasedEstimator>())
+                : Ptr<Estimator>(makePtr<HomographyBasedEstimator>());
+            if ((*estimator)(features, pairwise, cameras)) {
+                for (auto &cam : cameras) { Mat R; cam.R.convertTo(R, CV_32F); cam.R = R; }
+                Ptr<BundleAdjusterBase> adj = affine
+                    ? Ptr<BundleAdjusterBase>(makePtr<BundleAdjusterAffinePartial>())
+                    : Ptr<BundleAdjusterBase>(makePtr<BundleAdjusterRay>());
+                adj->setConfThresh(conf);
+                if ((*adj)(features, pairwise, cameras)) {
+                    if (!affine) {
+                        std::vector<Mat> rmats;
+                        for (auto &cam : cameras) rmats.push_back(cam.R.clone());
+                        waveCorrect(rmats, WAVE_CORRECT_HORIZ);
+                        for (size_t i = 0; i < cameras.size(); ++i) cameras[i].R = rmats[i];
+                    }
+                    haveCameras = (cameras.size() == (size_t)k);
+                }
+            }
+        } catch (...) { haveCameras = false; }
+
+        // Median focal → canvas scale hint for the spherical warper.
+        double medianFocal = 0;
+        if (haveCameras) {
+            std::vector<double> f;
+            for (auto &cam : cameras) f.push_back(cam.focal);
+            std::sort(f.begin(), f.end());
+            medianFocal = f.empty() ? 0 : f[f.size() / 2];
+        }
+
+        // 6) Emit results mapped back to original indices. R is the ABSOLUTE
+        //    wave-corrected rotation (so the projection warper levels the horizon
+        //    onto the equator); H is the image→reference homography (planar path).
+        for (int s = 0; s < k; ++s) {
+            int orig = kept[s];
+            cams[orig].valid = have[s] ? 1 : 0;
+            cams[orig].pano_group = 0;
+            if (have[s]) writeRowMajor(Href[s], cams[orig].H); else identity9(cams[orig].H);
+            if (haveCameras) {
+                Mat Rabs; cameras[s].R.convertTo(Rabs, CV_64F);
+                writeRowMajor(Rabs, cams[orig].R);
+                cams[orig].focal = cameras[s].focal;
+                cams[orig].aspect = cameras[s].aspect;
+                cams[orig].ppx = cameras[s].ppx;
+                cams[orig].ppy = cameras[s].ppy;
+            } else {
+                identity9(cams[orig].R);
+            }
+        }
+
+        out_result->cameras = cams;
+        out_result->image_count = n;
+        out_result->pano_count = 1;
+        out_result->warped_image_scale = medianFocal;
+        return PANO_OK;
+    } catch (const cv::Exception &) {
+        free(cams);
+        return PANO_ERR_HOMOGRAPHY_FAIL;
+    } catch (...) {
+        free(cams);
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
+}
+
+pano_status_t pano_cv_find_seams(const pano_image_t *warped_images, const int32_t *cx,
+                                 const int32_t *cy, int32_t image_count, uint8_t ***masks_out) {
+    // Feather blending covers the MVP; graph-cut seam masks are a quality upgrade.
+    (void)warped_images; (void)cx; (void)cy; (void)image_count;
+    if (masks_out) *masks_out = nullptr;
+    return PANO_ERR_NOT_IMPLEMENTED;
+}
+
+pano_status_t pano_cv_build_warp_maps(const pano_camera_t *cameras, const int32_t *img_w,
+                                      const int32_t *img_h, int32_t count,
+                                      pano_projection_t projection, double scale,
+                                      pano_warp_map_t **out_maps) {
+    using namespace cv::detail;
+    if (!cameras || !img_w || !img_h || !out_maps || count <= 0 || scale <= 0) {
+        return PANO_ERR_INVALID_INPUT;
+    }
+    pano_warp_map_t *maps = (pano_warp_map_t *)calloc((size_t)count, sizeof(pano_warp_map_t));
+    if (!maps) return PANO_ERR_OUT_OF_MEMORY;
+
+    try {
+        const float s = (float)scale;
+        Ptr<RotationWarper> warper;
+        switch (projection) {
+            case PANO_PROJECTION_CYLINDRICAL: warper = makePtr<CylindricalWarper>(s); break;
+            case PANO_PROJECTION_PLANAR:      warper = makePtr<PlaneWarper>(s);       break;
+            case PANO_PROJECTION_SPHERICAL:
+            default:                          warper = makePtr<SphericalWarper>(s);   break;
+        }
+
+        for (int i = 0; i < count; ++i) {
+            const pano_camera_t &c = cameras[i];
+            if (!c.valid) { maps[i].valid = 0; continue; }
+
+            Mat K = Mat::eye(3, 3, CV_32F);
+            K.at<float>(0, 0) = (float)c.focal;
+            K.at<float>(1, 1) = (float)(c.focal * (c.aspect > 0 ? c.aspect : 1.0));
+            K.at<float>(0, 2) = (float)c.ppx;
+            K.at<float>(1, 2) = (float)c.ppy;
+
+            Mat R(3, 3, CV_32F);
+            for (int r = 0; r < 3; ++r)
+                for (int col = 0; col < 3; ++col)
+                    R.at<float>(r, col) = (float)c.R[r * 3 + col];
+
+            Mat xmap, ymap;
+            Rect roi = warper->buildMaps(Size(img_w[i], img_h[i]), K, R, xmap, ymap);
+            const int w = roi.width, h = roi.height;
+            if (w <= 0 || h <= 0) { maps[i].valid = 0; continue; }
+
+            maps[i].corner_x = roi.x;
+            maps[i].corner_y = roi.y;
+            maps[i].map_w = w;
+            maps[i].map_h = h;
+            maps[i].xmap = (float *)malloc((size_t)w * h * sizeof(float));
+            maps[i].ymap = (float *)malloc((size_t)w * h * sizeof(float));
+            if (!maps[i].xmap || !maps[i].ymap) {
+                free(maps[i].xmap); free(maps[i].ymap);
+                maps[i].valid = 0; continue;
+            }
+            for (int y = 0; y < h; ++y) {
+                memcpy(maps[i].xmap + (size_t)y * w, xmap.ptr<float>(y), (size_t)w * sizeof(float));
+                memcpy(maps[i].ymap + (size_t)y * w, ymap.ptr<float>(y), (size_t)w * sizeof(float));
+            }
+            maps[i].valid = 1;
+        }
+        *out_maps = maps;
+        return PANO_OK;
+    } catch (...) {
+        for (int i = 0; i < count; ++i) { free(maps[i].xmap); free(maps[i].ymap); }
+        free(maps);
+        *out_maps = nullptr;
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
+}
+
+void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count) {
+    if (!maps) return;
+    for (int i = 0; i < count; ++i) { free(maps[i].xmap); free(maps[i].ymap); }
+    free(maps);
+}
+
+void pano_cv_free(void *ptr) { std::free(ptr); }
+
+} // extern "C"
+
+#endif // PANO_CV_STUB

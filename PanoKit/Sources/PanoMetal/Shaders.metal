@@ -1,0 +1,235 @@
+//  Shaders.metal — GPU stages of the stitch pipeline.
+//
+//  All working textures are rgba16Float so RAW / high-bit-depth sources keep
+//  their precision from ingest through blend and export. These kernels are the
+//  real per-pixel workhorses; OpenCV only supplies geometry (camera params,
+//  seams) — never touches pixels.
+
+#include <metal_stdlib>
+using namespace metal;
+
+// MARK: - Projection warp
+
+struct WarpParams {
+    float3x3 K;          // intrinsics
+    float3x3 R;          // rotation (camera -> pano reference)
+    float    warpScale;  // pano canvas scale (median focal)
+    int2     panoOrigin; // top-left of the destination tile in full-pano space
+    int      projection; // 0 planar, 1 cylindrical, 2 spherical(equirect)
+};
+
+// Map a destination pano pixel to a source image direction, per projection.
+static float3 panoRayForProjection(float2 panoXY, float warpScale, int projection) {
+    if (projection == 2) {            // spherical / equirectangular
+        float lon = panoXY.x / warpScale;
+        float lat = panoXY.y / warpScale;
+        return float3(sin(lon) * cos(lat), sin(lat), cos(lon) * cos(lat));
+    } else if (projection == 1) {     // cylindrical
+        float lon = panoXY.x / warpScale;
+        float y   = panoXY.y / warpScale;
+        return float3(sin(lon), y, cos(lon));
+    }
+    return float3(panoXY.x / warpScale, panoXY.y / warpScale, 1.0); // planar
+}
+
+kernel void warp_project(texture2d<float, access::sample> src   [[texture(0)]],
+                         texture2d<float, access::write>  dst   [[texture(1)]],
+                         constant WarpParams              &p     [[buffer(0)]],
+                         uint2                             gid   [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+
+    float2 panoXY = float2(int2(gid) + p.panoOrigin);
+    float3 ray = panoRayForProjection(panoXY, p.warpScale, p.projection);
+
+    // Rotate pano ray into the source camera frame, then project with intrinsics.
+    float3 cam = transpose(p.R) * ray;
+    if (cam.z <= 0.0) { dst.write(float4(0.0), gid); return; }
+    float3 img = p.K * (cam / cam.z);
+
+    constexpr sampler s(coord::pixel, address::clamp_to_zero, filter::linear);
+    float2 uv = img.xy;
+    if (uv.x < 0.0 || uv.y < 0.0 ||
+        uv.x >= float(src.get_width()) || uv.y >= float(src.get_height())) {
+        dst.write(float4(0.0), gid);
+        return;
+    }
+    dst.write(src.sample(s, uv), gid);
+}
+
+// Zero a texture (private accumulators have undefined initial contents).
+kernel void clear_rgba(texture2d<float, access::write> dst [[texture(0)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    dst.write(float4(0.0), gid);
+}
+
+// MARK: - Homography warp + feather accumulate (Apple-native planar stitch)
+
+struct WarpHomoParams {
+    float3x3 Hinv;        // reference(canvas) coord -> source coord
+    int2     canvasOrigin; // canvas (0,0) expressed in reference coords
+    int      srcW;
+    int      srcH;
+    float    featherMargin; // px ramp from image edge for smooth overlap blend
+};
+
+// Warp one source image into the shared accumulator, premultiplied by a feather
+// weight, and add. Dispatched once per source image (sequential → the running
+// sum across overlapping images is correct without atomics). `accum` holds
+// (sum(rgb*w), sum(w)); normalize_accum divides it out afterwards.
+kernel void warp_accumulate_homography(texture2d<float, access::sample>     src   [[texture(0)]],
+                                       texture2d<float, access::read_write> accum [[texture(1)]],
+                                       constant WarpHomoParams              &p     [[buffer(0)]],
+                                       uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= accum.get_width() || gid.y >= accum.get_height()) return;
+
+    float3 ref = float3(float(gid.x) + float(p.canvasOrigin.x),
+                        float(gid.y) + float(p.canvasOrigin.y), 1.0);
+    float3 s = p.Hinv * ref;
+    if (s.z == 0.0) return;
+    float2 uv = s.xy / s.z;
+
+    if (uv.x < 0.0 || uv.y < 0.0 ||
+        uv.x > float(p.srcW - 1) || uv.y > float(p.srcH - 1)) return;
+
+    // Feather: ramp 0→1 over featherMargin px in from the nearest source edge.
+    float dEdge = min(min(uv.x, float(p.srcW - 1) - uv.x),
+                      min(uv.y, float(p.srcH - 1) - uv.y));
+    float w = clamp(dEdge / max(p.featherMargin, 1.0), 0.0, 1.0);
+    if (w <= 0.0) return;
+
+    constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
+    float4 c = src.sample(smp, uv);
+
+    float4 a = accum.read(gid);
+    accum.write(a + float4(c.rgb * w, w), gid);
+}
+
+// Resolve the weighted accumulator to a straight-alpha image. Alpha marks valid
+// (covered) canvas pixels so the exporter can auto-crop to them.
+kernel void normalize_accum(texture2d<float, access::read>  accum [[texture(0)]],
+                            texture2d<float, access::write> dst   [[texture(1)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    float4 a = accum.read(gid);
+    if (a.a > 0.0001) {
+        dst.write(float4(a.rgb / a.a, 1.0), gid);
+    } else {
+        dst.write(float4(0.0, 0.0, 0.0, 0.0), gid);
+    }
+}
+
+// MARK: - Out-of-core tiled compositing
+
+// Add a premultiplied footprint crop (rgb*w, w) into a tile accumulator at the
+// given offset. Used to compose per-source warped footprints into one output
+// tile without ever holding the whole canvas in memory.
+kernel void add_premult_crop(texture2d<float, access::read>       crop  [[texture(0)]],
+                             texture2d<float, access::read_write> accum [[texture(1)]],
+                             constant int2                        &dstOrigin [[buffer(0)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= crop.get_width() || gid.y >= crop.get_height()) return;
+    int dx = dstOrigin.x + int(gid.x);
+    int dy = dstOrigin.y + int(gid.y);
+    if (dx < 0 || dy < 0 || dx >= int(accum.get_width()) || dy >= int(accum.get_height())) return;
+    uint2 d = uint2(uint(dx), uint(dy));
+    accum.write(accum.read(d) + crop.read(gid), d);
+}
+
+// MARK: - Projection warp via precomputed maps (equirectangular / cylindrical)
+
+struct WarpMapParams {
+    int2  tileOrigin;    // tile top-left in canvas coords
+    int   tileW, tileH;
+    int   srcW, srcH;
+    float featherMargin;
+};
+
+// Resample one source image into the canvas using OpenCV-computed source-coord
+// maps (xmap/ymap give, per pano pixel, where to sample the source). Feathered
+// premultiplied accumulate — identical blend math to the homography path, but
+// the geometry comes from a true projection warper. Dispatched per image over
+// the tile grid (tileW × tileH).
+kernel void warp_maps_accumulate(texture2d<float, access::sample>     src   [[texture(0)]],
+                                 texture2d<float, access::read>       xmap  [[texture(1)]],
+                                 texture2d<float, access::read>       ymap  [[texture(2)]],
+                                 texture2d<float, access::read_write> accum [[texture(3)]],
+                                 constant WarpMapParams               &p     [[buffer(0)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= uint(p.tileW) || gid.y >= uint(p.tileH)) return;
+    int cx = p.tileOrigin.x + int(gid.x);
+    int cy = p.tileOrigin.y + int(gid.y);
+    if (cx < 0 || cy < 0 || cx >= int(accum.get_width()) || cy >= int(accum.get_height())) return;
+
+    float sx = xmap.read(gid).r;
+    float sy = ymap.read(gid).r;
+    if (sx < 0.0 || sy < 0.0 || sx > float(p.srcW - 1) || sy > float(p.srcH - 1)) return;
+
+    float dEdge = min(min(sx, float(p.srcW - 1) - sx), min(sy, float(p.srcH - 1) - sy));
+    float w = clamp(dEdge / max(p.featherMargin, 1.0), 0.0, 1.0);
+    if (w <= 0.0) return;
+
+    constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
+    float4 c = src.sample(smp, float2(sx, sy));
+
+    uint2 acc = uint2(uint(cx), uint(cy));
+    float4 a = accum.read(acc);
+    accum.write(a + float4(c.rgb * w, w), acc);
+}
+
+// MARK: - Multi-band blend helpers (Laplacian pyramid)
+
+kernel void gaussian_blur_h(texture2d<float, access::sample> src [[texture(0)]],
+                            texture2d<float, access::write>  dst [[texture(1)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);
+    const float w[5] = {0.0625, 0.25, 0.375, 0.25, 0.0625};
+    float4 acc = 0.0;
+    for (int i = -2; i <= 2; ++i) {
+        acc += w[i + 2] * src.sample(s, float2(gid) + float2(float(i), 0.0));
+    }
+    dst.write(acc, gid);
+}
+
+kernel void gaussian_blur_v(texture2d<float, access::sample> src [[texture(0)]],
+                            texture2d<float, access::write>  dst [[texture(1)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);
+    const float w[5] = {0.0625, 0.25, 0.375, 0.25, 0.0625};
+    float4 acc = 0.0;
+    for (int i = -2; i <= 2; ++i) {
+        acc += w[i + 2] * src.sample(s, float2(gid) + float2(0.0, float(i)));
+    }
+    dst.write(acc, gid);
+}
+
+// Weighted accumulate of a band into the output canvas using a seam/feather mask.
+kernel void blend_accumulate(texture2d<float, access::read>       band  [[texture(0)]],
+                             texture2d<float, access::read>       mask  [[texture(1)]],
+                             texture2d<float, access::read_write>  accum [[texture(2)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= accum.get_width() || gid.y >= accum.get_height()) return;
+    float  w = mask.read(gid).r;
+    float4 c = band.read(gid);
+    float4 a = accum.read(gid);
+    accum.write(a + float4(c.rgb * w, w), gid);
+}
+
+// MARK: - Blur / sharpness scoring (variance of Laplacian)
+
+kernel void laplacian_response(texture2d<float, access::read> src [[texture(0)]],
+                               device atomic_float           *sumSq [[buffer(0)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+    uint w = src.get_width(), h = src.get_height();
+    if (gid.x == 0 || gid.y == 0 || gid.x >= w - 1 || gid.y >= h - 1) return;
+    float c = dot(src.read(gid).rgb, float3(0.299, 0.587, 0.114));
+    float l =
+        dot(src.read(uint2(gid.x - 1, gid.y)).rgb, float3(0.299, 0.587, 0.114)) +
+        dot(src.read(uint2(gid.x + 1, gid.y)).rgb, float3(0.299, 0.587, 0.114)) +
+        dot(src.read(uint2(gid.x, gid.y - 1)).rgb, float3(0.299, 0.587, 0.114)) +
+        dot(src.read(uint2(gid.x, gid.y + 1)).rgb, float3(0.299, 0.587, 0.114)) -
+        4.0 * c;
+    atomic_fetch_add_explicit(sumSq, l * l, memory_order_relaxed);
+}

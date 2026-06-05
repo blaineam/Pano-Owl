@@ -1,0 +1,61 @@
+name: PanoOwl
+options:
+  bundleIdPrefix: com.blainemiller
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEVELOPMENT_TEAM: 8ZVSPZYSVF
+    CODE_SIGN_STYLE: Automatic
+
+# Local engine package — the platform-agnostic stitching core. The app target
+# depends only on this; OpenCV/C++ never leak past PanoKit's CVBridge.
+packages:
+  PanoKit:
+    path: PanoKit
+
+targets:
+
+  PanoOwl:
+    type: application
+    platform: iOS
+    sources:
+      - path: PanoOwl/Sources
+      - path: PanoOwl/Resources/Assets.xcassets
+    resources:
+      - path: PanoOwl/Resources/Assets.xcassets
+    dependencies:
+      - package: PanoKit
+        product: PanoKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPano
+        PRODUCT_NAME: PanoOwl
+        INFOPLIST_FILE: PanoOwl/Resources/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "100"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_PREVIEWS: YES
+        CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl.entitlements
+
+  PanoOwlTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PanoOwlTests
+    dependencies:
+      - target: PanoOwl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPanoTests
+        GENERATE_INFOPLIST_FILE: YES

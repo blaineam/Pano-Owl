@@ -1,0 +1,166 @@
+import Foundation
+import CoreGraphics
+import simd
+import CVBridge
+import PanoTypes
+import PanoMetal
+
+/// Thin, safe Swift veneer over the C bridge. Translates status codes to
+/// `PanoError`, marshals pixel buffers, and keeps all the `unsafe` pointer
+/// handling in one place.
+enum CVBackend {
+
+    static var description: String { String(cString: pano_cv_backend()) }
+    static var isOnline: Bool { !description.hasPrefix("stub") }
+
+    static func panoError(for status: pano_status_t) -> PanoError {
+        switch status {
+        case PANO_ERR_NEED_MORE_IMAGES:   return .needMoreImages
+        case PANO_ERR_HOMOGRAPHY_FAIL:    return .homographyFailed
+        case PANO_ERR_CAMERA_PARAMS_FAIL: return .cameraParamsFailed
+        case PANO_ERR_NOT_IMPLEMENTED:    return .engineOffline
+        case PANO_ERR_OUT_OF_MEMORY:      return .io("Out of memory during registration.")
+        default:                          return .invalidInput("Registration failed (code \(status.rawValue)).")
+        }
+    }
+
+    static func cameraModel(for geometry: CaptureGeometry) -> pano_camera_model_t {
+        geometry == .rotational ? PANO_CAMERA_HOMOGRAPHY : PANO_CAMERA_AFFINE
+    }
+
+    /// Estimated camera for one image (kept so we can build projection maps in a
+    /// second call without re-running registration).
+    struct CVCamera {
+        var focal: Double
+        var aspect: Double
+        var ppx: Double
+        var ppy: Double
+        var R: [Double]     // 9, row-major (absolute, wave-corrected)
+        var valid: Bool
+    }
+
+    struct Registration {
+        var homographies: [simd_float3x3]   // image → reference (planar path)
+        var valid: [Bool]
+        var cameras: [CVCamera]             // for the projection (spherical) path
+        var warpedImageScale: Double        // median focal → pano scale
+        var panoCount: Int
+        /// True when camera estimation produced usable focal/rotation for warping.
+        var hasCameraGeometry: Bool { warpedImageScale > 0 && cameras.contains { $0.valid && $0.focal > 0 } }
+    }
+
+    static func register(cgImages: [CGImage],
+                         model: pano_camera_model_t,
+                         matchConf: Float) throws -> Registration {
+        precondition(!cgImages.isEmpty)
+        var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
+        defer { buffers.forEach { free($0.ptr) } }
+        for cg in cgImages { buffers.append(try Self.topLeftRGBA(from: cg)) }
+
+        var cImages = buffers.map { b in
+            pano_image_t(data: b.ptr.assumingMemoryBound(to: UInt8.self),
+                         width: Int32(b.w), height: Int32(b.h),
+                         components: 4, bytes_per_component: 1, row_stride: b.stride)
+        }
+
+        var result = pano_registration_t()
+        let status = pano_cv_register(&cImages, Int32(cImages.count), model, matchConf, &result)
+        guard status == PANO_OK, let camPtr = result.cameras else { throw panoError(for: status) }
+        defer { pano_cv_free(camPtr) }
+
+        let count = Int(result.image_count)
+        var homographies: [simd_float3x3] = []
+        var valid: [Bool] = []
+        var cameras: [CVCamera] = []
+        for i in 0..<count {
+            let cam = camPtr[i]
+            homographies.append(matrix(fromRowMajor: cam.H))
+            valid.append(cam.valid == 1)
+            cameras.append(CVCamera(focal: cam.focal, aspect: cam.aspect, ppx: cam.ppx, ppy: cam.ppy,
+                                    R: rowMajorArray(cam.R), valid: cam.valid == 1))
+        }
+        return Registration(homographies: homographies, valid: valid, cameras: cameras,
+                            warpedImageScale: result.warped_image_scale, panoCount: Int(result.pano_count))
+    }
+
+    /// Build per-image projection warp maps for the spherical/cylindrical path.
+    /// Returns `ProjectionBlender.Placement`-ready data plus each tile's pano
+    /// corner so the canvas bounding box can be computed.
+    struct WarpMap {
+        var cornerX: Int, cornerY: Int, mapW: Int, mapH: Int
+        var xmap: [Float], ymap: [Float], valid: Bool
+    }
+
+    static func buildWarpMaps(cameras: [CVCamera], sizes: [(w: Int, h: Int)],
+                              projection: pano_projection_t, scale: Double) throws -> [WarpMap] {
+        precondition(cameras.count == sizes.count)
+        let n = cameras.count
+
+        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: n)
+        for i in 0..<n {
+            cCams[i].focal = cameras[i].focal
+            cCams[i].aspect = cameras[i].aspect
+            cCams[i].ppx = cameras[i].ppx
+            cCams[i].ppy = cameras[i].ppy
+            cCams[i].valid = cameras[i].valid ? 1 : 0
+            setRowMajor(&cCams[i].R, cameras[i].R)
+        }
+        let ws = sizes.map { Int32($0.w) }
+        let hs = sizes.map { Int32($0.h) }
+
+        var mapsPtr: UnsafeMutablePointer<pano_warp_map_t>? = nil
+        let status = pano_cv_build_warp_maps(&cCams, ws, hs, Int32(n), projection, scale, &mapsPtr)
+        guard status == PANO_OK, let maps = mapsPtr else { throw panoError(for: status) }
+        defer { pano_cv_free_warp_maps(maps, Int32(n)) }
+
+        return (0..<n).map { i -> WarpMap in
+            let m = maps[i]
+            guard m.valid == 1, let xp = m.xmap, let yp = m.ymap, m.map_w > 0, m.map_h > 0 else {
+                return WarpMap(cornerX: 0, cornerY: 0, mapW: 0, mapH: 0, xmap: [], ymap: [], valid: false)
+            }
+            let count = Int(m.map_w) * Int(m.map_h)
+            return WarpMap(cornerX: Int(m.corner_x), cornerY: Int(m.corner_y),
+                           mapW: Int(m.map_w), mapH: Int(m.map_h),
+                           xmap: Array(UnsafeBufferPointer(start: xp, count: count)),
+                           ymap: Array(UnsafeBufferPointer(start: yp, count: count)),
+                           valid: true)
+        }
+    }
+
+    // MARK: - Marshalling helpers
+
+    private typealias Mat9 = (Double, Double, Double, Double, Double, Double, Double, Double, Double)
+
+    private static func matrix(fromRowMajor m: Mat9) -> simd_float3x3 {
+        simd_float3x3(SIMD3(Float(m.0), Float(m.3), Float(m.6)),
+                      SIMD3(Float(m.1), Float(m.4), Float(m.7)),
+                      SIMD3(Float(m.2), Float(m.5), Float(m.8)))
+    }
+
+    private static func rowMajorArray(_ m: Mat9) -> [Double] {
+        [m.0, m.1, m.2, m.3, m.4, m.5, m.6, m.7, m.8]
+    }
+
+    private static func setRowMajor(_ dst: inout Mat9, _ src: [Double]) {
+        withUnsafeMutableBytes(of: &dst) { raw in
+            let p = raw.baseAddress!.assumingMemoryBound(to: Double.self)
+            for i in 0..<9 { p[i] = src[i] }
+        }
+    }
+
+    static func topLeftRGBA(from cg: CGImage) throws -> (ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int) {
+        let w = cg.width, h = cg.height
+        let stride = w * 4
+        guard let ptr = malloc(stride * h) else { throw PanoError.io("Out of memory marshalling a frame.") }
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: ptr, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: stride, space: cs,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            free(ptr); throw PanoError.io("Couldn't marshal a frame.")
+        }
+        ctx.translateBy(x: 0, y: CGFloat(h))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return (ptr, stride, w, h)
+    }
+}

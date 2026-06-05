@@ -1,0 +1,235 @@
+import Foundation
+import simd
+@preconcurrency import Metal
+import PanoTypes
+import PanoMetal
+import CVBridge
+
+/// Orchestrates the hybrid pipeline for one job:
+///   register (reduced res) → warp at FULL res to per-source footprints →
+///   composite tile-by-tile → stream-encode.
+///
+/// Registration is the OpenCV detail pipeline (robust to ~30% overlap). All
+/// pixels are warped/blended in Metal at full source resolution; the
+/// `OutOfCoreCompositor` keeps RAM bounded by tile size so panoramas can exceed
+/// device memory (the old app downscaled to fit — this does not).
+public struct Stitcher: Sendable {
+
+    /// Registration resolution cap (longest side, px). Small + bounded — only
+    /// used for feature matching, never for the output pixels.
+    public var registrationMaxLongSide: Int = 1500
+    /// Per-frame full-res cap (Metal 2D texture limit). The panorama itself is
+    /// unbounded; this only bounds a single source frame.
+    public var fullFrameCap: Int = 16384
+    /// Out-of-core compositor tile size + warp chunk size (peak RAM ∝ these²,
+    /// independent of panorama resolution). Tunable for tests / device budgets.
+    public var compositorTileSize: Int = 1024
+    public var warpChunkSize: Int = 1024
+
+    public init() {}
+
+    public static var backendDescription: String {
+        CVBackend.isOnline ? "\(CVBackend.description) + Metal (out-of-core)" : "Metal (registration offline)"
+    }
+    public static var isOnline: Bool { MTLCreateSystemDefaultDevice() != nil && CVBackend.isOnline }
+
+    public func run(_ request: StitchRequest,
+                    progress: (@Sendable (StitchProgress) -> Void)?) async throws -> [PanoResult] {
+        func report(_ stage: StitchProgress.Stage, _ f: Double, _ d: String? = nil) {
+            progress?(StitchProgress(stage: stage, fraction: f, detail: d))
+        }
+        try validate(request)
+        let ctx = try MetalContext()
+        let ingest = ImageIngest(device: ctx.device)
+        let urls = request.images.map(\.url)
+
+        // 1) Registration images (small, bounded).
+        report(.ingest, 0.05, "Reading \(urls.count) frames")
+        let regCGs = try urls.map { try ingest.loadWorkingCGImage(url: $0, maxLongSide: registrationMaxLongSide) }
+
+        // 2) Register.
+        report(.register, 0.2, "Aligning frames")
+        var homographies: [simd_float3x3]
+        var validMask: [Bool]
+        var registration: CVBackend.Registration?
+        if regCGs.count == 1 {
+            homographies = [matrix_identity_float3x3]; validMask = [true]
+        } else {
+            guard CVBackend.isOnline else { throw PanoError.engineOffline }
+            let reg = try CVBackend.register(cgImages: regCGs,
+                                             model: CVBackend.cameraModel(for: request.options.geometry),
+                                             matchConf: request.options.matchConfidence)
+            homographies = reg.homographies; validMask = reg.valid; registration = reg
+        }
+        let usedIdx = (0..<regCGs.count).filter { validMask[$0] }
+        guard !usedIdx.isEmpty else { throw PanoError.needMoreImages }
+
+        // 3) Full-res sizes + per-frame scale factor (full ÷ registration).
+        var fullSizes: [(w: Int, h: Int)] = []
+        var fScales: [Double] = []
+        for i in usedIdx {
+            guard let fs = ingest.fullWorkingSize(url: urls[i], cap: fullFrameCap) else {
+                throw PanoError.io("Couldn't read \(urls[i].lastPathComponent) size.")
+            }
+            fullSizes.append(fs)
+            let regLong = Double(max(regCGs[i].width, regCGs[i].height))
+            fScales.append(Double(max(fs.w, fs.h)) / max(regLong, 1))
+        }
+
+        let workDir = request.outputDirectory.appendingPathComponent(".work-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        var compositor = OutOfCoreCompositor(ctx: ctx)
+        compositor.tileSize = compositorTileSize
+        compositor.chunkSize = warpChunkSize
+
+        let wantsProjection = request.options.projection == .spherical
+                           || request.options.projection == .cylindrical
+        let outURL = request.outputDirectory.appendingPathComponent(
+            "Panorama-\(Int(Date().timeIntervalSince1970)).\(request.options.bitDepth == .sixteen ? "png" : "heic")")
+
+        var sphere: PanoExporter.SphereInfo?
+        var canvasW = 0, canvasH = 0
+        var footprints: [OutOfCoreCompositor.Footprint] = []
+
+        if wantsProjection, let reg = registration, reg.hasCameraGeometry,
+           let proj = try? projectionFootprints(ctx: ctx, ingest: ingest, compositor: compositor,
+                                                 urls: usedIdx.map { urls[$0] },
+                                                 cameras: usedIdx.map { reg.cameras[$0] },
+                                                 fullSizes: fullSizes, fScale: fScales.first ?? 1,
+                                                 projection: request.options.projection,
+                                                 rawScale: reg.warpedImageScale,
+                                                 workDir: workDir, report: report) {
+            footprints = proj.footprints; canvasW = proj.w; canvasH = proj.h; sphere = proj.sphere
+        } else {
+            let plan = try planarFootprints(ingest: ingest, compositor: compositor,
+                                            urls: usedIdx.map { urls[$0] },
+                                            homographies: usedIdx.map { homographies[$0] },
+                                            regSizes: usedIdx.map { (regCGs[$0].width, regCGs[$0].height) },
+                                            fullSizes: fullSizes, fScales: fScales,
+                                            workDir: workDir, report: report)
+            footprints = plan.footprints; canvasW = plan.w; canvasH = plan.h
+        }
+
+        guard canvasW > 0, canvasH > 0, !footprints.isEmpty else { throw PanoError.needMoreImages }
+
+        // Compose tile-by-tile + stream-encode.
+        report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
+        _ = try compositor.composite(footprints: footprints, canvasW: canvasW, canvasH: canvasH,
+                                     bitDepth: request.options.bitDepth, to: outURL)
+        if let sphere { try? writeGPano(outURL, width: canvasW, height: canvasH, sphere: sphere) }
+
+        report(.export, 1.0, "Done")
+        return [PanoResult(outputURL: outURL, pixelWidth: canvasW, pixelHeight: canvasH,
+                           bitDepth: request.options.bitDepth, projection: request.options.projection,
+                           sourceImageIndices: usedIdx)]
+    }
+
+    // MARK: - Planar footprints (full-res homography, out-of-core)
+
+    private func planarFootprints(ingest: ImageIngest, compositor: OutOfCoreCompositor,
+                                  urls: [URL], homographies: [simd_float3x3],
+                                  regSizes: [(Int, Int)], fullSizes: [(w: Int, h: Int)],
+                                  fScales: [Double], workDir: URL,
+                                  report: (StitchProgress.Stage, Double, String?) -> Void)
+        throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int) {
+
+        let fRef = fScales.first ?? 1
+        // Scale each registration homography into full-res reference coordinates.
+        let fullH: [simd_float3x3] = (0..<urls.count).map { i in
+            scaleMat(Float(fRef)) * homographies[i] * scaleMat(Float(1 / fScales[i]))
+        }
+        // Per-source full-res footprint = bbox of warped corners.
+        var rects: [(x: Int, y: Int, w: Int, h: Int)] = []
+        for i in 0..<urls.count { rects.append(cornerBBox(fullH[i], fullSizes[i].w, fullSizes[i].h)) }
+        let minX = rects.map(\.x).min()!, minY = rects.map(\.y).min()!
+        let maxX = rects.map { $0.x + $0.w }.max()!, maxY = rects.map { $0.y + $0.h }.max()!
+        let canvasW = maxX - minX, canvasH = maxY - minY
+
+        var footprints: [OutOfCoreCompositor.Footprint] = []
+        for i in 0..<urls.count {
+            report(.warp, 0.4 + 0.35 * Double(i) / Double(urls.count), "Warping frame \(i + 1)/\(urls.count)")
+            let full = try ingest.loadFullTexture(url: urls[i], cap: fullFrameCap)
+            let fp = (x: rects[i].x - minX, y: rects[i].y - minY, w: rects[i].w, h: rects[i].h)
+            let tmp = workDir.appendingPathComponent("fp\(i).raw16")
+            footprints.append(try compositor.warpHomography(
+                source: full.texture, hInv: fullH[i].inverse, footprint: fp,
+                srcW: full.width, srcH: full.height, feather: 48, to: tmp))
+        }
+        return (footprints, canvasW, canvasH)
+    }
+
+    // MARK: - Projection footprints (equirectangular / cylindrical, out-of-core)
+
+    private func projectionFootprints(ctx: MetalContext, ingest: ImageIngest, compositor: OutOfCoreCompositor,
+                                      urls: [URL], cameras: [CVBackend.CVCamera],
+                                      fullSizes: [(w: Int, h: Int)], fScale: Double,
+                                      projection: PanoProjection, rawScale: Double, workDir: URL,
+                                      report: (StitchProgress.Stage, Double, String?) -> Void)
+        throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int, sphere: PanoExporter.SphereInfo?)? {
+
+        // Scale cameras + pano scale from registration res to full res.
+        let scale = min(rawScale * fScale, 60_000.0 / (2 * .pi))   // cap full-360 circumference
+        let fullCameras = cameras.map { c in
+            CVBackend.CVCamera(focal: c.focal * fScale, aspect: c.aspect,
+                               ppx: c.ppx * fScale, ppy: c.ppy * fScale, R: c.R, valid: c.valid)
+        }
+        let proj: pano_projection_t = projection == .spherical ? PANO_PROJECTION_SPHERICAL
+                                                               : PANO_PROJECTION_CYLINDRICAL
+        let maps = try CVBackend.buildWarpMaps(cameras: fullCameras, sizes: fullSizes, projection: proj, scale: scale)
+        let valid = (0..<urls.count).filter { maps[$0].valid }
+        guard !valid.isEmpty else { return nil }
+        let minX = valid.map { maps[$0].cornerX }.min()!, minY = valid.map { maps[$0].cornerY }.min()!
+        let maxX = valid.map { maps[$0].cornerX + maps[$0].mapW }.max()!
+        let maxY = valid.map { maps[$0].cornerY + maps[$0].mapH }.max()!
+        let canvasW = maxX - minX, canvasH = maxY - minY
+
+        var footprints: [OutOfCoreCompositor.Footprint] = []
+        for (n, i) in valid.enumerated() {
+            report(.warp, 0.4 + 0.35 * Double(n) / Double(valid.count), "Warping frame \(n + 1)/\(valid.count)")
+            let m = maps[i]
+            let full = try ingest.loadFullTexture(url: urls[i], cap: fullFrameCap)
+            let fp = (x: m.cornerX - minX, y: m.cornerY - minY, w: m.mapW, h: m.mapH)
+            let tmp = workDir.appendingPathComponent("fp\(i).raw16")
+            footprints.append(try compositor.warpMaps(
+                source: full.texture, xmap: m.xmap, ymap: m.ymap, footprint: fp,
+                srcW: full.width, srcH: full.height, feather: 48, to: tmp))
+        }
+        let sphere = projection == .spherical
+            ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil
+        return (footprints, canvasW, canvasH, sphere)
+    }
+
+    // MARK: - Helpers
+
+    private func scaleMat(_ s: Float) -> simd_float3x3 {
+        simd_float3x3(SIMD3(s, 0, 0), SIMD3(0, s, 0), SIMD3(0, 0, 1))
+    }
+
+    private func cornerBBox(_ H: simd_float3x3, _ w: Int, _ h: Int) -> (x: Int, y: Int, w: Int, h: Int) {
+        let pts: [SIMD3<Float>] = [SIMD3(0, 0, 1), SIMD3(Float(w), 0, 1), SIMD3(Float(w), Float(h), 1), SIMD3(0, Float(h), 1)]
+        var minX = Float.greatestFiniteMagnitude, minY = minX
+        var maxX = -Float.greatestFiniteMagnitude, maxY = maxX
+        for p in pts { let r = H * p; let x = r.x / r.z, y = r.y / r.z
+            minX = min(minX, x); minY = min(minY, y); maxX = max(maxX, x); maxY = max(maxY, y) }
+        let x0 = Int(minX.rounded(.down)), y0 = Int(minY.rounded(.down))
+        return (x0, y0, max(1, Int(maxX.rounded(.up)) - x0), max(1, Int(maxY.rounded(.up)) - y0))
+    }
+
+    private func writeGPano(_ url: URL, width: Int, height: Int, sphere: PanoExporter.SphereInfo) throws {
+        // Reuse the exporter's GPano injection (no pixel re-decode needed beyond
+        // ImageIO's metadata rewrite).
+        try PanoExporter.injectEquirectGPano(into: url, width: width, height: height, sphere: sphere)
+    }
+
+    private func validate(_ request: StitchRequest) throws {
+        guard !request.images.isEmpty else { throw PanoError.needMoreImages }
+        let fm = FileManager.default
+        for img in request.images where !fm.fileExists(atPath: img.url.path) {
+            throw PanoError.io("Missing source frame: \(img.url.lastPathComponent)")
+        }
+        if !fm.fileExists(atPath: request.outputDirectory.path) {
+            try fm.createDirectory(at: request.outputDirectory, withIntermediateDirectories: true)
+        }
+    }
+}

@@ -1,0 +1,91 @@
+# Changelog
+
+All notable changes to Pano Owl are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
+semantic versioning.
+
+## [Unreleased] — 2.0.0 relaunch
+
+The complete rebuild of Pano Owl on a modern SwiftUI + Metal stack. Shipped in
+sequenced milestones; this section accumulates until the 2.0.0 App Store release.
+
+### Step 1 — Foundation
+- Migrated the project out of `Archived/` to a top-level repo, **preserving git
+  history**, and quarantined the legacy OpenCV/UIKit app under `Legacy/`.
+- New **XcodeGen** project (`project.yml`): iOS + iPadOS, Swift 6, strict
+  concurrency. Bundle id `com.blainemiller.OwlPano` kept for App Store continuity.
+- New platform-agnostic **`PanoKit`** Swift package: `PanoCore`, `PanoStitch`,
+  `PanoMetal` (compiled shaders: warp, blend, blur scoring), `PanoVision`,
+  `PanoMetadata` (working GPano/GSpherical XMP writer + parser), `PanoCapture`
+  (capture-plan + frame-quality model), `PanoViewer`, and a narrow-C-API
+  **`CVBridge`** over a lean OpenCV binary (stubbed; recipe in `CVPrebuilt/`).
+- SwiftUI app shell with Library / Capture / Stitch / About tabs; the engine
+  reports an honest online/offline state.
+- **Refreshed app icon** keeping the original owl + panorama-bracket silhouette
+  over a modern violet→blue gradient (generated via `Scripts/generate-icon.swift`).
+- Local CI (`.local-ci.conf`) and Xcode Cloud (`ci_scripts/ci_post_clone.sh`)
+  wired to the `_shared` pipeline. Engine unit tests (GPano round-trip, capture
+  grid math, engine state) pass.
+
+### Step 2 — Core stitch (engine online, validated)
+- Real stitching pipeline online: **ingest → register → warp → feather-blend →
+  compose → export**, with progress reporting per stage.
+- **Registration** uses the OpenCV detail pipeline via `CVBridge` (ORB features →
+  pairwise matching → biggest-component → per-image image→reference homography by
+  chaining matches over a BFS spanning tree). This correctly handles the ~30%
+  overlap of real panorama frames — where Apple's Vision image registration
+  fails, since it assumes near-complete overlap (kept only as a capture-time
+  pre-align helper). Lean `opencv2.xcframework` built reproducibly from
+  `CVPrebuilt/` (space-free scratch + `python` shim for modern macOS).
+- **Warp + blend in Metal**: homography warp + feathered 16-bit-float
+  accumulation + normalize; auto inset-crop on export; 16-bit PNG / HEIF output.
+- **Stitch UI**: PhotosPicker multi-select, projection + capture-type pickers,
+  live progress, panorama preview, and Save to Photos.
+- Engine reports honest online/offline state (online once the OpenCV binary links).
+- **Validated end to end**: deterministic self-reconstruction test (split an image
+  into two overlapping halves → stitch → recover the original width) passes on
+  both the macOS host slice and **on the iOS simulator at runtime**. App builds and
+  links for **iOS device (arm64)** — installable on a phone via Xcode.
+- Launch arg `-PanoOwlTab <library|capture|stitch|about>` deep-links a tab (for
+  screenshots / previews).
+
+### Step 2.5 — Equatorial / equirectangular 360 support
+- **True equirectangular projection**: "Spherical (360)" now warps each frame onto
+  the sphere using the estimated camera focal + rotation (OpenCV warpers build the
+  per-pixel source maps; Metal resamples + feather-blends them) — not the planar
+  homography. New C bridge `pano_cv_build_warp_maps` + Metal `warp_maps_accumulate`.
+- **Equatorial-band (horizontal 360)**: a horizontal sweep naturally yields a
+  partial vertical band; exported with **GPano CroppedArea / FullPano** XMP so web
+  viewers, Photos, and Vision Pro place it correctly on the equator instead of
+  stretching it to a full sphere. Real XMP injection via ImageIO.
+- **Horizon auto-leveling**: registration returns the wave-corrected absolute
+  rotation, so the warper levels the horizon onto the equator. (Manual equator
+  drag lands with the Step 6 correction UI.)
+- Graceful fallback to the planar path when camera geometry can't be estimated.
+- Validated end to end: synthetic **rotational-view → equirectangular band**
+  reconstruction (+ GPano check) passes on host and on the iOS simulator GPU.
+
+### Step 3 — Out-of-core tiled stitching + partial panoramas
+- **Memory-bounded, arbitrarily-large output**: replaced the old "downscale to fit
+  device memory" approach with a true out-of-core compositor. Registration runs at
+  reduced resolution; each source is warped at **full resolution** one at a time
+  into a premultiplied footprint temp file (chunked), then the output is composed
+  **tile by tile** into a raw file and **stream-encoded** via a data provider.
+  Peak RAM scales with tile/chunk size, NOT panorama resolution — so panoramas can
+  exceed device memory. Tile/chunk sizes are tunable per device budget.
+- Validated that 96-px tiles compose the **identical** panorama as a single 4096-px
+  tile (dimensions + content), on host and on the iOS simulator GPU.
+- **Partial panoramas**: a partial arc/band is the normal case — the canvas is just
+  the union of what you captured, and equirectangular partials carry GPano
+  CroppedArea so viewers place them correctly. Renamed "Spherical (360)" → "Spherical".
+
+### Planned
+- HDR merge + deghosting + multi-panorama detection (from one mixed image set)
+- Step 4 — Capture assistant (motion guidance, blur detection, lenses, GPS/heading)
+- Step 5 — 360 viewer, Photos I/O, GPano/GSpherical/GPS metadata
+- Step 6 — Correction & crop UI + video-to-panorama
+- Step 7 — Screenshots/demo mode, docs site, App Store metadata, submission
+
+## [1.2.2] — legacy
+- Final release of the original OpenCV/UIKit Pano Owl (planar stitching, optional
+  HDR, auto-crop). Preserved under `Legacy/`.

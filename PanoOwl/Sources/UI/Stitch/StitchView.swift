@@ -1,0 +1,156 @@
+import SwiftUI
+import PhotosUI
+import PanoCore
+
+/// Pick photos → choose projection/geometry → stitch → preview + save.
+struct StitchView: View {
+    @Environment(\.panoEngine) private var engine
+    @State private var model = StitchModel()
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                PanoTheme.backgroundGradient.opacity(0.18).ignoresSafeArea()
+                content
+            }
+            .navigationTitle("Stitch")
+            .toolbar {
+                if model.resultImage != nil || !model.pickerItems.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New") { model.reset() }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch model.phase {
+        case .done:
+            resultView
+        case .stitching(let stage, let fraction):
+            progressView(stage: stage, fraction: fraction)
+        case .preparing:
+            progressView(stage: "Preparing frames", fraction: 0.02)
+        case .failed(let message):
+            failureView(message)
+        case .idle:
+            setupView
+        }
+    }
+
+    // MARK: - Setup
+
+    private var setupView: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                PhotosPicker(selection: $model.pickerItems,
+                             maxSelectionCount: 100,
+                             selectionBehavior: .ordered,
+                             matching: .images) {
+                    Label(model.pickerItems.isEmpty ? "Select Photos" : "\(model.pickerItems.count) Photos Selected",
+                          systemImage: "photo.on.rectangle.angled")
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+
+                projectionControls
+
+                Button {
+                    Task { await model.stitch(using: engine) }
+                } label: {
+                    Label("Stitch Panorama", systemImage: "square.grid.3x3.square")
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.canStitch)
+
+                if model.pickerItems.count == 1 {
+                    Text("Select at least two overlapping photos.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+
+                if !engine.isEngineOnline {
+                    Label("Stitching engine offline in this build.", systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
+            }
+            .padding()
+        }
+    }
+
+    private var projectionControls: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading) {
+                Text("Projection").font(.subheadline.bold())
+                Picker("Projection", selection: $model.options.projection) {
+                    ForEach(PanoProjection.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                }.pickerStyle(.segmented)
+            }
+            VStack(alignment: .leading) {
+                Text("Capture Type").font(.subheadline.bold())
+                Picker("Capture", selection: $model.options.geometry) {
+                    ForEach(CaptureGeometry.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                }.pickerStyle(.segmented)
+            }
+            Toggle("Auto-crop edges", isOn: $model.options.autoCrop)
+        }
+        .padding()
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    // MARK: - Progress / result / failure
+
+    private func progressView(stage: String, fraction: Double) -> some View {
+        VStack(spacing: 18) {
+            ProgressView(value: fraction)
+                .progressViewStyle(.linear)
+                .frame(maxWidth: 260)
+            Text(stage.capitalized).foregroundStyle(.secondary)
+        }
+        .padding()
+    }
+
+    private var resultView: some View {
+        VStack(spacing: 0) {
+            if let image = model.resultImage {
+                ScrollView([.horizontal, .vertical]) {
+                    Image(uiImage: image)
+                        .resizable().scaledToFit()
+                        .frame(minWidth: 320)
+                }
+            }
+            VStack(spacing: 12) {
+                Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button {
+                    Task { await model.saveToPhotos() }
+                } label: {
+                    Label(model.didSave ? "Saved to Photos" : "Save to Photos",
+                          systemImage: model.didSave ? "checkmark.circle.fill" : "square.and.arrow.down")
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.didSave)
+            }
+            .padding()
+            .background(.ultraThinMaterial)
+        }
+    }
+
+    private func failureView(_ message: String) -> some View {
+        ContentUnavailableView {
+            Label("Couldn't Stitch", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("Try Again") { model.reset() }.buttonStyle(.borderedProminent)
+        }
+    }
+}
+
+#Preview {
+    StitchView().preferredColorScheme(.dark)
+}
