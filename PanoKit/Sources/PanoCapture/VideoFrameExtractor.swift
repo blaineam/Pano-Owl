@@ -31,39 +31,42 @@ public struct VideoFrameExtractor: Sendable {
 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        // Oversample 2× then keep the sharper of each adjacent pair.
+        // STREAM the timeline: oversample 2×, but only ever hold the two frames of
+        // the current window in memory — score them, write the sharper to disk, and
+        // release both before advancing. (Holding all candidate 4K frames at once
+        // is a multi-GB OOM on a 4K source.)
         let candidateCount = max(2, maxFrames * 2)
-        var scored: [(time: Double, image: CGImage, sharp: Double)] = []
-        for i in 0..<candidateCount {
-            let t = duration.seconds * Double(i) / Double(candidateCount - 1)
-            let time = CMTime(seconds: t, preferredTimescale: 600)
-            guard let cg = try? await generator.image(at: time).image else { continue }
-            scored.append((t, cg, BlurDetector.sharpness(of: cg)))
+        func timeAt(_ i: Int) -> CMTime {
+            CMTime(seconds: duration.seconds * Double(i) / Double(candidateCount - 1), preferredTimescale: 600)
         }
-        guard !scored.isEmpty else { throw ExtractError.generationFailed }
+        func frame(_ i: Int) async -> (img: CGImage, sharp: Double)? {
+            guard let cg = try? await generator.image(at: timeAt(i)).image else { return nil }
+            return (cg, BlurDetector.sharpness(of: cg))
+        }
 
-        // Greedy: walk windows of 2, keep the sharper, up to maxFrames.
-        var chosen: [(time: Double, image: CGImage)] = []
+        var urls: [URL] = []
         var i = 0
-        while i < scored.count, chosen.count < maxFrames {
-            let a = scored[i]
-            if i + 1 < scored.count {
-                let b = scored[i + 1]
-                chosen.append(a.sharp >= b.sharp ? (a.time, a.image) : (b.time, b.image))
-                i += 2
-            } else {
-                chosen.append((a.time, a.image)); i += 1
+        while i < candidateCount, urls.count < maxFrames {
+            // Pick the sharper of this window's two candidates.
+            let a = await frame(i)
+            let b = (i + 1 < candidateCount) ? await frame(i + 1) : nil
+            let pick: CGImage?
+            switch (a, b) {
+            case let (a?, b?): pick = a.sharp >= b.sharp ? a.img : b.img
+            case let (a?, nil): pick = a.img
+            case let (nil, b?): pick = b.img
+            default: pick = nil
             }
-        }
-
-        return try chosen.enumerated().map { idx, frame in
-            let out = directory.appendingPathComponent(String(format: "vframe-%03d.jpg", idx))
-            guard let dst = CGImageDestinationCreateWithURL(out as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
-                throw ExtractError.generationFailed
+            if let pick {
+                let out = directory.appendingPathComponent(String(format: "vframe-%03d.jpg", urls.count))
+                if let dst = CGImageDestinationCreateWithURL(out as CFURL, UTType.jpeg.identifier as CFString, 1, nil) {
+                    CGImageDestinationAddImage(dst, pick, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
+                    if CGImageDestinationFinalize(dst) { urls.append(out) }
+                }
             }
-            CGImageDestinationAddImage(dst, frame.image, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
-            guard CGImageDestinationFinalize(dst) else { throw ExtractError.generationFailed }
-            return out
+            i += 2
         }
+        guard !urls.isEmpty else { throw ExtractError.generationFailed }
+        return urls
     }
 }

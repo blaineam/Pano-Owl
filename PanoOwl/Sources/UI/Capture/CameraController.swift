@@ -6,9 +6,91 @@ import ImageIO
 import PanoCore
 import PanoCapture
 
-/// Drives motion-guided panorama capture: camera session + lens selection,
-/// CoreMotion aim tracking against a `CaptureGuidance` plan, auto-capture when
-/// on-target, on-device blur rejection, and GPS/heading for metadata.
+/// Owns the AVFoundation capture session on its OWN serial queue, completely off
+/// the main actor. (Running `AVCaptureSession` configuration from main-actor code
+/// dispatched to a background queue traps on real devices under Swift 6 — this
+/// keeps all session work non-isolated and only hands plain values back to the UI.)
+final class CameraSession: NSObject, @unchecked Sendable {
+    let session = AVCaptureSession()
+    private let photoOutput = AVCapturePhotoOutput()
+    private let queue = DispatchQueue(label: "owl.capture.session")
+    private var device: AVCaptureDevice?
+    private var delegates: [PhotoDelegate] = []
+
+    /// Configure inputs/outputs and start running. `onReady` reports which lenses
+    /// the device actually has + the active field of view. Invoked off-main.
+    func configure(preferred: AVCaptureDevice.DeviceType,
+                   candidates: [AVCaptureDevice.DeviceType],
+                   onReady: @escaping @Sendable ([AVCaptureDevice.DeviceType], Double) -> Void) {
+        queue.async { [self] in
+            session.beginConfiguration()
+            session.sessionPreset = .photo
+            let present = AVCaptureDevice.DiscoverySession(
+                deviceTypes: candidates, mediaType: .video, position: .back).devices.map(\.deviceType)
+            if !addInput(preferred) { _ = addInput(.builtInWideAngleCamera) }
+            if session.canAddOutput(photoOutput) {
+                session.addOutput(photoOutput)
+                photoOutput.maxPhotoQualityPrioritization = .quality
+            }
+            session.commitConfiguration()
+            session.startRunning()
+            onReady(present, Double(device?.activeFormat.videoFieldOfView ?? 65))
+        }
+    }
+
+    func selectLens(_ type: AVCaptureDevice.DeviceType,
+                    onReady: @escaping @Sendable (Double) -> Void) {
+        queue.async { [self] in
+            session.beginConfiguration()
+            if !addInput(type) { _ = addInput(.builtInWideAngleCamera) }
+            session.commitConfiguration()
+            onReady(Double(device?.activeFormat.videoFieldOfView ?? 65))
+        }
+    }
+
+    func capture(targetID: Int, onPhoto: @escaping @Sendable (Data?, Int) -> Void) {
+        queue.async { [self] in
+            guard session.isRunning, !session.inputs.isEmpty else { onPhoto(nil, targetID); return }
+            let settings = AVCapturePhotoSettings()
+            settings.photoQualityPrioritization = .quality
+            let delegate = PhotoDelegate(targetID: targetID) { [weak self] data, tid in
+                onPhoto(data, tid)
+                self?.queue.async { self?.delegates.removeAll { $0.targetID == tid } }
+            }
+            delegates.append(delegate)
+            photoOutput.capturePhoto(with: settings, delegate: delegate)
+        }
+    }
+
+    func stop() { queue.async { [self] in if session.isRunning { session.stopRunning() } } }
+
+    @discardableResult
+    private func addInput(_ type: AVCaptureDevice.DeviceType) -> Bool {
+        guard let dev = AVCaptureDevice.default(type, for: .video, position: .back),
+              let input = try? AVCaptureDeviceInput(device: dev),
+              session.canAddInput(input) else { return false }
+        session.inputs.forEach { session.removeInput($0) }
+        session.addInput(input)
+        device = dev
+        return true
+    }
+}
+
+private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+    let targetID: Int
+    private let completion: @Sendable (Data?, Int) -> Void
+    init(targetID: Int, completion: @escaping @Sendable (Data?, Int) -> Void) {
+        self.targetID = targetID; self.completion = completion
+    }
+    func photoOutput(_ output: AVCapturePhotoOutput,
+                     didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        completion(photo.fileDataRepresentation(), targetID)
+    }
+}
+
+/// Motion-guided panorama capture: drives the `CameraSession`, tracks aim with
+/// CoreMotion against a `CaptureGuidance` plan, auto-captures on target, rejects
+/// blurry frames, and records GPS/heading. All UI state lives on the main actor.
 @MainActor
 @Observable
 final class CameraController: NSObject {
@@ -25,14 +107,12 @@ final class CameraController: NSObject {
         }
     }
 
-    // Published UI state
     var authorized = false
     var running = false
     var yaw = 0.0
     var pitch = 0.0
     var guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
-                                                     horizontalFOV: 65, verticalFOV: 48,
-                                                     horizontalSweep: 360))
+                                                     horizontalFOV: 65, verticalFOV: 48, horizontalSweep: 360))
     var capturedURLs: [URL] = []
     var currentLens: Lens = .wide
     var availableLenses: [Lens] = [.wide]
@@ -43,16 +123,15 @@ final class CameraController: NSObject {
     var coordinate: CLLocationCoordinate2D?
     var altitude: Double?
 
-    let session = AVCaptureSession()
-    private let photoOutput = AVCapturePhotoOutput()
-    private let sessionQueue = DispatchQueue(label: "owl.capture.session")
+    var session: AVCaptureSession { cam.session }
+
+    private let cam = CameraSession()
     private let motion = CMMotionManager()
     private let location = CLLocationManager()
-    private var device: AVCaptureDevice?
     private var startYaw: Double?
     private var capturing = false
     private var sceneBaseline = 0.0
-    private var captureDir: URL = {
+    private let captureDir: URL = {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("PanoCapture-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
@@ -70,7 +149,9 @@ final class CameraController: NSObject {
         authorized = granted
         guard granted else { statusText = "Camera access is needed to capture."; return }
         location.requestWhenInUseAuthorization()
-        sessionQueue.async { [weak self] in self?.configure() }
+        cam.configure(preferred: currentLens.deviceType, candidates: Lens.allCases.map(\.deviceType)) { [weak self] present, fov in
+            Task { @MainActor in self?.onConfigured(present: present, fov: fov) }
+        }
         startMotion()
     }
 
@@ -78,10 +159,28 @@ final class CameraController: NSObject {
         motion.stopDeviceMotionUpdates()
         location.stopUpdatingLocation()
         location.stopUpdatingHeading()
-        sessionQueue.async { [weak self] in
-            if self?.session.isRunning == true { self?.session.stopRunning() }
-        }
+        cam.stop()
         running = false
+    }
+
+    private func onConfigured(present: [AVCaptureDevice.DeviceType], fov: Double) {
+        let lenses = Lens.allCases.filter { present.contains($0.deviceType) }
+        availableLenses = lenses.isEmpty ? [.wide] : lenses
+        running = true
+        rebuildPlan(fov: fov)
+    }
+
+    func selectLens(_ lens: Lens) {
+        currentLens = lens
+        cam.selectLens(lens.deviceType) { [weak self] fov in
+            Task { @MainActor in self?.rebuildPlan(fov: fov) }
+        }
+    }
+
+    private func rebuildPlan(fov: Double) {
+        guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
+                                                     horizontalFOV: fov, verticalFOV: fov * 0.75,
+                                                     horizontalSweep: 360))
     }
 
     private func requestCameraAccess() async -> Bool {
@@ -92,60 +191,6 @@ final class CameraController: NSObject {
         }
     }
 
-    // MARK: - Session
-
-    private func configure() {
-        session.beginConfiguration()
-        session.sessionPreset = .photo
-        // Which lenses does this device actually have?
-        let discovery = AVCaptureDevice.DiscoverySession(
-            deviceTypes: Lens.allCases.map(\.deviceType), mediaType: .video, position: .back)
-        let present = discovery.devices.map(\.deviceType)
-        let lenses = Lens.allCases.filter { present.contains($0.deviceType) }
-        Task { @MainActor in self.availableLenses = lenses.isEmpty ? [.wide] : lenses }
-
-        addInput(for: currentLens.deviceType) ?? addInput(for: .builtInWideAngleCamera)
-        if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
-        photoOutput.maxPhotoQualityPrioritization = .quality
-        session.commitConfiguration()
-        session.startRunning()
-        Task { @MainActor in
-            self.running = true
-            self.rebuildPlanFromLens()
-        }
-    }
-
-    @discardableResult
-    private func addInput(for type: AVCaptureDevice.DeviceType) -> Void? {
-        guard let dev = AVCaptureDevice.default(type, for: .video, position: .back),
-              let input = try? AVCaptureDeviceInput(device: dev),
-              session.canAddInput(input) else { return nil }
-        session.inputs.forEach { session.removeInput($0) }
-        session.addInput(input)
-        device = dev
-        return ()
-    }
-
-    func selectLens(_ lens: Lens) {
-        currentLens = lens
-        sessionQueue.async { [weak self] in
-            guard let self else { return }
-            self.session.beginConfiguration()
-            self.addInput(for: lens.deviceType) ?? self.addInput(for: .builtInWideAngleCamera)
-            self.session.commitConfiguration()
-            Task { @MainActor in self.rebuildPlanFromLens() }
-        }
-    }
-
-    /// Size the capture plan to the active lens' field of view.
-    private func rebuildPlanFromLens() {
-        let hfov = Double(device?.activeFormat.videoFieldOfView ?? 65)
-        let vfov = hfov * 0.75
-        guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
-                                                     horizontalFOV: hfov, verticalFOV: vfov,
-                                                     horizontalSweep: 360))
-    }
-
     // MARK: - Motion → guidance → auto-capture
 
     private func startMotion() {
@@ -153,11 +198,13 @@ final class CameraController: NSObject {
         motion.deviceMotionUpdateInterval = 1.0 / 30.0
         motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] m, _ in
             guard let self, let a = m?.attitude else { return }
-            let yawDeg = a.yaw * 180 / .pi
-            if self.startYaw == nil { self.startYaw = yawDeg }
-            self.yaw = self.guidance.wrapDegrees(yawDeg - (self.startYaw ?? 0))
-            self.pitch = a.pitch * 180 / .pi
-            self.evaluate()
+            let yawDeg = a.yaw * 180 / .pi, pitchDeg = a.pitch * 180 / .pi
+            MainActor.assumeIsolated {   // CoreMotion delivers on the main thread
+                if self.startYaw == nil { self.startYaw = yawDeg }
+                self.yaw = self.guidance.wrapDegrees(yawDeg - (self.startYaw ?? 0))
+                self.pitch = pitchDeg
+                self.evaluate()
+            }
         }
     }
 
@@ -172,37 +219,27 @@ final class CameraController: NSObject {
         if onTargetNow { capture(for: target.id) }
     }
 
-    // MARK: - Capture
-
-    func capture(for targetID: Int) {
+    private func capture(for targetID: Int) {
         guard !capturing else { return }
         capturing = true
-        let settings = AVCapturePhotoSettings()
-        settings.photoQualityPrioritization = .quality
-        let delegate = PhotoDelegate(targetID: targetID) { [weak self] data, tid in
+        cam.capture(targetID: targetID) { [weak self] data, tid in
             Task { @MainActor in self?.handleCaptured(data: data, targetID: tid) }
         }
-        retainedDelegates.append(delegate)
-        photoOutput.capturePhoto(with: settings, delegate: delegate)
     }
-    private var retainedDelegates: [PhotoDelegate] = []
 
     private func handleCaptured(data: Data?, targetID: Int) {
-        defer { capturing = false; retainedDelegates.removeAll { $0.targetID == targetID } }
+        defer { capturing = false }
         guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil),
               let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
 
-        // Blur gate against the rolling scene baseline.
         let sharp = BlurDetector.sharpness(of: cg)
         sceneBaseline = sceneBaseline == 0 ? sharp : (sceneBaseline * 0.7 + sharp * 0.3)
-        let quality = FrameQuality.confidence(sharpness: sharp, baseline: sceneBaseline)
-        if !quality.isAcceptable {
+        if !FrameQuality.confidence(sharpness: sharp, baseline: sceneBaseline).isAcceptable {
             lastWasBlurry = true
             statusText = "That frame looked blurry — hold steadier and try again."
             return
         }
         lastWasBlurry = false
-
         let url = captureDir.appendingPathComponent("frame-\(targetID)-\(UUID().uuidString).heic")
         do {
             try data.write(to: url)
@@ -221,22 +258,6 @@ final class CameraController: NSObject {
     }
 }
 
-// MARK: - Photo delegate
-
-private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
-    let targetID: Int
-    private let completion: (Data?, Int) -> Void
-    init(targetID: Int, completion: @escaping (Data?, Int) -> Void) {
-        self.targetID = targetID; self.completion = completion
-    }
-    func photoOutput(_ output: AVCapturePhotoOutput,
-                     didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        completion(photo.fileDataRepresentation(), targetID)
-    }
-}
-
-// MARK: - Location
-
 extension CameraController: CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         let status = manager.authorizationStatus
@@ -247,7 +268,7 @@ extension CameraController: CLLocationManagerDelegate {
     }
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
-        let coord = loc.coordinate, alt = loc.altitude    // extract Sendable values
+        let coord = loc.coordinate, alt = loc.altitude
         Task { @MainActor in self.coordinate = coord; self.altitude = alt }
     }
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {

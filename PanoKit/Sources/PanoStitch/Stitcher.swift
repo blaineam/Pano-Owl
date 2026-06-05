@@ -16,8 +16,9 @@ import CVBridge
 public struct Stitcher: Sendable {
 
     /// Registration resolution cap (longest side, px). Small + bounded — only
-    /// used for feature matching, never for the output pixels.
-    public var registrationMaxLongSide: Int = 1500
+    /// used for feature matching, never for the output pixels. Kept modest because
+    /// registration holds every frame at once (peak ∝ frames × this²).
+    public var registrationMaxLongSide: Int = 1200
     /// Per-frame full-res cap (Metal 2D texture limit). The panorama itself is
     /// unbounded; this only bounds a single source frame.
     public var fullFrameCap: Int = 16384

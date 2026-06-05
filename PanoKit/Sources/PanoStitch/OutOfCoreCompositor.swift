@@ -107,29 +107,33 @@ struct OutOfCoreCompositor {
             var cx = 0
             while cx < fp.w {
                 let cw = min(chunkSize, fp.w - cx)
-                guard let accum = ctx.makeWorkingTexture(width: cw, height: ch, cpuReadable: true),
-                      let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
-                if let enc = cmd.makeComputeCommandEncoder() {
-                    enc.setTexture(accum, index: 0)
-                    ctx.dispatch2D(enc, pipeline: clear, width: cw, height: ch)
-                    enc.endEncoding()
-                }
-                try warp(accum, fp.x + cx, fp.y + cy, cmd)
-                cmd.commit(); cmd.waitUntilCompleted()
-                if let e = cmd.error { throw CompError.io("warp \(e.localizedDescription)") }
+                // Drain Metal textures/command buffers every chunk — without this
+                // they accumulate until the function returns (OOM on big sources).
+                try autoreleasepool {
+                    guard let accum = ctx.makeWorkingTexture(width: cw, height: ch, cpuReadable: true),
+                          let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
+                    if let enc = cmd.makeComputeCommandEncoder() {
+                        enc.setTexture(accum, index: 0)
+                        ctx.dispatch2D(enc, pipeline: clear, width: cw, height: ch)
+                        enc.endEncoding()
+                    }
+                    try warp(accum, fp.x + cx, fp.y + cy, cmd)
+                    cmd.commit(); cmd.waitUntilCompleted()
+                    if let e = cmd.error { throw CompError.io("warp \(e.localizedDescription)") }
 
-                // Read chunk back (rgba16Float = 8 bytes/px) and scatter into the
-                // footprint file row by row.
-                var bytes = [UInt8](repeating: 0, count: cw * ch * 8)
-                bytes.withUnsafeMutableBytes { raw in
-                    accum.getBytes(raw.baseAddress!, bytesPerRow: cw * 8,
-                                   from: MTLRegionMake2D(0, 0, cw, ch), mipmapLevel: 0)
-                }
-                for ry in 0..<ch {
-                    let offset = (cy + ry) * rowBytes + cx * 8
-                    try fh.seek(toOffset: UInt64(offset))
-                    let rowStart = ry * cw * 8
-                    fh.write(Data(bytes[rowStart..<rowStart + cw * 8]))
+                    // Read chunk back (rgba16Float = 8 bytes/px) and scatter into the
+                    // footprint file row by row.
+                    var bytes = [UInt8](repeating: 0, count: cw * ch * 8)
+                    bytes.withUnsafeMutableBytes { raw in
+                        accum.getBytes(raw.baseAddress!, bytesPerRow: cw * 8,
+                                       from: MTLRegionMake2D(0, 0, cw, ch), mipmapLevel: 0)
+                    }
+                    for ry in 0..<ch {
+                        let offset = (cy + ry) * rowBytes + cx * 8
+                        try fh.seek(toOffset: UInt64(offset))
+                        let rowStart = ry * cw * 8
+                        fh.write(Data(bytes[rowStart..<rowStart + cw * 8]))
+                    }
                 }
                 cx += cw
             }
@@ -159,43 +163,48 @@ struct OutOfCoreCompositor {
             var tx = 0
             while tx < canvasW {
                 let tw = min(tileSize, canvasW - tx)
-                let overlapping = footprints.filter {
-                    rectsIntersect(($0.x, $0.y, $0.width, $0.height), (tx, ty, tw, th))
-                }
-                if overlapping.isEmpty { tx += tw; continue } // leaves zeros (transparent)
+                // Per-tile autorelease pool — thousands of tiles each allocate
+                // Metal textures/command buffers; drain them every tile or RAM
+                // grows with tile count → OOM on large canvases.
+                try autoreleasepool {
+                    let overlapping = footprints.filter {
+                        rectsIntersect(($0.x, $0.y, $0.width, $0.height), (tx, ty, tw, th))
+                    }
+                    if overlapping.isEmpty { return } // leaves zeros (transparent)
 
-                guard let accum = ctx.makeWorkingTexture(width: tw, height: th),
-                      let outTex = ctx.makeWorkingTexture(width: tw, height: th, cpuReadable: true),
-                      let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
-                if let enc = cmd.makeComputeCommandEncoder() {
-                    enc.setTexture(accum, index: 0)
-                    ctx.dispatch2D(enc, pipeline: clear, width: tw, height: th)
-                    enc.endEncoding()
-                }
-                for fp in overlapping {
-                    let ix = max(tx, fp.x), iy = max(ty, fp.y)
-                    let iw = min(tx + tw, fp.x + fp.width) - ix
-                    let ih = min(ty + th, fp.y + fp.height) - iy
-                    guard iw > 0, ih > 0, let crop = readCrop(fp, x: ix, y: iy, w: iw, h: ih),
-                          let enc = cmd.makeComputeCommandEncoder() else { continue }
-                    enc.setTexture(crop, index: 0)
-                    enc.setTexture(accum, index: 1)
-                    var origin = SIMD2<Int32>(Int32(ix - tx), Int32(iy - ty))
-                    enc.setBytes(&origin, length: MemoryLayout<SIMD2<Int32>>.stride, index: 0)
-                    ctx.dispatch2D(enc, pipeline: add, width: iw, height: ih)
-                    enc.endEncoding()
-                }
-                if let enc = cmd.makeComputeCommandEncoder() {
-                    enc.setTexture(accum, index: 0)
-                    enc.setTexture(outTex, index: 1)
-                    ctx.dispatch2D(enc, pipeline: normalize, width: tw, height: th)
-                    enc.endEncoding()
-                }
-                cmd.commit(); cmd.waitUntilCompleted()
-                if let e = cmd.error { throw CompError.io("composite \(e.localizedDescription)") }
+                    guard let accum = ctx.makeWorkingTexture(width: tw, height: th),
+                          let outTex = ctx.makeWorkingTexture(width: tw, height: th, cpuReadable: true),
+                          let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
+                    if let enc = cmd.makeComputeCommandEncoder() {
+                        enc.setTexture(accum, index: 0)
+                        ctx.dispatch2D(enc, pipeline: clear, width: tw, height: th)
+                        enc.endEncoding()
+                    }
+                    for fp in overlapping {
+                        let ix = max(tx, fp.x), iy = max(ty, fp.y)
+                        let iw = min(tx + tw, fp.x + fp.width) - ix
+                        let ih = min(ty + th, fp.y + fp.height) - iy
+                        guard iw > 0, ih > 0, let crop = readCrop(fp, x: ix, y: iy, w: iw, h: ih),
+                              let enc = cmd.makeComputeCommandEncoder() else { continue }
+                        enc.setTexture(crop, index: 0)
+                        enc.setTexture(accum, index: 1)
+                        var origin = SIMD2<Int32>(Int32(ix - tx), Int32(iy - ty))
+                        enc.setBytes(&origin, length: MemoryLayout<SIMD2<Int32>>.stride, index: 0)
+                        ctx.dispatch2D(enc, pipeline: add, width: iw, height: ih)
+                        enc.endEncoding()
+                    }
+                    if let enc = cmd.makeComputeCommandEncoder() {
+                        enc.setTexture(accum, index: 0)
+                        enc.setTexture(outTex, index: 1)
+                        ctx.dispatch2D(enc, pipeline: normalize, width: tw, height: th)
+                        enc.endEncoding()
+                    }
+                    cmd.commit(); cmd.waitUntilCompleted()
+                    if let e = cmd.error { throw CompError.io("composite \(e.localizedDescription)") }
 
-                try writeTileToRaw(outTex, tx: tx, ty: ty, tw: tw, th: th,
-                                   outFH: outFH, outRowBytes: outRowBytes)
+                    try writeTileToRaw(outTex, tx: tx, ty: ty, tw: tw, th: th,
+                                       outFH: outFH, outRowBytes: outRowBytes)
+                }
                 tx += tw
             }
             ty += th
