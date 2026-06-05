@@ -24,17 +24,22 @@ public struct Stitcher: Sendable {
     /// warped-footprint scratch to disk — which got the app jetsam-killed for disk
     /// writes). 6000 px/frame is plenty for a stitched panorama.
     public var fullFrameCap: Int = 6000
-    /// Cap on a full-360 panorama's circumference (px). Bounds the canvas so a 360
-    /// fits the in-memory budget; partial panos are usually smaller anyway.
-    public var maxPanoCircumference: Double = 8000
-    /// Composite entirely in RAM (no scratch temp files, encode straight from
-    /// memory) when (footprints + canvas) bytes are within this budget. Above it,
-    /// fall back to the disk-streaming out-of-core path.
-    public var inMemoryBudgetBytes: Int = 800_000_000
+    /// Hard cap on the output canvas's longest side (px). If a projection warp would
+    /// exceed it, the maps are rebuilt at a reduced scale. Bounds compose time +
+    /// memory (a 100 MP canvas took ~46 s to composite on device).
+    public var maxCanvasLongSide: Int = 8000
+    /// Composite entirely in RAM (no scratch temp files) when (footprints + canvas)
+    /// bytes are within this budget. **Disabled by default (0)**: the in-memory path
+    /// is ~50× slower than the disk path on-device (a CoreGraphics quirk still under
+    /// investigation), and the real disk-writes jetsam is already prevented by the
+    /// resolution caps below — which shrink the scratch volume ~50×. The in-memory
+    /// code + its equivalence test remain for when the slowdown is resolved.
+    public var inMemoryBudgetBytes: Int = 0
     /// Out-of-core compositor tile size + warp chunk size (peak RAM ∝ these²,
-    /// independent of panorama resolution). Tunable for tests / device budgets.
-    public var compositorTileSize: Int = 1024
-    public var warpChunkSize: Int = 1024
+    /// independent of panorama resolution). Bigger tiles → far fewer per-tile
+    /// allocate/dispatch/readback round-trips, which dominated compose time.
+    public var compositorTileSize: Int = 2048
+    public var warpChunkSize: Int = 2048
 
     public init() {}
 
@@ -192,15 +197,26 @@ public struct Stitcher: Sendable {
 
         let fRef = fScales.first ?? 1
         // Scale each registration homography into full-res reference coordinates.
-        let fullH: [simd_float3x3] = (0..<urls.count).map { i in
+        var fullH: [simd_float3x3] = (0..<urls.count).map { i in
             scaleMat(Float(fRef)) * homographies[i] * scaleMat(Float(1 / fScales[i]))
         }
         // Per-source full-res footprint = bbox of warped corners.
-        var rects: [(x: Int, y: Int, w: Int, h: Int)] = []
-        for i in 0..<urls.count { rects.append(cornerBBox(fullH[i], fullSizes[i].w, fullSizes[i].h)) }
-        let minX = rects.map(\.x).min()!, minY = rects.map(\.y).min()!
-        let maxX = rects.map { $0.x + $0.w }.max()!, maxY = rects.map { $0.y + $0.h }.max()!
-        let canvasW = maxX - minX, canvasH = maxY - minY
+        func bbox() -> (rects: [(x: Int, y: Int, w: Int, h: Int)], minX: Int, minY: Int, w: Int, h: Int) {
+            let rects = (0..<urls.count).map { cornerBBox(fullH[$0], fullSizes[$0].w, fullSizes[$0].h) }
+            let minX = rects.map(\.x).min()!, minY = rects.map(\.y).min()!
+            let maxX = rects.map { $0.x + $0.w }.max()!, maxY = rects.map { $0.y + $0.h }.max()!
+            return (rects, minX, minY, maxX - minX, maxY - minY)
+        }
+        var b = bbox()
+        // Rotated views warped planarly (the fallback when camera geometry isn't
+        // recovered) can blow up to a huge canvas — cap it by scaling the homographies.
+        let longest = max(b.w, b.h)
+        if longest > maxCanvasLongSide {
+            let s = Float(Double(maxCanvasLongSide) / Double(longest))
+            fullH = fullH.map { scaleMat(s) * $0 }
+            b = bbox()
+        }
+        let rects = b.rects, minX = b.minX, minY = b.minY, canvasW = b.w, canvasH = b.h
 
         var c = compositor
         c.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
@@ -239,21 +255,31 @@ public struct Stitcher: Sendable {
         let exponent: Float = deghost ? 6 : 1
         let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
 
-        // Scale cameras + pano scale from registration res to full res, capping the
-        // full-360 circumference so the canvas stays inside the in-memory budget.
-        let scale = min(rawScale * fScale, maxPanoCircumference / (2 * .pi))
         let fullCameras = cameras.map { c in
             CVBackend.CVCamera(focal: c.focal * fScale, aspect: c.aspect,
                                ppx: c.ppx * fScale, ppy: c.ppy * fScale, R: c.R, valid: c.valid)
         }
         let proj: pano_projection_t = projection == .spherical ? PANO_PROJECTION_SPHERICAL
                                                                : PANO_PROJECTION_CYLINDRICAL
-        let maps = try CVBackend.buildWarpMaps(cameras: fullCameras, sizes: fullSizes, projection: proj, scale: scale)
-        let valid = (0..<urls.count).filter { maps[$0].valid }
+        // Build warp maps; if the resulting canvas blows past the long-side cap,
+        // rebuild once at a proportionally reduced scale so compose stays bounded.
+        var scale = rawScale * fScale
+        var maps = try CVBackend.buildWarpMaps(cameras: fullCameras, sizes: fullSizes, projection: proj, scale: scale)
+        var valid = (0..<urls.count).filter { maps[$0].valid }
         guard !valid.isEmpty else { return nil }
-        let minX = valid.map { maps[$0].cornerX }.min()!, minY = valid.map { maps[$0].cornerY }.min()!
-        let maxX = valid.map { maps[$0].cornerX + maps[$0].mapW }.max()!
-        let maxY = valid.map { maps[$0].cornerY + maps[$0].mapH }.max()!
+        var minX = valid.map { maps[$0].cornerX }.min()!, minY = valid.map { maps[$0].cornerY }.min()!
+        var maxX = valid.map { maps[$0].cornerX + maps[$0].mapW }.max()!
+        var maxY = valid.map { maps[$0].cornerY + maps[$0].mapH }.max()!
+
+        let longest = max(maxX - minX, maxY - minY)
+        if longest > maxCanvasLongSide {
+            scale *= Double(maxCanvasLongSide) / Double(longest)
+            maps = try CVBackend.buildWarpMaps(cameras: fullCameras, sizes: fullSizes, projection: proj, scale: scale)
+            valid = (0..<urls.count).filter { maps[$0].valid }
+            guard !valid.isEmpty else { return nil }
+            minX = valid.map { maps[$0].cornerX }.min()!; minY = valid.map { maps[$0].cornerY }.min()!
+            maxX = valid.map { maps[$0].cornerX + maps[$0].mapW }.max()!; maxY = valid.map { maps[$0].cornerY + maps[$0].mapH }.max()!
+        }
         let canvasW = maxX - minX, canvasH = maxY - minY
 
         let rects = valid.map { (x: maps[$0].cornerX - minX, y: maps[$0].cornerY - minY,

@@ -144,6 +144,18 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Fix the slow/huge stitch (round 6b)
+- **A stitch could balloon to a ~100-megapixel canvas and take ~50 s** (and write
+  gigabytes). Root cause: when registration doesn't recover camera geometry, the
+  engine falls back to a planar warp, and rotated views warped planarly explode the
+  canvas. Both the planar and projection paths now **cap the output canvas to 8000 px
+  on the long side** (rebuilding the warp at a reduced scale), and the compositor uses
+  larger 2048-px tiles to cut per-tile overhead. The synthetic spherical stitch went
+  52 s → 15 s on device; an **on-device perf-guard test** fails if it regresses past 20 s.
+- The earlier in-memory compositor path is kept (and equivalence-tested) but gated off
+  by default — it was ~50× slower on-device; the canvas cap is what actually prevents
+  the disk-writes jetsam.
+
 ### Fix disk-writes crash (round 6)
 - **The stitch no longer gets killed for excessive disk writes** (iOS "diskWrites"
   jetsam — what looked like the algorithm crashing). The out-of-core compositor wrote
