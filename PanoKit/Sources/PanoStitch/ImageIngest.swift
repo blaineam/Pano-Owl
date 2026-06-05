@@ -2,7 +2,6 @@ import Foundation
 import CoreGraphics
 import ImageIO
 @preconcurrency import Metal
-@preconcurrency import MetalKit
 import PanoTypes
 
 /// Loads source frames at a bounded working resolution. The SAME oriented
@@ -10,11 +9,9 @@ import PanoTypes
 /// pixel coordinate systems are identical (no flips between stages).
 struct ImageIngest {
     let device: MTLDevice
-    private let loader: MTKTextureLoader
 
     init(device: MTLDevice) {
         self.device = device
-        self.loader = MTKTextureLoader(device: device)
     }
 
     struct WorkingFrame {
@@ -75,15 +72,39 @@ struct ImageIngest {
         return (w, h)
     }
 
-    /// GPU source texture from a CGImage. MTKTextureLoader keeps top-left origin
-    /// so texel (0,0) matches the CGImage pixel Vision aligned against.
+    /// GPU source texture from a CGImage, decoded into an **explicit RGBA8 buffer**
+    /// so the channel order is deterministic on every GPU. (MTKTextureLoader infers
+    /// the pixel format from the CGImage and can pick a BGRA/swizzled layout that
+    /// differs between the Mac and an iPhone GPU — which showed up on-device as a
+    /// red/blue swap, i.e. "only the blue channel". A hand-rolled CGContext with
+    /// `premultipliedLast` + `byteOrder32Big` guarantees R,G,B,A in memory.)
+    /// The context is y-flipped so texel (0,0) is the image's top-left pixel,
+    /// matching the CGImage that registration aligned against.
     func makeTexture(from cgImage: CGImage) throws -> MTLTexture {
-        let opts: [MTKTextureLoader.Option: Any] = [
-            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
-            .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue),
-            .SRGB: false,
-            .origin: MTKTextureLoader.Origin.topLeft,
-        ]
-        return try loader.newTexture(cgImage: cgImage, options: opts)
+        let w = cgImage.width, h = cgImage.height
+        let bytesPerRow = w * 4
+        var data = [UInt8](repeating: 0, count: bytesPerRow * h)
+        let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: bitmap) else {
+            throw PanoError.io("Couldn't prepare source pixels.")
+        }
+        ctx.translateBy(x: 0, y: CGFloat(h))   // top-left origin: texel (0,0) = top row
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
+                                                            width: w, height: h, mipmapped: false)
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc) else {
+            throw PanoError.io("Couldn't allocate source texture.")
+        }
+        data.withUnsafeBytes { raw in
+            tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
+                        withBytes: raw.baseAddress!, bytesPerRow: bytesPerRow)
+        }
+        return tex
     }
 }

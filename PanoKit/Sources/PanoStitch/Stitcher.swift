@@ -174,6 +174,9 @@ public struct Stitcher: Sendable {
                                   report: (StitchProgress.Stage, Double, String?) -> Void)
         throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int) {
         let exponent: Float = deghost ? 6 : 1
+        // Wide feather ramp (∝ frame size) so exposure differences cross-fade over a
+        // band instead of leaving a hard seam line.
+        let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
 
         let fRef = fScales.first ?? 1
         // Scale each registration homography into full-res reference coordinates.
@@ -195,7 +198,7 @@ public struct Stitcher: Sendable {
             let tmp = workDir.appendingPathComponent("fp\(i).raw16")
             footprints.append(try compositor.warpHomography(
                 source: full.texture, hInv: fullH[i].inverse, footprint: fp,
-                srcW: full.width, srcH: full.height, feather: 48, weightExponent: exponent, to: tmp))
+                srcW: full.width, srcH: full.height, feather: feather, weightExponent: exponent, to: tmp))
         }
         return (footprints, canvasW, canvasH)
     }
@@ -209,6 +212,7 @@ public struct Stitcher: Sendable {
                                       report: (StitchProgress.Stage, Double, String?) -> Void)
         throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int, sphere: PanoExporter.SphereInfo?)? {
         let exponent: Float = deghost ? 6 : 1
+        let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
 
         // Scale cameras + pano scale from registration res to full res.
         let scale = min(rawScale * fScale, 60_000.0 / (2 * .pi))   // cap full-360 circumference
@@ -235,7 +239,7 @@ public struct Stitcher: Sendable {
             let tmp = workDir.appendingPathComponent("fp\(i).raw16")
             footprints.append(try compositor.warpMaps(
                 source: full.texture, xmap: m.xmap, ymap: m.ymap, footprint: fp,
-                srcW: full.width, srcH: full.height, feather: 48, weightExponent: exponent, to: tmp))
+                srcW: full.width, srcH: full.height, feather: feather, weightExponent: exponent, to: tmp))
         }
         let sphere = projection == .spherical
             ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil

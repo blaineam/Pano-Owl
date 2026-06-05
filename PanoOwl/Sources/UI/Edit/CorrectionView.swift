@@ -8,7 +8,11 @@ struct CorrectionView: View {
     @State private var model: CorrectionModel
     let onApply: (PlatformImage) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var mode: Mode = .perspective
+    @State private var mode: Mode = .straighten
+    @State private var zoom: CGFloat = 1
+    @State private var pan: CGSize = .zero
+    @GestureState private var pinch: CGFloat = 1
+    @GestureState private var dragPan: CGSize = .zero
 
     enum Mode: String, CaseIterable, Identifiable {
         case straighten = "Straighten", distort = "Distort", perspective = "Perspective", crop = "Crop"
@@ -54,16 +58,54 @@ struct CorrectionView: View {
 
     // MARK: - Preview + corner handles
 
+    /// Zoom/pan is available in every mode except Perspective, whose corner handles
+    /// need a stable image-to-screen mapping (so they stay pinned to the corners).
+    private var canZoom: Bool { mode != .perspective }
+
     private var previewArea: some View {
         GeometryReader { geo in
             ZStack {
                 if let img = model.rendered {
                     Image(platformImage: img).resizable().scaledToFit()
+                        .scaleEffect(canZoom ? zoom * pinch : 1)
+                        .offset(canZoom
+                                ? CGSize(width: pan.width + dragPan.width, height: pan.height + dragPan.height)
+                                : .zero)
                 }
                 if mode == .perspective { cornerHandles(in: geo.size) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .clipped()
+            .gesture(zoomPanGesture)
+            .onTapGesture(count: 2) { withAnimation(.easeOut(duration: 0.2)) { zoom = 1; pan = .zero } }
+            .overlay(alignment: .bottomTrailing) {
+                if canZoom && (zoom > 1.01 || pan != .zero) {
+                    Text("Double-tap to reset").font(.caption2).padding(6)
+                        .background(.ultraThinMaterial, in: Capsule()).padding(8)
+                }
+            }
         }
+    }
+
+    /// Pinch to zoom (1–8×) + drag to pan, starting at fit (zoom = 1). No-op in
+    /// Perspective so it doesn't fight the corner-handle drags.
+    private var zoomPanGesture: some Gesture {
+        let magnify = MagnificationGesture()
+            .updating($pinch) { v, state, _ in if canZoom { state = v } }
+            .onEnded { v in
+                guard canZoom else { return }
+                zoom = min(8, max(1, zoom * v))
+                if zoom <= 1.01 { pan = .zero }
+            }
+        let move = DragGesture()
+            .updating($dragPan) { v, state, _ in if canZoom && zoom > 1.01 { state = v.translation } }
+            .onEnded { v in
+                guard canZoom, zoom > 1.01 else { return }
+                pan.width += v.translation.width
+                pan.height += v.translation.height
+            }
+        return magnify.simultaneously(with: move)
     }
 
     /// Four draggable corners. Offsets are normalized to image size; +y is up in

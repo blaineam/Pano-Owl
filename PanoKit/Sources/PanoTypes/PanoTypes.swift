@@ -64,7 +64,9 @@ public struct StitchOptions: Sendable, Codable, Equatable {
                 geometry: CaptureGeometry = .rotational,
                 bitDepth: BitDepth = .sixteen,
                 hdrMerge: Bool = false,
-                deghost: Bool = true,
+                deghost: Bool = false,   // off by default: its winner-take-all seam
+                                         // weighting hardens overlaps. Enable only
+                                         // when moving objects ghost.
                 exposureCompensation: Bool = true,
                 autoCrop: Bool = true,
                 matchConfidence: Float = 0.65,

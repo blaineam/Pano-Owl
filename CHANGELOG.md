@@ -144,6 +144,27 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Correctness + flow (on-device testing, round 2)
+- **Fixed the "only the blue channel shows" output**: source frames are now decoded
+  into an explicit RGBA8 buffer (CGContext, `premultipliedLast`/`byteOrder32Big`)
+  instead of trusting `MTKTextureLoader`'s format inference, which picked a
+  swizzled BGRA layout on the iPhone GPU (but not the Mac) → a red/blue swap.
+- **Fewer seams**: ghost-reduction is now **off by default** (its winner-take-all
+  seam weighting made hard edges; enable it only for moving subjects), and the
+  feather blend ramp widened proportional to frame size so exposure differences
+  cross-fade instead of leaving a line.
+- **Save no longer crashes**: requests add-only Photos authorization before
+  writing, and the gigapixel preview fix (round 1) stops the out-of-memory kill.
+- **Pick projection & options first, then media** — reordered the Stitch screen so
+  settings precede the picker (video processes the moment it's chosen).
+- **Change projection after stitching**: a projection switcher on the result
+  re-renders the *same* frames (planar ↔ cylindrical ↔ spherical) with no re-import.
+- **No 360 viewer for non-360 results**: the sphere viewer is offered only for an
+  equirectangular (spherical) panorama, not planar/cylindrical.
+- **Editor zoom/pan**: the Adjust preview now supports pinch-to-zoom and drag-to-pan
+  (double-tap to reset), starting fit-to-screen.
+- **Save to Files**: every result has a Share/Save-to-Files action alongside Photos.
+
 ### Device hardening (on-device testing)
 - **Camera no longer crashes on init** (real devices): all `AVCaptureSession` work
   moved off the main actor into a dedicated non-isolated `CameraSession` so no

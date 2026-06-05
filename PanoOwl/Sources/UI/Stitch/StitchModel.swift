@@ -25,6 +25,10 @@ final class StitchModel {
     var resultSize: CGSize = .zero
     var extraResultURLs: [URL] = []   // additional detected panoramas
     var didSave = false
+    /// Source frames of the last stitch, kept so the projection can be changed and
+    /// re-rendered without re-importing the media.
+    private(set) var sourceURLs: [URL] = []
+    var canReproject: Bool { sourceURLs.count >= 2 && !isBusy }
 
     private let workDir: URL = {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PanoOwlWork", isDirectory: true)
@@ -85,7 +89,20 @@ final class StitchModel {
         } catch { phase = .failed("Video import failed: \(error.localizedDescription)") }
     }
 
+    /// Re-render the *same* source frames with a different projection (the user
+    /// picked the wrong one, or wants to compare planar vs. spherical) — no need to
+    /// re-import the photos or video.
+    func reproject(to projection: PanoProjection, using engine: PanoEngine) async {
+        guard sourceURLs.count >= 2 else { return }
+        options.projection = projection
+        // A 360 equirectangular result only makes sense from a rotational sweep.
+        if projection == .spherical { options.geometry = .rotational }
+        phase = .preparing; didSave = false; resultImage = nil
+        await runStitch(urls: sourceURLs, using: engine)
+    }
+
     private func runStitch(urls: [URL], using engine: PanoEngine) async {
+        sourceURLs = urls
         let outDir = workDir.appendingPathComponent("out-\(UUID().uuidString)", isDirectory: true)
         let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
                                     options: options, outputDirectory: outDir)
@@ -155,14 +172,23 @@ final class StitchModel {
         } catch { phase = .failed("Couldn't save the correction.") }
     }
 
-    /// Save the finished panorama to the user's photo library.
+    /// Save the finished panorama to the user's photo library. Requests add-only
+    /// authorization first (calling `performChanges` without it can terminate the
+    /// app), and copies as data so Photos doesn't memory-map a gigapixel file.
     func saveToPhotos() async {
         guard let url = resultURL else { return }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            phase = .failed("Photos access was denied. Enable it in Settings, or use “Save to Files” instead.")
+            return
+        }
         let urls = [url] + extraResultURLs
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 for u in urls {
-                    PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: u, options: nil)
+                    let opts = PHAssetResourceCreationOptions()
+                    opts.shouldMoveFile = false
+                    PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: u, options: opts)
                 }
             }
             didSave = true

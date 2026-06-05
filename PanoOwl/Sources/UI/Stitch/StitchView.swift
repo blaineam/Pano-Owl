@@ -62,6 +62,16 @@ struct StitchView: View {
     private var setupView: some View {
         ScrollView {
             VStack(spacing: 24) {
+                // 1. Choose projection + options FIRST — media (especially video) is
+                //    processed as soon as it's picked, so settings come before it.
+                Text("1. Choose projection & options")
+                    .font(.subheadline.bold()).frame(maxWidth: .infinity, alignment: .leading)
+                projectionControls
+
+                // 2. Then select the source media.
+                Text("2. Select source media")
+                    .font(.subheadline.bold()).frame(maxWidth: .infinity, alignment: .leading)
+
                 PhotosPicker(selection: $model.pickerItems,
                              maxSelectionCount: 100,
                              selectionBehavior: .ordered,
@@ -88,8 +98,6 @@ struct StitchView: View {
                         videoItem = nil
                     }
                 }
-
-                projectionControls
 
                 Button {
                     Task { await model.stitch(using: engine) }
@@ -170,8 +178,21 @@ struct StitchView: View {
                 Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px"
                      + (model.extraResultURLs.isEmpty ? "" : " · +\(model.extraResultURLs.count) more panoramas"))
                     .font(.footnote).foregroundStyle(.secondary)
+
+                // Re-project the SAME frames if the wrong projection was chosen.
+                if model.canReproject {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Projection").font(.caption).foregroundStyle(.secondary)
+                        Picker("Projection", selection: Binding(
+                            get: { model.options.projection },
+                            set: { proj in Task { await model.reproject(to: proj, using: engine) } })) {
+                            ForEach(PanoProjection.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                        }.pickerStyle(.segmented)
+                    }
+                }
+
                 Button { showAdjust = true } label: {
-                    Label("Adjust (straighten · perspective · crop)", systemImage: "slider.horizontal.3")
+                    Label("Adjust (straighten · distort · perspective · crop)", systemImage: "slider.horizontal.3")
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
                 }
                 .buttonStyle(.bordered)
@@ -186,13 +207,22 @@ struct StitchView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(model.didSave)
 
-                    if model.options.projection != .planar, model.resultImage != nil {
-                        Button { show360 = true } label: {
-                            Label("View in 360", systemImage: "rotate.3d")
+                    if let url = model.resultURL {
+                        ShareLink(item: url) {
+                            Label("Save to Files", systemImage: "folder.badge.plus")
                                 .frame(maxWidth: .infinity).padding(.vertical, 6)
                         }
                         .buttonStyle(.bordered)
                     }
+                }
+
+                // A 360 sphere viewer only makes sense for an equirectangular result.
+                if model.options.projection == .spherical, model.resultImage != nil {
+                    Button { show360 = true } label: {
+                        Label("View in 360", systemImage: "rotate.3d")
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
             .padding()
