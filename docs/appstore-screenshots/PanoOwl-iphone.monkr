@@ -8,9 +8,9 @@
     "imageUrl": null
   },
   "canvasSize": {
-    "width": 1320,
-    "height": 2868,
-    "presetName": "Custom"
+    "width": 1284,
+    "height": 2778,
+    "presetName": "iPhone 6.5\""
   },
   "padding": 60,
   "exportConfig": {
@@ -42,7 +42,7 @@
       ],
       "x": 50,
       "y": 50,
-      "scale": 1,
+      "scale": 2.3,
       "rotation": 0,
       "tiltX": 0,
       "tiltY": 0,
@@ -52,7 +52,7 @@
         "blur": 60,
         "spread": 0,
         "offsetX": 0,
-        "offsetY": 0
+        "offsetY": 20
       },
       "frameStyle": "default",
       "borderRadius": 16,
