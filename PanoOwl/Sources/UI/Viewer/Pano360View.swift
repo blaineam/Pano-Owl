@@ -11,12 +11,15 @@ import CoreMotion
 struct Pano360View: View {
     let image: PlatformImage
     let title: String
+    /// Initial downward look (degrees) — handy for equatorial-band panos whose
+    /// content sits below the equator. 0 = look at the horizon.
+    var initialPitchDegrees: Double = 0
     @Environment(\.dismiss) private var dismiss
     @State private var useGyro = false
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            SphereSceneView(image: image, useGyro: useGyro)
+            SphereSceneView(image: image, useGyro: useGyro, initialPitch: initialPitchDegrees)
                 .ignoresSafeArea()
 
             HStack(spacing: 12) {
@@ -46,13 +49,14 @@ struct Pano360View: View {
 private struct SphereSceneView: PlatformViewRepresentable {
     let image: PlatformImage
     let useGyro: Bool
+    var initialPitch: Double = 0
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     private func makeView(_ coordinator: Coordinator) -> SCNView {
         let view = SCNView()
         view.backgroundColor = .black
-        view.scene = coordinator.makeScene(image: image)
+        view.scene = coordinator.makeScene(image: image, initialPitch: initialPitch)
         view.pointOfView = coordinator.cameraNode
         view.allowsCameraControl = true
         view.antialiasingMode = .multisampling4X
@@ -79,7 +83,7 @@ private struct SphereSceneView: PlatformViewRepresentable {
         private let motion = CMMotionManager()
         #endif
 
-        func makeScene(image: PlatformImage) -> SCNScene {
+        func makeScene(image: PlatformImage, initialPitch: Double = 0) -> SCNScene {
             let scene = SCNScene()
             let sphere = SCNSphere(radius: 10)
             sphere.segmentCount = 96
@@ -96,6 +100,7 @@ private struct SphereSceneView: PlatformViewRepresentable {
             camera.fieldOfView = 80
             cameraNode.camera = camera
             cameraNode.position = SCNVector3Zero
+            cameraNode.eulerAngles = SCNVector3(Float(-initialPitch * .pi / 180), 0, 0)
             scene.rootNode.addChildNode(cameraNode)
             return scene
         }
