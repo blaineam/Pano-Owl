@@ -58,35 +58,32 @@ python3 "${SRC}/platforms/apple/build_xcframework.py" \
   --without photo --without gapi --without highgui --without videoio \
   --disable PROTOBUF --disable-bitcode
 
-rm -rf "${OUT}"
-cp -R "${WORK}/_build/opencv2.xcframework" "${OUT}"
-
-# ── Post-process for iOS consumption ───────────────────────────────────────────
-# build_xcframework.py emits DEEP framework bundles (Versions/Current/…) for every
-# slice. macOS is fine deep, but iOS/iOS-sim require SHALLOW bundles with a root
-# Info.plist that carries CFBundleExecutable + the platform. Flatten + patch them.
-flatten_ios_slice() {
-  local fw="${OUT}/$1/opencv2.framework"
-  local platform="$2"
-  [ -d "${fw}/Versions" ] || return 0
-  ( cd "${fw}"
-    rm -f opencv2 Headers Modules Resources
-    mv Versions/A/opencv2 ./opencv2
-    mv Versions/A/Headers ./Headers
-    mv Versions/A/Modules ./Modules
-    mv Versions/A/Resources/Info.plist ./Info.plist
-    mv Versions/A/Resources/PrivacyInfo.xcprivacy ./PrivacyInfo.xcprivacy 2>/dev/null || true
-    rm -rf Versions )
-  local pl="${fw}/Info.plist"
-  /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string opencv2" "${pl}" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable opencv2" "${pl}"
-  /usr/libexec/PlistBuddy -c "Add :MinimumOSVersion string 12.0" "${pl}" 2>/dev/null || true
-  /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms array" "${pl}" 2>/dev/null || true
-  /usr/libexec/PlistBuddy -c "Add :CFBundleSupportedPlatforms:0 string ${platform}" "${pl}" 2>/dev/null \
-    || /usr/libexec/PlistBuddy -c "Set :CFBundleSupportedPlatforms:0 ${platform}" "${pl}"
+# ── Repackage as a STATIC-LIBRARY xcframework ──────────────────────────────────
+# build_xcframework.py emits .framework slices whose binary is a static ar
+# archive. Consumed as a *framework* binaryTarget, Xcode EMBEDS that static
+# framework into the app's Frameworks/ folder, which makes App Store upload demand
+# a dSYM for it ("archive did not include a dSYM for opencv2.framework"). Shipping
+# the same static binary as a *library* xcframework links it straight into the app
+# binary (never embedded) — no dSYM warning. We pull the static .a out of each
+# framework slice and rebuild as a -library xcframework.
+SRC_XC="${WORK}/_build/opencv2.xcframework"
+STAGE="${WORK}/_static"; rm -rf "${STAGE}"; mkdir -p "${STAGE}"
+extract_lib() {   # <slice>
+  local slice="$1" bin
+  bin="$(find "${SRC_XC}/${slice}/opencv2.framework" -name opencv2 -type f | head -1)"
+  mkdir -p "${STAGE}/${slice}"
+  cp "${bin}" "${STAGE}/${slice}/libopencv2.a"
 }
-flatten_ios_slice ios-arm64 iPhoneOS
-flatten_ios_slice ios-arm64-simulator iPhoneSimulator
+extract_lib ios-arm64
+extract_lib ios-arm64-simulator
+extract_lib macos-arm64
+
+rm -rf "${OUT}"
+xcodebuild -create-xcframework \
+  -library "${STAGE}/ios-arm64/libopencv2.a" \
+  -library "${STAGE}/ios-arm64-simulator/libopencv2.a" \
+  -library "${STAGE}/macos-arm64/libopencv2.a" \
+  -output "${OUT}"
 
 # Vendor into the PanoKit package (SwiftPM requires binary-target + header-search
 # paths to live inside the package). Both are gitignored — rebuilt by this script.

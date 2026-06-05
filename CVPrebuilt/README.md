@@ -30,3 +30,11 @@ Xcode Cloud has the binary.
 > Note: do **not** apply `BUILD_LIBRARY_FOR_DISTRIBUTION` to consumers of this
 > binary — it's a C++/Obj-C++ framework, and that flag has broken module
 > verification on sibling projects (see the Ari MLX XCFramework notes).
+
+> **Static LIBRARY, not framework.** OpenCV's `.framework` binary is a static
+> archive. Consumed as a *framework* binaryTarget, Xcode embeds it into the app's
+> `Frameworks/` folder, and App Store upload then demands a dSYM for it ("archive
+> did not include a dSYM for opencv2.framework"). The recipe repackages the static
+> binary as a `-library` xcframework, so it links straight into the app binary
+> (never embedded) — no dSYM warning. C++ headers are vendored separately into
+> `cv_headers/`.
