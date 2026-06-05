@@ -23,6 +23,7 @@ final class StitchModel {
     var resultURL: URL?
     var resultImage: UIImage?
     var resultSize: CGSize = .zero
+    var extraResultURLs: [URL] = []   // additional detected panoramas
     var didSave = false
 
     private let workDir: URL = {
@@ -56,6 +57,24 @@ final class StitchModel {
         catch { phase = .failed(error.localizedDescription) }
     }
 
+    /// Merge the selected photos as exposure brackets of one scene (HDR fusion).
+    func fuseExposures(using engine: PanoEngine) async {
+        guard pickerItems.count >= 2 else { return }
+        phase = .preparing; didSave = false; resultImage = nil
+        do {
+            let urls = try await loadFrames()
+            let outDir = workDir.appendingPathComponent("hdr-\(UUID().uuidString)", isDirectory: true)
+            let result = try await engine.fuseExposures(urls.map { PanoSourceImage(url: $0) },
+                                                        outputDirectory: outDir,
+                                                        bitDepth: options.bitDepth)
+            resultURL = result.outputURL
+            resultSize = CGSize(width: result.pixelWidth, height: result.pixelHeight)
+            resultImage = UIImage(contentsOfFile: result.outputURL.path)
+            phase = .done
+        } catch let error as PanoError { phase = .failed(error.description) }
+        catch { phase = .failed(error.localizedDescription) }
+    }
+
     /// Extract clean keyframes from a video, then stitch them.
     func stitchFromVideo(_ url: URL, using engine: PanoEngine) async {
         phase = .preparing; didSave = false; resultImage = nil
@@ -82,6 +101,7 @@ final class StitchModel {
             resultURL = first.outputURL
             resultSize = CGSize(width: first.pixelWidth, height: first.pixelHeight)
             resultImage = UIImage(contentsOfFile: first.outputURL.path)
+            extraResultURLs = results.dropFirst().map(\.outputURL)
             phase = .done
         } catch let error as PanoError { phase = .failed(error.description) }
         catch { phase = .failed(error.localizedDescription) }
@@ -117,10 +137,12 @@ final class StitchModel {
     /// Save the finished panorama to the user's photo library.
     func saveToPhotos() async {
         guard let url = resultURL else { return }
+        let urls = [url] + extraResultURLs
         do {
             try await PHPhotoLibrary.shared().performChanges {
-                let req = PHAssetCreationRequest.forAsset()
-                req.addResource(with: .photo, fileURL: url, options: nil)
+                for u in urls {
+                    PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: u, options: nil)
+                }
             }
             didSave = true
         } catch {

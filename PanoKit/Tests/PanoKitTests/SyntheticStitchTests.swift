@@ -114,7 +114,7 @@ struct SyntheticStitchTests {
 
     // MARK: - Deterministic synthetic image (no Date/random)
 
-    static func makeTexturedImage(width: Int, height: Int) -> CGImage {
+    static func makeTexturedImage(width: Int, height: Int, seedValue: UInt64 = 0x9E3779B97F4A7C15) -> CGImage {
         let cs = CGColorSpaceCreateDeviceRGB()
         let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                             bytesPerRow: 0, space: cs,
@@ -123,7 +123,7 @@ struct SyntheticStitchTests {
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
         // Seeded LCG → unique, non-repeating local features Vision can match on.
-        var seed: UInt64 = 0x9E3779B97F4A7C15
+        var seed: UInt64 = seedValue
         func rnd() -> Double {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
             return Double(seed >> 11) / Double(UInt64(1) << 53)

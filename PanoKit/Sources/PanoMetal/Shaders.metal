@@ -119,6 +119,46 @@ kernel void normalize_accum(texture2d<float, access::read>  accum [[texture(0)]]
     }
 }
 
+// MARK: - HDR exposure fusion (Mertens-style, single scale)
+
+struct FuseParams { int2 offset; };   // per-image alignment shift (pixels)
+
+// Accumulate one exposure into the fusion result, weighted by well-exposedness ×
+// local contrast × saturation (the Mertens quality measures). Dispatched once per
+// bracket; normalize_accum resolves the weighted sum afterwards.
+kernel void exposure_fuse_accumulate(texture2d<float, access::read>       src   [[texture(0)]],
+                                     texture2d<float, access::read_write> accum [[texture(1)]],
+                                     constant FuseParams                  &p     [[buffer(0)]],
+                                     uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= accum.get_width() || gid.y >= accum.get_height()) return;
+    int sx = int(gid.x) + p.offset.x, sy = int(gid.y) + p.offset.y;
+    if (sx < 0 || sy < 0 || sx >= int(src.get_width()) || sy >= int(src.get_height())) return;
+    uint2 s = uint2(uint(sx), uint(sy));
+
+    float3 c = src.read(s).rgb;
+    float luma = dot(c, float3(0.299, 0.587, 0.114));
+
+    // well-exposedness: gaussian around mid-grey
+    float we = exp(-((luma - 0.5) * (luma - 0.5)) / (2.0 * 0.04));
+    // local contrast: |laplacian| of luma
+    float lc = 0.0;
+    if (sx > 0 && sy > 0 && sx < int(src.get_width()) - 1 && sy < int(src.get_height()) - 1) {
+        float l =
+            dot(src.read(uint2(s.x - 1, s.y)).rgb, float3(0.299, 0.587, 0.114)) +
+            dot(src.read(uint2(s.x + 1, s.y)).rgb, float3(0.299, 0.587, 0.114)) +
+            dot(src.read(uint2(s.x, s.y - 1)).rgb, float3(0.299, 0.587, 0.114)) +
+            dot(src.read(uint2(s.x, s.y + 1)).rgb, float3(0.299, 0.587, 0.114)) - 4.0 * luma;
+        lc = abs(l);
+    }
+    // saturation: stddev of channels
+    float mean = (c.r + c.g + c.b) / 3.0;
+    float sat = sqrt(((c.r - mean) * (c.r - mean) + (c.g - mean) * (c.g - mean) + (c.b - mean) * (c.b - mean)) / 3.0);
+
+    float w = (we) * (lc + 0.02) * (sat + 0.1);
+    float4 a = accum.read(gid);
+    accum.write(a + float4(c * w, w), gid);
+}
+
 // MARK: - Out-of-core tiled compositing
 
 // Add a premultiplied footprint crop (rgb*w, w) into a tile accumulator at the

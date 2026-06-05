@@ -37,6 +37,15 @@ pano_status_t pano_cv_find_seams(const pano_image_t *warped_images, const int32_
     return PANO_ERR_NOT_IMPLEMENTED;
 }
 
+pano_status_t pano_cv_group(const pano_image_t *images, int32_t image_count,
+                            pano_camera_model_t model, float match_conf,
+                            int32_t *out_labels, int32_t *out_count) {
+    (void)images; (void)model; (void)match_conf;
+    if (out_labels) for (int i = 0; i < image_count; ++i) out_labels[i] = 0;
+    if (out_count) *out_count = image_count > 0 ? 1 : 0;
+    return PANO_ERR_NOT_IMPLEMENTED;
+}
+
 pano_status_t pano_cv_build_warp_maps(const pano_camera_t *cameras, const int32_t *img_w,
                                       const int32_t *img_h, int32_t count,
                                       pano_projection_t projection, double scale,
@@ -67,6 +76,7 @@ void pano_cv_free(void *ptr) { std::free(ptr); }
 #include <vector>
 #include <queue>
 #include <algorithm>
+#include <functional>
 
 using namespace cv;
 
@@ -336,6 +346,45 @@ void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count) {
     if (!maps) return;
     for (int i = 0; i < count; ++i) { free(maps[i].xmap); free(maps[i].ymap); }
     free(maps);
+}
+
+pano_status_t pano_cv_group(const pano_image_t *images, int32_t image_count,
+                            pano_camera_model_t model, float match_conf,
+                            int32_t *out_labels, int32_t *out_count) {
+    using namespace cv::detail;
+    if (!images || !out_labels || !out_count || image_count <= 0) return PANO_ERR_INVALID_INPUT;
+    const int n = image_count;
+    const bool affine = (model == PANO_CAMERA_AFFINE);
+    const float conf = (match_conf > 0.f && match_conf <= 1.f) ? match_conf : 0.65f;
+    try {
+        Ptr<Feature2D> finder = ORB::create(2500);
+        std::vector<ImageFeatures> features(n);
+        for (int i = 0; i < n; ++i) { Mat bgr = toBGR(images[i]); computeImageFeatures(finder, bgr, features[i]); }
+
+        std::vector<MatchesInfo> pairwise;
+        if (affine) { AffineBestOf2NearestMatcher m(false, false, conf); m(features, pairwise); m.collectGarbage(); }
+        else { BestOf2NearestMatcher m(false, conf); m(features, pairwise); m.collectGarbage(); }
+
+        // Union-find over confident edges (confidence > 1.0 = same panorama,
+        // OpenCV's standard component threshold).
+        std::vector<int> parent(n);
+        for (int i = 0; i < n; ++i) parent[i] = i;
+        std::function<int(int)> find = [&](int x) { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+        for (const auto &m : pairwise) {
+            if (m.src_img_idx < 0 || m.dst_img_idx < 0) continue;
+            if (m.confidence > 1.0) parent[find(m.src_img_idx)] = find(m.dst_img_idx);
+        }
+        // Relabel roots to 0..k-1.
+        std::vector<int> label(n, -1);
+        int next = 0;
+        for (int i = 0; i < n; ++i) { int r = find(i); if (label[r] < 0) label[r] = next++; out_labels[i] = label[r]; }
+        *out_count = next;
+        return PANO_OK;
+    } catch (...) {
+        for (int i = 0; i < n; ++i) out_labels[i] = 0;
+        *out_count = 1;
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
 }
 
 void pano_cv_free(void *ptr) { std::free(ptr); }

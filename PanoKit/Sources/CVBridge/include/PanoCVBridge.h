@@ -91,6 +91,14 @@ pano_status_t pano_cv_register(const pano_image_t *images,
                                float match_conf,
                                pano_registration_t *out_result);
 
+/// Group images into separate panoramas via connected components of the feature
+/// match graph (so one mixed import can yield multiple panoramas). `out_labels`
+/// (caller-allocated, length image_count) receives each image's group id;
+/// `out_count` receives the number of groups.
+pano_status_t pano_cv_group(const pano_image_t *images, int32_t image_count,
+                            pano_camera_model_t model, float match_conf,
+                            int32_t *out_labels, int32_t *out_count);
+
 /// Estimate seam masks for an already-registered, warped image set. `masks_out`
 /// receives `image_count` 8-bit single-channel buffers (caller frees each, then
 /// the array, via pano_cv_free()).

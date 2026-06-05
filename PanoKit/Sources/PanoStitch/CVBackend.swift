@@ -49,6 +49,24 @@ enum CVBackend {
         var hasCameraGeometry: Bool { warpedImageScale > 0 && cameras.contains { $0.valid && $0.focal > 0 } }
     }
 
+    /// Group images into separate panoramas (component label per image).
+    static func group(cgImages: [CGImage], model: pano_camera_model_t, matchConf: Float) throws -> (labels: [Int], count: Int) {
+        precondition(!cgImages.isEmpty)
+        var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
+        defer { buffers.forEach { free($0.ptr) } }
+        for cg in cgImages { buffers.append(try Self.topLeftRGBA(from: cg)) }
+        var cImages = buffers.map { b in
+            pano_image_t(data: b.ptr.assumingMemoryBound(to: UInt8.self),
+                         width: Int32(b.w), height: Int32(b.h),
+                         components: 4, bytes_per_component: 1, row_stride: b.stride)
+        }
+        var labels = [Int32](repeating: 0, count: cgImages.count)
+        var count: Int32 = 0
+        let status = pano_cv_group(&cImages, Int32(cImages.count), model, matchConf, &labels, &count)
+        guard status == PANO_OK else { throw panoError(for: status) }
+        return (labels.map(Int.init), Int(count))
+    }
+
     static func register(cgImages: [CGImage],
                          model: pano_camera_model_t,
                          matchConf: Float) throws -> Registration {

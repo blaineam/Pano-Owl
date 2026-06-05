@@ -110,9 +110,17 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
 - Launch arg `-PanoOwlDemo 360` opens the viewer on a synthetic equirectangular
   test image (previews / screenshots / no-device verification).
 
+### Engine — HDR fusion + multi-panorama detection
+- **HDR / exposure fusion**: merge exposure brackets of one scene into a single
+  well-exposed image (Mertens quality measures — well-exposedness × local contrast
+  × saturation — in Metal). "Fuse Exposures (HDR)" in Stitch.
+- **Multiple panoramas from one set**: opt-in "Detect multiple panoramas" splits a
+  mixed import into connected components of the feature-match graph (union-find) and
+  stitches each separately, saving them all. (Validated: two disjoint scenes → 2 panos.)
+
 ### Planned
 - Step 5 cont. — GSpherical/GPS metadata, persisted project history
-- HDR merge + deghosting + multi-panorama detection (from one mixed image set)
+- Deghosting (seam-aware blending to remove moving objects at overlaps)
 - Step 4 — Capture assistant (motion guidance, blur detection, lenses, GPS/heading)
 - Step 5 — 360 viewer, Photos I/O, GPano/GSpherical/GPS metadata
 - Step 6 — Correction & crop UI + video-to-panorama

@@ -56,6 +56,9 @@ public struct StitchOptions: Sendable, Codable, Equatable {
     public var exposureCompensation: Bool
     public var autoCrop: Bool       // auto inset-crop to valid pixels
     public var matchConfidence: Float // pairwise match threshold (0.3–1.0)
+    /// Split a mixed image set into multiple panoramas (connected components of
+    /// the match graph). Costs an extra match pass, so it's opt-in.
+    public var detectMultiplePanoramas: Bool
 
     public init(projection: PanoProjection = .spherical,
                 geometry: CaptureGeometry = .rotational,
@@ -64,7 +67,8 @@ public struct StitchOptions: Sendable, Codable, Equatable {
                 deghost: Bool = true,
                 exposureCompensation: Bool = true,
                 autoCrop: Bool = true,
-                matchConfidence: Float = 0.65) {
+                matchConfidence: Float = 0.65,
+                detectMultiplePanoramas: Bool = false) {
         self.projection = projection
         self.geometry = geometry
         self.bitDepth = bitDepth
@@ -73,6 +77,7 @@ public struct StitchOptions: Sendable, Codable, Equatable {
         self.exposureCompensation = exposureCompensation
         self.autoCrop = autoCrop
         self.matchConfidence = matchConfidence
+        self.detectMultiplePanoramas = detectMultiplePanoramas
     }
 }
 

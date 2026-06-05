@@ -29,4 +29,12 @@ public actor PanoEngine {
         }
         return try await stitcher.run(request, progress: progress)
     }
+
+    /// Merge exposure brackets of the same scene into one well-exposed image
+    /// (Mertens exposure fusion). Brackets should be roughly aligned.
+    public func fuseExposures(_ images: [PanoSourceImage], outputDirectory: URL,
+                              bitDepth: BitDepth = .eight) async throws -> PanoResult {
+        guard images.count >= 2 else { throw PanoError.invalidInput("Need at least two exposures.") }
+        return try stitcher.fuseExposures(urls: images.map(\.url), outputDirectory: outputDirectory, bitDepth: bitDepth)
+    }
 }

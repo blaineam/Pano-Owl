@@ -47,6 +47,25 @@ public struct Stitcher: Sendable {
         report(.ingest, 0.05, "Reading \(urls.count) frames")
         let regCGs = try urls.map { try ingest.loadWorkingCGImage(url: $0, maxLongSide: registrationMaxLongSide) }
 
+        // 0) Optional: split a mixed set into multiple panoramas, then stitch each.
+        if request.options.detectMultiplePanoramas, regCGs.count > 2, CVBackend.isOnline {
+            let grouping = try CVBackend.group(cgImages: regCGs,
+                                               model: CVBackend.cameraModel(for: request.options.geometry),
+                                               matchConf: request.options.matchConfidence)
+            if grouping.count > 1 {
+                var results: [PanoResult] = []
+                for g in 0..<grouping.count {
+                    let idxs = (0..<urls.count).filter { grouping.labels[$0] == g }
+                    guard idxs.count >= 2 else { continue }   // skip lone frames
+                    var sub = request
+                    sub.images = idxs.map { request.images[$0] }
+                    sub.options.detectMultiplePanoramas = false   // avoid re-grouping
+                    results += (try? await run(sub, progress: nil)) ?? []
+                }
+                if !results.isEmpty { report(.export, 1.0, "Done"); return results }
+            }
+        }
+
         // 2) Register.
         report(.register, 0.2, "Aligning frames")
         var homographies: [simd_float3x3]
@@ -123,6 +142,20 @@ public struct Stitcher: Sendable {
         return [PanoResult(outputURL: outURL, pixelWidth: canvasW, pixelHeight: canvasH,
                            bitDepth: request.options.bitDepth, projection: request.options.projection,
                            sourceImageIndices: usedIdx)]
+    }
+
+    /// Exposure-fuse a set of brackets (same scene) into one well-exposed image.
+    public func fuseExposures(urls: [URL], outputDirectory: URL, bitDepth: BitDepth) throws -> PanoResult {
+        guard urls.count >= 2 else { throw PanoError.invalidInput("Need at least two exposures.") }
+        let ctx = try MetalContext()
+        let tex = try HDRMerger(ctx: ctx).fuse(urls: urls)
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        let url = outputDirectory.appendingPathComponent(
+            "HDR-\(Int(Date().timeIntervalSince1970)).\(bitDepth == .sixteen ? "png" : "heic")")
+        let out = try PanoExporter(device: ctx.device).export(
+            texture: tex, to: url, options: StitchOptions(projection: .planar, bitDepth: bitDepth), autoCrop: false)
+        return PanoResult(outputURL: out.url, pixelWidth: out.width, pixelHeight: out.height,
+                          bitDepth: bitDepth, projection: .planar, sourceImageIndices: Array(0..<urls.count))
     }
 
     // MARK: - Planar footprints (full-res homography, out-of-core)

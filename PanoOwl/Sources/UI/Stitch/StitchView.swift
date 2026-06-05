@@ -100,6 +100,15 @@ struct StitchView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.canStitch)
 
+                Button {
+                    Task { await model.fuseExposures(using: engine) }
+                } label: {
+                    Label("Fuse Exposures (HDR)", systemImage: "camera.aperture")
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!model.canStitch)
+
                 if model.pickerItems.count == 1 {
                     Text("Select at least two overlapping photos.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -129,6 +138,7 @@ struct StitchView: View {
                 }.pickerStyle(.segmented)
             }
             Toggle("Auto-crop edges", isOn: $model.options.autoCrop)
+            Toggle("Detect multiple panoramas", isOn: $model.options.detectMultiplePanoramas)
         }
         .padding()
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -156,7 +166,8 @@ struct StitchView: View {
                 }
             }
             VStack(spacing: 12) {
-                Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px")
+                Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px"
+                     + (model.extraResultURLs.isEmpty ? "" : " · +\(model.extraResultURLs.count) more panoramas"))
                     .font(.footnote).foregroundStyle(.secondary)
                 Button { showAdjust = true } label: {
                     Label("Adjust (straighten · perspective · crop)", systemImage: "slider.horizontal.3")
