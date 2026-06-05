@@ -92,6 +92,15 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
 - Captured frames feed straight into the engine — capture → stitch → view in 360.
 - Guidance + blur logic live in `PanoCapture` (unit-tested); the camera UI is thin.
 
+### Step 6 — Correction, crop & video-to-panorama
+- **Correction editor** over any stitched result: **straighten** (level the
+  horizon), **drag-the-corners perspective** correction (Pano-Stitcher style), and
+  an **adjustable inset crop** (per-edge). Live preview; full-res on apply. The
+  geometry is a pure Core Image `PanoCorrection` value type (unit-tested).
+- **Video → panorama**: pick a video and Pano Owl extracts clean, well-spaced
+  keyframes (oversample → variance-of-Laplacian sharpness → keep the sharpest per
+  window), then stitches them like any other frame set.
+
 ### Step 5 — In-app 360 viewer + Photos import (in progress)
 - **Immersive 360 viewer**: equirectangular panoramas mapped onto a sphere with
   the camera at the centre (SceneKit), drag or device-motion (gyro) look-around.

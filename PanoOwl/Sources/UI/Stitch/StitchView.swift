@@ -7,6 +7,22 @@ struct StitchView: View {
     @Environment(\.panoEngine) private var engine
     @State private var model = StitchModel()
     @State private var show360 = false
+    @State private var showAdjust = false
+    @State private var videoItem: PhotosPickerItem?
+
+    /// A picked video copied to a temp file the extractor can read.
+    private struct Movie: Transferable {
+        let url: URL
+        static var transferRepresentation: some TransferRepresentation {
+            FileRepresentation(contentType: .movie) { SentTransferredFile($0.url) } importing: { received in
+                let copy = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString + ".mov")
+                try? FileManager.default.removeItem(at: copy)
+                try FileManager.default.copyItem(at: received.file, to: copy)
+                return Movie(url: copy)
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -55,6 +71,22 @@ struct StitchView: View {
                         .frame(maxWidth: .infinity)
                         .padding()
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+
+                PhotosPicker(selection: $videoItem, matching: .videos) {
+                    Label("From Video", systemImage: "video.badge.plus")
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+                .onChange(of: videoItem) { _, item in
+                    guard let item else { return }
+                    Task {
+                        if let movie = try? await item.loadTransferable(type: Movie.self) {
+                            await model.stitchFromVideo(movie.url, using: engine)
+                        }
+                        videoItem = nil
+                    }
                 }
 
                 projectionControls
@@ -126,6 +158,11 @@ struct StitchView: View {
             VStack(spacing: 12) {
                 Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px")
                     .font(.footnote).foregroundStyle(.secondary)
+                Button { showAdjust = true } label: {
+                    Label("Adjust (straighten · perspective · crop)", systemImage: "slider.horizontal.3")
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
                 HStack {
                     Button {
                         Task { await model.saveToPhotos() }
@@ -152,6 +189,11 @@ struct StitchView: View {
         .fullScreenCover(isPresented: $show360) {
             if let img = model.resultImage {
                 NavigationStack { Pano360View(image: img, title: "Panorama") }
+            }
+        }
+        .fullScreenCover(isPresented: $showAdjust) {
+            if let img = model.resultImage {
+                CorrectionView(image: img) { corrected in model.applyCorrected(corrected) }
             }
         }
     }

@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import PanoCore
+import PanoCapture
 
 /// Drives the Stitch screen: collect picked photos → run the engine → show the
 /// panorama → save to Photos. `@MainActor` so all UI state stays on the main actor.
@@ -47,34 +48,43 @@ final class StitchModel {
     /// Materialize the picked photos to disk and run the stitch.
     func stitch(using engine: PanoEngine) async {
         guard pickerItems.count >= 2 else { return }
-        phase = .preparing
-        didSave = false
-        resultImage = nil
-
+        phase = .preparing; didSave = false; resultImage = nil
         do {
             let urls = try await loadFrames()
-            let outDir = workDir.appendingPathComponent("out-\(UUID().uuidString)", isDirectory: true)
-            let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
-                                        options: options, outputDirectory: outDir)
+            await runStitch(urls: urls, using: engine)
+        } catch let error as PanoError { phase = .failed(error.description) }
+        catch { phase = .failed(error.localizedDescription) }
+    }
 
+    /// Extract clean keyframes from a video, then stitch them.
+    func stitchFromVideo(_ url: URL, using engine: PanoEngine) async {
+        phase = .preparing; didSave = false; resultImage = nil
+        do {
+            let frameDir = workDir.appendingPathComponent("vframes-\(UUID().uuidString)", isDirectory: true)
+            let urls = try await VideoFrameExtractor().extractFrames(from: url, into: frameDir)
+            guard urls.count >= 2 else { phase = .failed("Couldn't find enough clean frames in that video."); return }
+            await runStitch(urls: urls, using: engine)
+        } catch { phase = .failed("Video import failed: \(error.localizedDescription)") }
+    }
+
+    private func runStitch(urls: [URL], using engine: PanoEngine) async {
+        let outDir = workDir.appendingPathComponent("out-\(UUID().uuidString)", isDirectory: true)
+        let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
+                                    options: options, outputDirectory: outDir)
+        do {
             let results = try await engine.stitch(request) { [weak self] progress in
                 Task { @MainActor in
                     self?.phase = .stitching(stage: progress.detail ?? progress.stage.rawValue,
                                              fraction: progress.fraction)
                 }
             }
-            guard let first = results.first else {
-                phase = .failed("No panorama was produced."); return
-            }
+            guard let first = results.first else { phase = .failed("No panorama was produced."); return }
             resultURL = first.outputURL
             resultSize = CGSize(width: first.pixelWidth, height: first.pixelHeight)
             resultImage = UIImage(contentsOfFile: first.outputURL.path)
             phase = .done
-        } catch let error as PanoError {
-            phase = .failed(error.description)
-        } catch {
-            phase = .failed(error.localizedDescription)
-        }
+        } catch let error as PanoError { phase = .failed(error.description) }
+        catch { phase = .failed(error.localizedDescription) }
     }
 
     /// Write each picked item's data to a temp file the engine can read.
@@ -89,6 +99,19 @@ final class StitchModel {
             urls.append(url)
         }
         return urls
+    }
+
+    /// Replace the result with a corrected version from the editor.
+    func applyCorrected(_ image: UIImage) {
+        guard let data = image.pngData() else { return }
+        let url = workDir.appendingPathComponent("corrected-\(UUID().uuidString).png")
+        do {
+            try data.write(to: url)
+            resultURL = url
+            resultImage = image
+            resultSize = image.size
+            didSave = false
+        } catch { phase = .failed("Couldn't save the correction.") }
     }
 
     /// Save the finished panorama to the user's photo library.
