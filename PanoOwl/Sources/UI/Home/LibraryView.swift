@@ -1,55 +1,287 @@
 import SwiftUI
-import PhotosUI
+import Photos
 import PanoCore
+import UniformTypeIdentifiers
 
-/// The panorama library. Step 5 wires Photos import → open any panorama in the
-/// in-app 360 viewer. (Persisted project history lands with the capture step.)
+/// Wraps a non-Sendable PlatformImage so it can cross a PhotoKit callback → async
+/// boundary under strict concurrency (we never mutate it across threads).
+struct SendableImage: @unchecked Sendable, Identifiable {
+    let id = UUID()
+    let image: PlatformImage
+    var url: URL?
+}
+
+/// Panorama library: auto-pulls panorama-shaped photos from the user's library
+/// (with permission), opens panoramas from the Files app (single images or a whole
+/// folder), and routes any of them into the 360 viewer or the editor.
 struct LibraryView: View {
-    @State private var pickerItem: PhotosPickerItem?
-    @State private var viewerImage: PlatformImage?
+    @State private var model = LibraryModel()
+    @State private var opened: SendableImage?
+    @State private var showFiles = false
     @State private var loading = false
+
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 8)]
 
     var body: some View {
         NavigationStack {
             ZStack {
                 PanoTheme.backgroundGradient.opacity(0.18).ignoresSafeArea()
-                ContentUnavailableView {
-                    Label("View a Panorama", systemImage: "rotate.3d")
-                } description: {
-                    Text("Open a panorama from your photos and look around it in immersive 360.")
-                } actions: {
-                    PhotosPicker(selection: $pickerItem, matching: .images) {
-                        Label(loading ? "Loading…" : "Open Panorama", systemImage: "photo.on.rectangle.angled")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(loading)
-                }
+                content
+                if loading { ProgressView().controlSize(.large) }
             }
             .navigationTitle("Pano Owl")
-            .onChange(of: pickerItem) { _, newItem in
-                guard let newItem else { return }
-                loading = true
-                Task {
-                    if let data = try? await newItem.loadTransferable(type: Data.self),
-                       let img = PlatformImage.load(data: data) {
-                        viewerImage = img
-                    }
-                    loading = false
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showFiles = true } label: { Label("Open from Files", systemImage: "folder") }
                 }
             }
-            .panoCover(item: Binding(
-                get: { viewerImage.map { IdentifiableImage(image: $0) } },
-                set: { if $0 == nil { viewerImage = nil; pickerItem = nil } }
-            )) { wrapped in
-                NavigationStack { Pano360View(image: wrapped.image, title: "Panorama") }
+            .task { await model.refresh() }
+            .refreshable { await model.refresh() }
+            .fileImporter(isPresented: $showFiles,
+                          allowedContentTypes: [.image, .folder],
+                          allowsMultipleSelection: true) { result in
+                Task { await openFromFiles(result) }
+            }
+            .panoCover(item: $opened) { wrapped in
+                PanoWorkbench(initial: wrapped)
             }
         }
     }
+
+    @ViewBuilder
+    private var content: some View {
+        if model.authorized && !model.assetIDs.isEmpty {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(model.assetIDs, id: \.self) { id in
+                        AssetThumb(id: id, model: model)
+                            .onTapGesture { Task { await openAsset(id) } }
+                    }
+                }
+                .padding(8)
+            }
+        } else {
+            ContentUnavailableView {
+                Label("Your Panoramas", systemImage: "photo.stack")
+            } description: {
+                Text(model.authorized
+                     ? "No panoramas found in your photo library yet. Stitch one, or open a panorama from Files."
+                     : "Allow photo access to see your panoramas here, or open one from the Files app.")
+            } actions: {
+                if !model.authorized {
+                    Button("Allow Photo Access") { Task { await model.refresh() } }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button { showFiles = true } label: { Label("Open from Files", systemImage: "folder") }
+                    .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func openAsset(_ id: String) async {
+        loading = true; defer { loading = false }
+        if let img = await model.fullImage(id) { opened = SendableImage(image: img, url: nil) }
+    }
+
+    private func openFromFiles(_ result: Result<[URL], Error>) async {
+        loading = true; defer { loading = false }
+        guard let urls = try? result.get() else { return }
+        var first: SendableImage?
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            for file in imageFiles(in: url) {
+                if first == nil, let img = PlatformImage.downsampled(contentsOf: file, maxPixel: 6000) {
+                    first = SendableImage(image: img, url: file)
+                }
+            }
+        }
+        if let first { opened = first }
+    }
+
+    /// Expand a folder selection into its image files; pass a single image through.
+    private func imageFiles(in url: URL) -> [URL] {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return [] }
+        if !isDir.boolValue { return [url] }
+        let exts: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff"]
+        let items = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+        return items.filter { exts.contains($0.pathExtension.lowercased()) }
+                    .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
 }
 
-private struct IdentifiableImage: Identifiable {
-    let id = UUID()
-    let image: PlatformImage
+// MARK: - Photos fetch model
+
+@MainActor
+@Observable
+final class LibraryModel {
+    var authorized = false
+    private(set) var assetIDs: [String] = []
+    private var assets: [String: PHAsset] = [:]
+    private let manager = PHCachingImageManager()
+
+    func refresh() async {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        authorized = (status == .authorized || status == .limited)
+        guard authorized else { assetIDs = []; return }
+
+        let opts = PHFetchOptions()
+        opts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        opts.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+        let result = PHAsset.fetchAssets(with: opts)
+
+        var ids: [String] = []; var map: [String: PHAsset] = [:]
+        var scanned = 0
+        result.enumerateObjects { asset, _, stop in
+            scanned += 1
+            // Panorama-shaped: very wide aspect, OR tagged as a captured panorama.
+            let wide = asset.pixelHeight > 0 && Double(asset.pixelWidth) >= 2.0 * Double(asset.pixelHeight)
+            let tagged = asset.mediaSubtypes.contains(.photoPanorama)
+            if wide || tagged {
+                ids.append(asset.localIdentifier); map[asset.localIdentifier] = asset
+            }
+            if ids.count >= 80 || scanned >= 4000 { stop.pointee = true }
+        }
+        assets = map; assetIDs = ids
+    }
+
+    func thumbnail(_ id: String, side: CGFloat) async -> PlatformImage? {
+        guard let asset = assets[id] else { return nil }
+        let opts = PHImageRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        opts.deliveryMode = .highQualityFormat
+        opts.resizeMode = .fast
+        let target = CGSize(width: side * 2, height: side * 2)
+        return await withCheckedContinuation { (cont: CheckedContinuation<PlatformImage?, Never>) in
+            manager.requestImage(for: asset, targetSize: target, contentMode: .aspectFill, options: opts) { img, _ in
+                cont.resume(returning: SendableImage(image: img ?? PlatformImage()).image)
+            }
+        }
+    }
+
+    /// Full (bounded) image for viewing/editing. Decodes the asset's data to ≤6000px
+    /// so a large panorama doesn't exhaust memory.
+    func fullImage(_ id: String) async -> PlatformImage? {
+        guard let asset = assets[id] else { return nil }
+        let opts = PHImageRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        opts.deliveryMode = .highQualityFormat
+        opts.isSynchronous = false
+        let data: Data? = await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+            manager.requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, _ in
+                cont.resume(returning: data)
+            }
+        }
+        guard let data else { return nil }
+        return PlatformImage.downsampled(data: data, maxPixel: 6000)
+    }
+}
+
+// MARK: - Grid cell
+
+private struct AssetThumb: View {
+    let id: String
+    let model: LibraryModel
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10).fill(.ultraThinMaterial)
+            if let image {
+                Image(platformImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: "photo.stack").foregroundStyle(.secondary)
+            }
+        }
+        .frame(height: 96)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .task(id: id) { image = await model.thumbnail(id, side: 150) }
+    }
+}
+
+// MARK: - View + edit workbench
+
+/// Opens a panorama for look-around (360 if it's equirectangular-shaped) and
+/// editing (straighten · distort · perspective · crop), then save to Files/Photos.
+private struct PanoWorkbench: View {
+    @State private var current: PlatformImage
+    @Environment(\.dismiss) private var dismiss
+    @State private var showEdit = false
+    @State private var show360 = false
+    @State private var saved = false
+
+    init(initial: SendableImage) {
+        _current = State(initialValue: initial.image)
+    }
+
+    private var looksSpherical: Bool {
+        let s = current.pixelSize
+        return s.height > 0 && abs(s.width / s.height - 2) < 0.25
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView([.horizontal, .vertical]) {
+                    Image(platformImage: current).resizable().scaledToFit().frame(minWidth: 320)
+                }
+                HStack {
+                    Button { showEdit = true } label: {
+                        Label("Edit", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }.buttonStyle(.bordered)
+                    if looksSpherical {
+                        Button { show360 = true } label: {
+                            Label("360", systemImage: "rotate.3d").frame(maxWidth: .infinity).padding(.vertical, 6)
+                        }.buttonStyle(.bordered)
+                    }
+                }.padding(.horizontal)
+                HStack {
+                    Button { Task { await saveToPhotos() } } label: {
+                        Label(saved ? "Saved" : "Save to Photos", systemImage: saved ? "checkmark.circle.fill" : "square.and.arrow.down")
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }.buttonStyle(.borderedProminent).disabled(saved)
+                    if let url = writableURL() {
+                        ShareLink(item: url) {
+                            Label("Save to Files", systemImage: "folder.badge.plus").frame(maxWidth: .infinity).padding(.vertical, 6)
+                        }.buttonStyle(.bordered)
+                    }
+                }.padding([.horizontal, .bottom])
+            }
+            .background(Color.black)
+            .navigationTitle("Panorama")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .panoCover(isPresented: $showEdit) {
+                CorrectionView(image: current) { edited in current = edited; saved = false }
+            }
+            .panoCover(isPresented: $show360) {
+                NavigationStack { Pano360View(image: current, title: "Panorama") }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    /// Persist the current image to a temp PNG for Files export.
+    private func writableURL() -> URL? {
+        guard let data = current.pngRepresentation() else { return nil }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PanoOwl-\(UUID().uuidString).png")
+        try? data.write(to: url)
+        return url
+    }
+
+    private func saveToPhotos() async {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited, let url = writableURL() else { return }
+        try? await PHPhotoLibrary.shared().performChanges {
+            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: url, options: nil)
+        }
+        saved = true
+    }
 }
 
 #Preview {

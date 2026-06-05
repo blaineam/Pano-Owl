@@ -144,6 +144,18 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Library, Files & owl polish (round 3)
+- **Library auto-pulls your panoramas**: with photo access it fetches panorama-
+  shaped images (wide aspect or tagged 360) from your library into a grid; tap to
+  open.
+- **Open from Files**: import a single panorama, several, or a whole **folder** of
+  panoramas from the Files app.
+- **Edit anything**: panoramas opened from Photos or Files go into the same editor
+  (straighten · distort · perspective · crop) and can be saved back to Photos or
+  **Files**.
+- **Owl-themed progress**: stitching now shows an animated owl whose eyes scan
+  inside a sweeping 360° capture ring, instead of a bare bar.
+
 ### Correctness + flow (on-device testing, round 2)
 - **Fixed the "only the blue channel shows" output**: source frames are now decoded
   into an explicit RGBA8 buffer (CGContext, `premultipliedLast`/`byteOrder32Big`)

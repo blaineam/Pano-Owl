@@ -156,13 +156,7 @@ struct StitchView: View {
     // MARK: - Progress / result / failure
 
     private func progressView(stage: String, fraction: Double) -> some View {
-        VStack(spacing: 18) {
-            ProgressView(value: fraction)
-                .progressViewStyle(.linear)
-                .frame(maxWidth: 260)
-            Text(stage.capitalized).foregroundStyle(.secondary)
-        }
-        .padding()
+        OwlProgressView(fraction: fraction, stage: stage)
     }
 
     private var resultView: some View {

@@ -47,6 +47,20 @@ extension PlatformImage {
 
     static func downsampledCGImage(contentsOf url: URL, maxPixel: Int = 4096) -> CGImage? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return Self.thumbnail(from: src, maxPixel: maxPixel)
+    }
+
+    static func downsampled(data: Data, maxPixel: Int = 4096) -> PlatformImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = Self.thumbnail(from: src, maxPixel: maxPixel) else { return nil }
+        #if os(iOS)
+        return UIImage(cgImage: cg)
+        #else
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        #endif
+    }
+
+    private static func thumbnail(from src: CGImageSource, maxPixel: Int) -> CGImage? {
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
