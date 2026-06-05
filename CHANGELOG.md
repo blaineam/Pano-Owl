@@ -79,6 +79,19 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   the union of what you captured, and equirectangular partials carry GPano
   CroppedArea so viewers place them correctly. Renamed "Spherical (360)" → "Spherical".
 
+### Step 4 — Capture assistant
+- **Motion-guided capture**: a live camera screen with a guidance overlay that
+  walks you through the frames — a target reticle sized to the active lens' field
+  of view, a directional nudge, and **auto-capture when you're on target** (plan
+  built from the lens FOV with ~30% overlap, full 360 row).
+- **Lens selection** (ultra-wide / wide / telephoto — whatever the device has) so
+  you can shoot fine detail with the tele lens.
+- **On-device blur rejection**: each frame is scored (variance of Laplacian) against
+  a rolling scene baseline; blurry frames are skipped with a re-shoot prompt.
+- **GPS + compass heading + altitude** captured for panorama metadata.
+- Captured frames feed straight into the engine — capture → stitch → view in 360.
+- Guidance + blur logic live in `PanoCapture` (unit-tested); the camera UI is thin.
+
 ### Step 5 — In-app 360 viewer + Photos import (in progress)
 - **Immersive 360 viewer**: equirectangular panoramas mapped onto a sphere with
   the camera at the centre (SceneKit), drag or device-motion (gyro) look-around.

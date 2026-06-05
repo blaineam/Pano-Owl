@@ -31,10 +31,7 @@ struct RootView: View {
                 .tabItem { Label("Library", systemImage: "photo.stack") }
                 .tag(Tab.library)
 
-            ComingSoonView(
-                title: "Capture",
-                systemImage: "camera.viewfinder",
-                blurb: "Guided panorama capture with motion-tracked targets, blur detection, and lens selection.")
+            CaptureView()
                 .tabItem { Label("Capture", systemImage: "camera.viewfinder") }
                 .tag(Tab.capture)
 

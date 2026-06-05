@@ -1,0 +1,57 @@
+import Foundation
+
+/// Pure guidance logic for the motion-guided capture overlay: given the device's
+/// current aim (yaw/pitch, degrees) it picks the next target to shoot, says when
+/// you're on it, and which way to move. UI-free → unit testable.
+public struct CaptureGuidance: Sendable {
+
+    public let plan: CapturePlan
+    public private(set) var captured: Set<Int> = []
+
+    public init(plan: CapturePlan) { self.plan = plan }
+
+    public var total: Int { plan.targets.count }
+    public var capturedCount: Int { captured.count }
+    public var isComplete: Bool { captured.count >= plan.targets.count }
+    public var fraction: Double { plan.targets.isEmpty ? 1 : Double(captured.count) / Double(total) }
+
+    public mutating func markCaptured(_ id: Int) { captured.insert(id) }
+    public func isCaptured(_ id: Int) -> Bool { captured.contains(id) }
+
+    /// Nearest not-yet-captured target to the current aim.
+    public func nextTarget(yaw: Double, pitch: Double) -> CapturePlan.Target? {
+        plan.targets
+            .filter { !captured.contains($0.id) }
+            .min { angularDistance($0, yaw: yaw, pitch: pitch) < angularDistance($1, yaw: yaw, pitch: pitch) }
+    }
+
+    /// Whether the current aim is within tolerance of a target (ready to shoot).
+    public func isOnTarget(_ t: CapturePlan.Target, yaw: Double, pitch: Double) -> Bool {
+        angularDistance(t, yaw: yaw, pitch: pitch) <= plan.tolerance
+    }
+
+    /// Normalized (-1…1) screen-space nudge toward the target: +x = move right,
+    /// +y = move down. Used to drive an on-screen arrow / reticle.
+    public func nudge(to t: CapturePlan.Target, yaw: Double, pitch: Double) -> (x: Double, y: Double) {
+        let dx = wrapDegrees(t.yawDegrees - yaw) / max(plan.tolerance * 4, 1)
+        let dy = (t.pitchDegrees - pitch) / max(plan.tolerance * 4, 1)
+        return (clamp(dx), clamp(dy))
+    }
+
+    // MARK: - Geometry
+
+    func angularDistance(_ t: CapturePlan.Target, yaw: Double, pitch: Double) -> Double {
+        let dy = wrapDegrees(t.yawDegrees - yaw)
+        let dp = t.pitchDegrees - pitch
+        return (dy * dy + dp * dp).squareRoot()
+    }
+
+    /// Shortest signed angular difference in degrees, in (-180, 180].
+    public func wrapDegrees(_ d: Double) -> Double {
+        var v = d.truncatingRemainder(dividingBy: 360)
+        if v > 180 { v -= 360 } else if v <= -180 { v += 360 }
+        return v
+    }
+
+    private func clamp(_ v: Double) -> Double { max(-1, min(1, v)) }
+}

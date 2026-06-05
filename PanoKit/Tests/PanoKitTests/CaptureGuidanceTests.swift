@@ -1,0 +1,51 @@
+import Testing
+@testable import PanoCapture
+
+struct CaptureGuidanceTests {
+
+    private func plan() -> CapturePlan {
+        CapturePlan(geometry: .rotational, projection: .spherical,
+                    horizontalFOV: 60, verticalFOV: 45,
+                    horizontalSweep: 360, verticalSweep: 0, overlap: 0.3, tolerance: 4)
+    }
+
+    @Test("Wrap handles the 360° seam")
+    func wrap() {
+        let g = CaptureGuidance(plan: plan())
+        #expect(abs(g.wrapDegrees(350) - (-10)) < 1e-6)
+        #expect(abs(g.wrapDegrees(-350) - 10) < 1e-6)
+        #expect(abs(g.wrapDegrees(10) - 10) < 1e-6)
+    }
+
+    @Test("Next target is the nearest uncaptured; on-target within tolerance")
+    func nextAndOnTarget() {
+        var g = CaptureGuidance(plan: plan())
+        let first = try! #require(g.nextTarget(yaw: 1, pitch: 0))
+        #expect(first.yawDegrees == 0)
+        #expect(g.isOnTarget(first, yaw: 2, pitch: 1))      // within 4°
+        #expect(!g.isOnTarget(first, yaw: 30, pitch: 0))    // far off
+
+        g.markCaptured(first.id)
+        let second = try! #require(g.nextTarget(yaw: 1, pitch: 0))
+        #expect(second.id != first.id)                       // skips captured
+    }
+
+    @Test("Nudge points toward the target and clamps")
+    func nudge() {
+        let g = CaptureGuidance(plan: plan())
+        let targets = g.plan.targets
+        let t = targets[2]                                   // some yaw to the right
+        let n = g.nudge(to: t, yaw: 0, pitch: 0)
+        #expect(n.x > 0)                                     // move right toward it
+        #expect(n.x <= 1 && n.x >= -1)
+    }
+
+    @Test("Completion tracks captured set")
+    func completion() {
+        var g = CaptureGuidance(plan: plan())
+        #expect(!g.isComplete)
+        for t in g.plan.targets { g.markCaptured(t.id) }
+        #expect(g.isComplete)
+        #expect(g.fraction == 1)
+    }
+}

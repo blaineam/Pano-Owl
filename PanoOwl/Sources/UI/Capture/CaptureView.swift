@@ -1,0 +1,165 @@
+import SwiftUI
+import PanoCore
+import PanoCapture
+
+/// Motion-guided panorama capture: live preview + a guidance overlay that walks
+/// you through the frames, auto-capturing when you're on target, then stitches.
+struct CaptureView: View {
+    @Environment(\.panoEngine) private var engine
+    @State private var cam = CameraController()
+    @State private var stitching = false
+    @State private var resultImage: UIImage?
+    @State private var resultProjection: PanoProjection = .spherical
+    @State private var show360 = false
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                if cam.authorized {
+                    CameraPreview(session: cam.session).ignoresSafeArea()
+                    overlay
+                } else {
+                    PanoTheme.backgroundGradient.opacity(0.2).ignoresSafeArea()
+                    ContentUnavailableView("Camera Access Needed",
+                        systemImage: "camera.fill",
+                        description: Text("Allow camera access in Settings to capture panoramas."))
+                }
+            }
+            .navigationTitle("Capture")
+            .navigationBarTitleDisplayMode(.inline)
+            .task { await cam.start() }
+            .onDisappear { cam.stop() }
+            .fullScreenCover(isPresented: $show360) {
+                if let img = resultImage {
+                    NavigationStack { Pano360View(image: img, title: "Panorama") }
+                }
+            }
+            .alert("Couldn’t Stitch", isPresented: Binding(get: { errorText != nil },
+                                                           set: { if !$0 { errorText = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(errorText ?? "") }
+        }
+    }
+
+    // MARK: - Overlay
+
+    private var overlay: some View {
+        GeometryReader { geo in
+            ZStack {
+                // Guidance reticle: center crosshair + the next target ring.
+                reticle(in: geo.size)
+
+                VStack {
+                    statusBar
+                    Spacer()
+                    controls
+                }
+                .padding()
+
+                if stitching { stitchingOverlay }
+            }
+        }
+    }
+
+    private func reticle(in size: CGSize) -> some View {
+        let target = cam.guidance.nextTarget(yaw: cam.yaw, pitch: cam.pitch)
+        let nudge = target.map { cam.guidance.nudge(to: $0, yaw: cam.yaw, pitch: cam.pitch) } ?? (x: 0.0, y: 0.0)
+        let offset = CGSize(width: nudge.x * size.width * 0.4, height: nudge.y * size.height * 0.4)
+        return ZStack {
+            Circle().stroke(.white.opacity(0.5), lineWidth: 2).frame(width: 80, height: 80)   // center
+            if target != nil {
+                Circle()
+                    .stroke(cam.onTargetNow ? Color.green : PanoTheme.accent, lineWidth: 4)
+                    .frame(width: cam.onTargetNow ? 90 : 64, height: cam.onTargetNow ? 90 : 64)
+                    .offset(offset)
+                    .animation(.easeOut(duration: 0.15), value: offset)
+            }
+        }
+    }
+
+    private var statusBar: some View {
+        VStack(spacing: 8) {
+            ProgressView(value: cam.guidance.fraction)
+                .tint(.green)
+            HStack {
+                Text(cam.statusText).font(.callout.bold())
+                Spacer()
+                Text("\(cam.guidance.capturedCount)/\(cam.guidance.total)")
+                    .font(.caption.monospacedDigit())
+            }
+            .foregroundStyle(.white)
+            if cam.lastWasBlurry {
+                Label("Blurry — re-shoot this spot", systemImage: "camera.metering.unknown")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding(12)
+        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var controls: some View {
+        VStack(spacing: 14) {
+            if cam.availableLenses.count > 1 {
+                Picker("Lens", selection: Binding(get: { cam.currentLens },
+                                                  set: { cam.selectLens($0) })) {
+                    ForEach(cam.availableLenses) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260)
+            }
+            HStack {
+                Button(role: .destructive) { cam.reset() } label: {
+                    Label("Reset", systemImage: "arrow.counterclockwise")
+                }
+                .buttonStyle(.bordered).tint(.white)
+
+                Spacer()
+
+                Button {
+                    Task { await stitch() }
+                } label: {
+                    Label("Stitch \(cam.capturedURLs.count)", systemImage: "square.grid.3x3.square")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(cam.capturedURLs.count < 2 || stitching)
+            }
+        }
+        .padding(12)
+        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var stitchingOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.6).ignoresSafeArea()
+            VStack(spacing: 14) {
+                ProgressView()
+                Text("Stitching \(cam.capturedURLs.count) frames…").foregroundStyle(.white)
+            }
+        }
+    }
+
+    // MARK: - Stitch the captured frames
+
+    private func stitch() async {
+        stitching = true
+        defer { stitching = false }
+        cam.stop()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("CaptureOut-\(UUID().uuidString)")
+        let request = StitchRequest(
+            images: cam.capturedURLs.map { PanoSourceImage(url: $0) },
+            options: StitchOptions(projection: .spherical, geometry: .rotational),
+            outputDirectory: dir)
+        do {
+            let results = try await engine.stitch(request)
+            guard let first = results.first else { errorText = "No panorama produced."; return }
+            resultProjection = first.projection
+            resultImage = UIImage(contentsOfFile: first.outputURL.path)
+            show360 = true
+        } catch let e as PanoError {
+            errorText = e.description
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
