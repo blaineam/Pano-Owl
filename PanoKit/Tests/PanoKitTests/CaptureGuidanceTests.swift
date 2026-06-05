@@ -75,4 +75,14 @@ struct CaptureGuidanceTests {
         #expect(g.isComplete)
         #expect(g.fraction == 1)
     }
+
+    @Test("Un-mark (redo) frees a target again")
+    func unmark() {
+        var g = CaptureGuidance(plan: plan())
+        let id = g.plan.targets[0].id
+        g.markCaptured(id); #expect(g.isCaptured(id))
+        g.unmarkCaptured(id)
+        #expect(!g.isCaptured(id))
+        #expect(g.capturedCount == 0)
+    }
 }

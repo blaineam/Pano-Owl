@@ -144,6 +144,16 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### HDR capture + AR-style review (round 8)
+- **HDR bracket capture**: a toggle (when the device supports it) shoots a −2/0/+2 EV
+  bracket per frame and fuses it with the engine's exposure-fusion into one well-
+  exposed frame, so high-contrast scenes don't blow out.
+- **AR-style spatial review + redo**: each captured frame now floats in the camera
+  view at its real capture direction (placed by yaw/pitch as you pan, like it's pinned
+  around you), each with a **redo** badge — tap it to discard that shot and free the
+  spot to re-capture. Frames carry a thumbnail + capture direction; `CaptureGuidance`
+  can un-mark a target (unit-tested).
+
 ### Capture reliability + 360 reorientation (round 7)
 - **Locked exposure/focus capture**: AE, white balance, and focus are now locked at
   capture start (toggle in the capture UI) so every frame matches — the single

@@ -16,6 +16,7 @@ public struct CaptureGuidance: Sendable {
     public var fraction: Double { plan.targets.isEmpty ? 1 : Double(captured.count) / Double(total) }
 
     public mutating func markCaptured(_ id: Int) { captured.insert(id) }
+    public mutating func unmarkCaptured(_ id: Int) { captured.remove(id) }   // redo a frame
     public func isCaptured(_ id: Int) -> Bool { captured.contains(id) }
 
     /// Nearest not-yet-captured target to the current aim.

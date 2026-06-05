@@ -62,6 +62,31 @@ final class CameraSession: NSObject, @unchecked Sendable {
         }
     }
 
+    /// True bracketed HDR is available on this device/lens.
+    var supportsBracketing: Bool { photoOutput.maxBracketedCapturePhotoCount >= 3 }
+
+    /// Capture an exposure bracket (e.g. −2 / 0 / +2 EV) and return all frames once
+    /// the set completes — fused later into one well-exposed HDR frame.
+    func captureBracket(targetID: Int, biases: [Float], onPhotos: @escaping @Sendable ([Data], Int) -> Void) {
+        queue.async { [self] in
+            guard session.isRunning, !session.inputs.isEmpty, photoOutput.maxBracketedCapturePhotoCount >= biases.count else {
+                onPhotos([], targetID); return
+            }
+            let exposures = biases.map { AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: $0) }
+            let fmt: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc]
+            let settings = AVCapturePhotoBracketSettings(
+                rawPixelFormatType: 0, processedFormat: fmt, bracketedSettings: exposures)
+            settings.isLensStabilizationEnabled = photoOutput.isLensStabilizationDuringBracketedCaptureSupported
+            let delegate = BracketDelegate(targetID: targetID, expected: biases.count) { [weak self] datas, tid in
+                onPhotos(datas, tid)
+                self?.queue.async { self?.bracketDelegates.removeAll { $0.targetID == tid } }
+            }
+            bracketDelegates.append(delegate)
+            photoOutput.capturePhoto(with: settings, delegate: delegate)
+        }
+    }
+    private var bracketDelegates: [BracketDelegate] = []
+
     func stop() { queue.async { [self] in if session.isRunning { session.stopRunning() } } }
 
     /// Lock exposure, white balance, and focus at their current (auto-metered)
@@ -108,6 +133,16 @@ final class CameraSession: NSObject, @unchecked Sendable {
     }
 }
 
+/// A captured panorama frame + where it was shot, for the spatial overlay/redo.
+struct CapturedFrame: Identifiable {
+    let id = UUID()
+    let targetID: Int
+    let url: URL
+    let yaw: Double        // capture direction (degrees, relative to start)
+    let pitch: Double
+    let thumbnail: PlatformImage?
+}
+
 private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     let targetID: Int
     private let completion: @Sendable (Data?, Int) -> Void
@@ -117,6 +152,22 @@ private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput,
                      didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         completion(photo.fileDataRepresentation(), targetID)
+    }
+}
+
+/// Collects every frame of an exposure bracket, firing once the whole set arrives.
+private final class BracketDelegate: NSObject, AVCapturePhotoCaptureDelegate {
+    let targetID: Int
+    private let expected: Int
+    private let completion: @Sendable ([Data], Int) -> Void
+    private var datas: [Data] = []
+    init(targetID: Int, expected: Int, completion: @escaping @Sendable ([Data], Int) -> Void) {
+        self.targetID = targetID; self.expected = expected; self.completion = completion
+    }
+    func photoOutput(_ output: AVCapturePhotoOutput,
+                     didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        if let d = photo.fileDataRepresentation() { datas.append(d) }
+        if datas.count >= expected { completion(datas, targetID) }
     }
 }
 
@@ -152,7 +203,15 @@ final class CameraController: NSObject {
     var shape: Shape = .levelRow
     var guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
                                                      horizontalFOV: 65, verticalFOV: 48, horizontalSweep: 360))
-    var capturedURLs: [URL] = []
+    /// Captured frames with capture direction + thumbnail — drives the spatial
+    /// (AR-style) overlay and per-frame redo. `capturedURLs` stays for the stitch flow.
+    var captures: [CapturedFrame] = []
+    var capturedURLs: [URL] { captures.map(\.url) }
+    /// Bracketed HDR capture (−2/0/+2 EV fused per frame).
+    var hdrCapture = false
+    var supportsBracketing: Bool { cam.supportsBracketing }
+    /// Injected by the capture view (which owns the engine) to fuse a bracket → 1 frame.
+    var fuseBracket: (@MainActor ([URL]) async -> URL?)?
     var currentLens: Lens = .wide
     var availableLenses: [Lens] = [.wide]
     var onTargetNow = false
@@ -331,47 +390,94 @@ final class CameraController: NSObject {
     private func capture(for targetID: Int) {
         guard !capturing else { return }
         capturing = true
-        cam.capture(targetID: targetID) { [weak self] data, tid in
-            Task { @MainActor in self?.handleCaptured(data: data, targetID: tid) }
+        if hdrCapture && cam.supportsBracketing {
+            cam.captureBracket(targetID: targetID, biases: [-2, 0, 2]) { [weak self] datas, tid in
+                Task { @MainActor in await self?.handleBracket(datas: datas, targetID: tid) }
+            }
+        } else {
+            cam.capture(targetID: targetID) { [weak self] data, tid in
+                Task { @MainActor in self?.handleCaptured(data: data, targetID: tid) }
+            }
         }
+    }
+
+    /// Remove a captured frame and free its target so the user can re-shoot that spot.
+    func redo(_ frameID: UUID) {
+        guard let idx = captures.firstIndex(where: { $0.id == frameID }) else { return }
+        let f = captures.remove(at: idx)
+        try? FileManager.default.removeItem(at: f.url)
+        guidance.unmarkCaptured(f.targetID)
+        aimTargetID = nil
+        statusText = "Redo — pan back to recapture that spot."
+    }
+
+    /// Blur gate shared by single + HDR capture. Returns whether to proceed (and
+    /// whether the accepted frame is "soft"); handles the retry-then-accept counter.
+    private func qualityGate(sharpnessSource cg: CGImage, targetID: Int) -> (proceed: Bool, soft: Bool) {
+        let sharp = BlurDetector.sharpness(of: cg)
+        sceneBaseline = sceneBaseline == 0 ? sharp : (sceneBaseline * 0.7 + sharp * 0.3)
+        let acceptable = FrameQuality.confidence(sharpness: sharp, baseline: sceneBaseline).isAcceptable
+        if !acceptable {
+            let attempts = (blurAttempts[targetID] ?? 0) + 1
+            if attempts < maxBlurAttempts {
+                blurAttempts[targetID] = attempts
+                lastWasBlurry = true; cooldownFrames = 10
+                statusText = "Soft focus — retrying (\(attempts)/\(maxBlurAttempts))…"
+                return (false, false)
+            }
+        }
+        blurAttempts[targetID] = nil
+        lastWasBlurry = !acceptable
+        cooldownFrames = 18
+        return (true, !acceptable)
+    }
+
+    /// Record a finished frame: thumbnail + capture direction, mark the target done.
+    private func appendCapture(url: URL, targetID: Int, soft: Bool) {
+        let target = guidance.plan.targets.first { $0.id == targetID }
+        captures.append(CapturedFrame(targetID: targetID, url: url,
+                                      yaw: target?.yawDegrees ?? yaw, pitch: target?.pitchDegrees ?? pitch,
+                                      thumbnail: PlatformImage.downsampled(contentsOf: url, maxPixel: 240)))
+        guidance.markCaptured(targetID)
+        let softNote = soft ? " (soft — kept anyway)" : ""
+        statusText = guidance.isComplete ? "All frames captured — ready to stitch."
+                                         : "Captured \(guidance.capturedCount)/\(guidance.total)\(softNote)"
+    }
+
+    /// HDR path: blur-gate the mid exposure, fuse the bracket → one frame.
+    private func handleBracket(datas: [Data], targetID: Int) async {
+        defer { capturing = false }
+        guard !datas.isEmpty,
+              let src = CGImageSourceCreateWithData(datas[datas.count / 2] as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
+        let gate = qualityGate(sharpnessSource: cg, targetID: targetID)
+        guard gate.proceed else { return }
+
+        var urls: [URL] = []
+        for (i, d) in datas.enumerated() {
+            let u = captureDir.appendingPathComponent("br-\(targetID)-\(i)-\(UUID().uuidString).heic")
+            if (try? d.write(to: u)) != nil { urls.append(u) }
+        }
+        let merged = (urls.count >= 2 ? await fuseBracket?(urls) : nil) ?? urls.first
+        guard let finalURL = merged else { statusText = "Couldn't merge the HDR frame."; return }
+        appendCapture(url: finalURL, targetID: targetID, soft: gate.soft)
     }
 
     private func handleCaptured(data: Data?, targetID: Int) {
         defer { capturing = false }
         guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil),
               let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
-
-        let sharp = BlurDetector.sharpness(of: cg)
-        sceneBaseline = sceneBaseline == 0 ? sharp : (sceneBaseline * 0.7 + sharp * 0.3)
-        let acceptable = FrameQuality.confidence(sharpness: sharp, baseline: sceneBaseline).isAcceptable
-        if !acceptable {
-            let attempts = (blurAttempts[targetID] ?? 0) + 1
-            // Re-shoot a soft frame a few times… then accept the best we can get so the
-            // user is never blocked on one stubborn spot.
-            if attempts < maxBlurAttempts {
-                blurAttempts[targetID] = attempts
-                lastWasBlurry = true
-                cooldownFrames = 10
-                statusText = "Soft focus — retrying (\(attempts)/\(maxBlurAttempts))…"
-                return
-            }
-        }
-        blurAttempts[targetID] = nil
-        lastWasBlurry = !acceptable
-        cooldownFrames = 18   // brief pause so the next target doesn't instantly fire
+        let gate = qualityGate(sharpnessSource: cg, targetID: targetID)
+        guard gate.proceed else { return }
         let url = captureDir.appendingPathComponent("frame-\(targetID)-\(UUID().uuidString).heic")
         do {
             try data.write(to: url)
-            capturedURLs.append(url)
-            guidance.markCaptured(targetID)
-            let soft = acceptable ? "" : " (soft — kept anyway)"
-            statusText = guidance.isComplete ? "All frames captured — ready to stitch."
-                                             : "Captured \(guidance.capturedCount)/\(guidance.total)\(soft)"
+            appendCapture(url: url, targetID: targetID, soft: gate.soft)
         } catch { statusText = "Couldn't save the frame." }
     }
 
     func reset() {
-        capturedURLs.removeAll()
+        captures.removeAll()
         guidance = CaptureGuidance(plan: guidance.plan)
         startYaw = nil
         smoothedYaw = nil

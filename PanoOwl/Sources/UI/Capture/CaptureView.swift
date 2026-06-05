@@ -29,7 +29,16 @@ struct CaptureView: View {
             .navigationTitle("Capture")
             .navigationBarTitleDisplayMode(.inline)
             .keepAwake(cam.running || stitching)
-            .task { await cam.start() }
+            .task {
+                // Give the controller a way to fuse an HDR bracket using the engine.
+                cam.fuseBracket = { urls in
+                    let dir = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("hdr-\(UUID().uuidString)", isDirectory: true)
+                    return try? await engine.fuseExposures(urls.map { PanoSourceImage(url: $0) },
+                                                           outputDirectory: dir, bitDepth: .eight).outputURL
+                }
+                await cam.start()
+            }
             .onDisappear { cam.stop() }
             .fullScreenCover(isPresented: $show360) {
                 if let img = resultImage {
@@ -51,6 +60,7 @@ struct CaptureView: View {
                 // Guidance reticle: center crosshair + the next target ring.
                 reticle(in: geo.size)
                 levelIndicator(in: geo.size)
+                capturedFramesOverlay(in: geo.size)
 
                 VStack {
                     statusBar
@@ -77,6 +87,39 @@ struct CaptureView: View {
                     .offset(offset)
                     .animation(.easeOut(duration: 0.15), value: offset)
             }
+        }
+    }
+
+    /// AR-style review: each captured frame floats at its real capture direction
+    /// (placed by yaw/pitch vs. where you're aiming now) with a redo badge to retake
+    /// a bad shot. Moves as you pan, like the frames are pinned around you.
+    private func capturedFramesOverlay(in size: CGSize) -> some View {
+        let denom = max(cam.guidance.plan.tolerance * 4, 1)
+        return ForEach(cam.captures) { f in
+            let nx = cam.guidance.wrapDegrees(f.yaw - cam.yaw) / denom
+            let ny = (f.pitch - cam.pitch) / denom
+            if abs(nx) < 1.4, abs(ny) < 1.4 {
+                capturedThumb(f)
+                    .position(x: size.width / 2 + nx * size.width * 0.4,
+                              y: size.height / 2 + ny * size.height * 0.4)
+            }
+        }
+    }
+
+    private func capturedThumb(_ f: CapturedFrame) -> some View {
+        ZStack(alignment: .topTrailing) {
+            if let t = f.thumbnail {
+                Image(platformImage: t).resizable().scaledToFill()
+                    .frame(width: 52, height: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.white.opacity(0.6), lineWidth: 1))
+            }
+            Button { cam.redo(f.id) } label: {
+                Image(systemName: "arrow.counterclockwise.circle.fill")
+                    .symbolRenderingMode(.palette).foregroundStyle(.white, .red)
+                    .font(.system(size: 20))
+            }
+            .offset(x: 8, y: -8)
         }
     }
 
@@ -136,6 +179,10 @@ struct CaptureView: View {
             Toggle("Lock exposure & focus", isOn: Binding(get: { cam.settingsLocked },
                                                           set: { cam.setSettingsLocked($0) }))
                 .tint(.green).frame(maxWidth: 260).foregroundStyle(.white)
+            if cam.supportsBracketing {
+                Toggle("HDR (bracketed exposures)", isOn: $cam.hdrCapture)
+                    .tint(.green).frame(maxWidth: 260).foregroundStyle(.white)
+            }
 
             HStack {
                 Button(role: .destructive) { cam.reset() } label: {
