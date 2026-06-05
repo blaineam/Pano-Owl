@@ -138,9 +138,15 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   iOS-only). Cross-platform image/representable/cover shims; builds and runs on
   macOS with no iOS regression.
 
-### Planned
-- Step 7 cont. — capture App Store screenshots (no-PII demo mode) via the shared
-  pipeline + ASC upload + submission (needs a device/sim run + ASC credentials)
+### Step 7 — Screenshots & ship tooling
+- **No-PII demo mode** screenshot capture: `.local-screenshots.conf` +
+  `Tools/capture_screenshots.sh` drive the simulator with demo launch args
+  (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
+  accounts, or location. Starter set committed under `screenshots/`.
+
+### Remaining (needs your involvement)
+- Monkr framing of the raw screenshots + **App Store Connect upload + submission**
+  of the 2.0 build (requires ASC credentials and a signed archive on your account).
 - Step 4 — Capture assistant (motion guidance, blur detection, lenses, GPS/heading)
 - Step 5 — 360 viewer, Photos I/O, GPano/GSpherical/GPS metadata
 - Step 6 — Correction & crop UI + video-to-panorama
