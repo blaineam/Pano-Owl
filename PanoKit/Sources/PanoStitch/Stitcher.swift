@@ -105,6 +105,7 @@ public struct Stitcher: Sendable {
         }
         let usedIdx = (0..<regCGs.count).filter { validMask[$0] }
         guard !usedIdx.isEmpty else { throw PanoError.needMoreImages }
+        try Task.checkCancellation()   // abort cleanly between registration and warp
         if ProcessInfo.processInfo.environment["POPPY_DEBUG"] == "1", let reg = registration {
             let ang = Self.maxViewAngle(usedIdx.map { reg.cameras[$0] }) * 180 / .pi
             print("DEBUG: proj=\(request.options.projection) geom=\(request.options.geometry) used=\(usedIdx.count)/\(regCGs.count) hasCamGeo=\(reg.hasCameraGeometry) maxViewAngle=\(String(format: "%.1f", ang))°")

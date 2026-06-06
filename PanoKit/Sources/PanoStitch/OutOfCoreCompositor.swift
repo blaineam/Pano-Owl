@@ -119,6 +119,7 @@ struct OutOfCoreCompositor {
             var ty = 0
             while ty < canvasH {
                 let th = min(tileSize, canvasH - ty)
+                try Task.checkCancellation()   // user aborted the stitch → stop promptly
                 try autoreleasepool {
                     let hits = jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), (tx, ty, tw, th)) }
                     if hits.isEmpty { return }

@@ -8,6 +8,7 @@ struct CaptureView: View {
     @Environment(\.panoEngine) private var engine
     @State private var cam = CameraController()
     @State private var stitching = false
+    @State private var stitchTask: Task<Void, Never>?
     @State private var showSettings = false
     @State private var resultImage: UIImage?
     @State private var resultProjection: PanoProjection = .spherical
@@ -223,7 +224,7 @@ struct CaptureView: View {
 
                 Spacer()
 
-                Button { Task { await stitch() } } label: {
+                Button { stitchTask = Task { await stitch() } } label: {
                     Label("\(cam.capturedURLs.count)", systemImage: "square.grid.3x3.square")
                         .font(.headline)
                 }
@@ -271,9 +272,13 @@ struct CaptureView: View {
     private var stitchingOverlay: some View {
         ZStack {
             Color.black.opacity(0.6).ignoresSafeArea()
-            VStack(spacing: 14) {
+            VStack(spacing: 18) {
                 ProgressView()
                 Text("Stitching \(cam.capturedURLs.count) frames…").foregroundStyle(.white)
+                // Abort returns to the captured frames — nothing is lost, retry anytime.
+                Button(role: .destructive) { stitchTask?.cancel() } label: {
+                    Label("Abort", systemImage: "xmark.circle.fill").padding(.vertical, 8).padding(.horizontal, 18)
+                }.buttonStyle(.borderedProminent).tint(.red)
             }
         }
     }
@@ -303,6 +308,8 @@ struct CaptureView: View {
             resultProjection = first.projection
             resultImage = UIImage(contentsOfFile: first.outputURL.path)
             show360 = true
+        } catch is CancellationError {
+            // Aborted — captured frames are kept; tap Stitch again to retry.
         } catch let e as PanoError {
             errorText = e.description
         } catch {

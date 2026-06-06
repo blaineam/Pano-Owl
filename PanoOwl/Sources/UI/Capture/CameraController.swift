@@ -479,7 +479,7 @@ final class CameraController: NSObject {
     /// the spacing (~0.6 s), and the blur gate drops smeared frames.
     private func evaluateSlide() {
         onTargetNow = false
-        statusText = "Slide steadily across the surface — \(captures.count) captured"
+        statusText = "Slide SLOWLY — overlap each frame ~⅔ · \(captures.count) captured"
         guard running, !capturing, autoCapture, cooldownFrames == 0 else { return }
         capture(for: captures.count)
     }

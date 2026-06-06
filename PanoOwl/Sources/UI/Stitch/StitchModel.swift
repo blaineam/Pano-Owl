@@ -16,6 +16,16 @@ final class StitchModel {
         case stitching(stage: String, fraction: Double)
         case done
         case failed(String)
+        case cancelled
+    }
+
+    /// The running stitch, so the user can abort it. Cancelling restores the prior state
+    /// and keeps the source frames so the stitch can be retried later.
+    var stitchTask: Task<Void, Never>?
+    func cancelStitch() { stitchTask?.cancel() }
+    func retry(using engine: PanoEngine) {
+        guard sourceURLs.count >= 2 else { phase = .idle; return }
+        stitchTask = Task { await runStitch(urls: sourceURLs, using: engine, fallback: true) }
     }
 
     var phase: Phase = .idle
@@ -51,6 +61,7 @@ final class StitchModel {
     var canStitch: Bool { pickerItems.count >= 2 && !isBusy }
 
     func reset() {
+        stitchTask?.cancel()
         phase = .idle
         pickerItems = []
         resultURL = nil
@@ -65,7 +76,8 @@ final class StitchModel {
         do {
             let urls = try await loadFrames()
             await runStitch(urls: urls, using: engine, fallback: true)
-        } catch let error as PanoError { phase = .failed(error.description) }
+        } catch is CancellationError { phase = .cancelled }
+        catch let error as PanoError { phase = .failed(error.description) }
         catch { phase = .failed(error.localizedDescription) }
     }
 
@@ -83,7 +95,8 @@ final class StitchModel {
                               size: CGSize(width: result.pixelWidth, height: result.pixelHeight),
                               markOriginal: true)
             phase = .done
-        } catch let error as PanoError { phase = .failed(error.description) }
+        } catch is CancellationError { phase = .cancelled }
+        catch let error as PanoError { phase = .failed(error.description) }
         catch { phase = .failed(error.localizedDescription) }
     }
 
@@ -95,12 +108,17 @@ final class StitchModel {
     /// Extract clean keyframes from a video, then stitch them.
     func stitchFromVideo(_ url: URL, using engine: PanoEngine) async {
         phase = .preparing; didSave = false; resultImage = nil
+        // A handheld video is a rotational pan — register with the homography camera
+        // model so any projection (incl. planar) uses the drift-free, bundle-adjusted
+        // geometry instead of an affine chain that spreads the frames apart.
+        options.geometry = .rotational
         do {
             let frameDir = workDir.appendingPathComponent("vframes-\(UUID().uuidString)", isDirectory: true)
             let urls = try await VideoFrameExtractor().extractFrames(from: url, into: frameDir)
             guard urls.count >= 2 else { phase = .failed("Couldn't find enough clean frames in that video."); return }
             await runStitch(urls: urls, using: engine, fallback: true)
-        } catch { phase = .failed("Video import failed: \(error.localizedDescription)") }
+        } catch is CancellationError { phase = .cancelled }
+        catch { phase = .failed("Video import failed: \(error.localizedDescription)") }
     }
 
     /// Stitch source media chosen from the **Files** app (not Photos). Accepts a set
@@ -157,8 +175,10 @@ final class StitchModel {
             return
         }
         options.projection = projection
-        // A 360 equirectangular result only makes sense from a rotational sweep.
-        if projection == .spherical { options.geometry = .rotational }
+        // The source was a pan/sweep, so always register rotationally — this keeps planar
+        // (and cylindrical) on the bundle-adjusted geometry that aligns cleanly rather
+        // than the affine homography chain that spreads frames apart.
+        options.geometry = .rotational
         phase = .preparing; didSave = false; resultImage = nil
         await runStitch(urls: sourceURLs, using: engine)
     }
@@ -201,6 +221,9 @@ final class StitchModel {
                     return
                 }
                 lastError = "empty"
+            } catch is CancellationError {
+                phase = .cancelled   // user aborted — keep sourceURLs so they can retry
+                return
             } catch let error as PanoError { lastError = error.description }
             catch { lastError = error.localizedDescription }
         }

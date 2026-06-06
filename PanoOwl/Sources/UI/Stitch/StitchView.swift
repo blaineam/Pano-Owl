@@ -55,8 +55,25 @@ struct StitchView: View {
             progressView(stage: "Preparing frames", fraction: 0.02)
         case .failed(let message):
             failureView(message)
+        case .cancelled:
+            cancelledView
         case .idle:
             setupView
+        }
+    }
+
+    private var cancelledView: some View {
+        ContentUnavailableView {
+            Label("Stitch Cancelled", systemImage: "xmark.circle")
+        } description: {
+            Text("The stitch was aborted. Retry with the same frames, or start over.")
+        } actions: {
+            if model.canReproject {
+                Button { model.retry(using: engine) } label: {
+                    Label("Retry Stitch", systemImage: "arrow.clockwise")
+                }.buttonStyle(.borderedProminent)
+            }
+            Button("Start Over") { model.reset() }.buttonStyle(.bordered)
         }
     }
 
@@ -95,7 +112,7 @@ struct StitchView: View {
                 .onChange(of: videoItem) { _, item in
                     guard let item else { return }
                     model.beginVideoImport()   // show the loader NOW — the copy below can take seconds
-                    Task {
+                    model.stitchTask = Task {
                         if let movie = try? await item.loadTransferable(type: Movie.self) {
                             await model.stitchFromVideo(movie.url, using: engine)
                         } else {
@@ -117,12 +134,12 @@ struct StitchView: View {
                               allowedContentTypes: [.image, .movie],
                               allowsMultipleSelection: true) { result in
                     if case .success(let urls) = result, !urls.isEmpty {
-                        Task { await model.stitchFromFiles(urls, using: engine) }
+                        model.stitchTask = Task { await model.stitchFromFiles(urls, using: engine) }
                     }
                 }
 
                 Button {
-                    Task { await model.stitch(using: engine) }
+                    model.stitchTask = Task { await model.stitch(using: engine) }
                 } label: {
                     Label("Stitch Panorama", systemImage: "square.grid.3x3.square")
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
@@ -131,7 +148,7 @@ struct StitchView: View {
                 .disabled(!model.canStitch)
 
                 Button {
-                    Task { await model.fuseExposures(using: engine) }
+                    model.stitchTask = Task { await model.fuseExposures(using: engine) }
                 } label: {
                     Label("Fuse Exposures (HDR)", systemImage: "camera.aperture")
                         .frame(maxWidth: .infinity).padding(.vertical, 6)
@@ -179,6 +196,14 @@ struct StitchView: View {
 
     private func progressView(stage: String, fraction: Double) -> some View {
         OwlProgressView(fraction: fraction, stage: stage)
+            .overlay(alignment: .bottom) {
+                Button(role: .destructive) { model.cancelStitch() } label: {
+                    Label("Abort Stitch", systemImage: "xmark.circle.fill")
+                        .padding(.vertical, 10).padding(.horizontal, 22)
+                }
+                .buttonStyle(.borderedProminent).tint(.red)
+                .padding(.bottom, 44)
+            }
     }
 
     private var resultView: some View {
@@ -197,7 +222,7 @@ struct StitchView: View {
                         Text("Projection").font(.caption).foregroundStyle(.secondary)
                         Picker("Projection", selection: Binding(
                             get: { model.options.projection },
-                            set: { proj in Task { await model.reproject(to: proj, using: engine) } })) {
+                            set: { proj in model.stitchTask = Task { await model.reproject(to: proj, using: engine) } })) {
                             ForEach(PanoProjection.allCases, id: \.self) { Text($0.displayName).tag($0) }
                         }.pickerStyle(.segmented)
                     }
