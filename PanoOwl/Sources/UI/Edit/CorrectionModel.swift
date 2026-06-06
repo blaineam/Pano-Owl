@@ -9,6 +9,9 @@ import PanoCore
 @Observable
 final class CorrectionModel {
     let fullImage: PlatformImage
+    /// The original FULL-RESOLUTION stitch file. Edits render against this so applying
+    /// a tweak doesn't shrink the panorama to the preview size.
+    private let fullResURL: URL?
     private let previewCG: CGImage?
     private let liveCG: CGImage?          // tiny preview for smooth live dragging
     var correction = PanoCorrection() { didSet { render() } }
@@ -19,8 +22,9 @@ final class CorrectionModel {
 
     private let context = CIContext(options: [.useSoftwareRenderer: false])
 
-    init(image: PlatformImage) {
+    init(image: PlatformImage, fullResURL: URL? = nil) {
         fullImage = image
+        self.fullResURL = fullResURL
         previewCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 1100) }
         liveCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 520) }
         render()
@@ -31,9 +35,15 @@ final class CorrectionModel {
         rendered = apply(to: cg)
     }
 
-    /// Full-resolution corrected image (for save / view).
+    /// Full-resolution corrected image (for save / view). Loads the original stitch at
+    /// FULL resolution from disk (not the preview) so the export keeps every pixel.
     func finalImage() -> PlatformImage? {
-        guard let cg = fullImage.cgImageValue else { return nil }
+        var cg = fullImage.cgImageValue
+        if let fullResURL, let src = CGImageSourceCreateWithURL(fullResURL as CFURL, nil),
+           let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+            cg = full
+        }
+        guard let cg else { return nil }
         return apply(to: cg)
     }
 
@@ -56,8 +66,14 @@ final class CorrectionModel {
         ctx.translateBy(x: 0, y: CGFloat(h)); ctx.scaleBy(x: 1, y: -1)   // row 0 = top
         ctx.draw(small, in: CGRect(x: 0, y: 0, width: w, height: h))
 
+        // Valid = opaque AND not a near-black border. (Warps often leave OPAQUE black
+        // edges, not transparent ones, so an alpha-only test left black cut-outs.)
         var mask = [Bool](repeating: false, count: w * h)
-        for i in 0..<(w * h) { mask[i] = px[i * 4 + 3] > 24 }   // opaque = real data
+        for i in 0..<(w * h) {
+            let a = px[i * 4 + 3]
+            let lum = Int(px[i * 4]) + Int(px[i * 4 + 1]) + Int(px[i * 4 + 2])
+            mask[i] = a > 24 && lum > 18
+        }
 
         guard let rect = InscribedRect.largest(mask: mask, width: w, height: h),
               rect.width > 4, rect.height > 4 else { return }

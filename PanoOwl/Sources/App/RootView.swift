@@ -40,10 +40,6 @@ struct RootView: View {
             StitchView()
                 .tabItem { Label("Stitch", systemImage: "square.grid.3x3.square") }
                 .tag(Tab.stitch)
-
-            AboutView()
-                .tabItem { Label("About", systemImage: "info.circle") }
-                .tag(Tab.about)
         }
         .panoCover(isPresented: $showDemo) {
             NavigationStack {

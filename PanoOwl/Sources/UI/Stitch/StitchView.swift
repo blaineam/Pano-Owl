@@ -185,21 +185,25 @@ struct StitchView: View {
                     }
                 }
 
-                Button { showAdjust = true } label: {
-                    Label("Adjust (straighten · distort · perspective · crop)", systemImage: "slider.horizontal.3")
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                HStack {
+                    Button { showAdjust = true } label: {
+                        Label("Adjust", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }.buttonStyle(.bordered)
+                    if model.canRevert {
+                        Button { model.revertToOriginal() } label: {
+                            Label("Revert", systemImage: "arrow.uturn.backward").frame(maxWidth: .infinity).padding(.vertical, 6)
+                        }.buttonStyle(.bordered).tint(.orange)
+                    }
                 }
-                .buttonStyle(.bordered)
                 HStack {
                     Button {
                         Task { await model.saveToPhotos() }
                     } label: {
-                        Label(model.didSave ? "Saved" : "Save to Photos",
+                        Label(model.didSave ? "Saved ✓" : "Save to Photos",
                               systemImage: model.didSave ? "checkmark.circle.fill" : "square.and.arrow.down")
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.didSave)
+                    .buttonStyle(.borderedProminent)   // re-saveable: not disabled after a save
 
                     if let url = model.resultURL {
                         ShareLink(item: url) {
@@ -210,8 +214,10 @@ struct StitchView: View {
                     }
                 }
 
-                // A 360 sphere viewer only makes sense for an equirectangular result.
-                if model.options.projection == .spherical, model.resultImage != nil {
+                // A 360 sphere viewer only makes sense for a (near-)full equirectangular
+                // pano — i.e. ~2:1. A partial spherical band isn't a 360.
+                if model.options.projection == .spherical, model.resultImage != nil,
+                   model.resultSize.height > 0, abs(model.resultSize.width / model.resultSize.height - 2) < 0.4 {
                     Button { show360 = true } label: {
                         Label("View in 360", systemImage: "rotate.3d")
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
@@ -229,7 +235,8 @@ struct StitchView: View {
         }
         .panoCover(isPresented: $showAdjust) {
             if let img = model.resultImage {
-                CorrectionView(image: img, isSpherical: model.options.projection == .spherical) { corrected in
+                CorrectionView(image: img, fullResURL: model.resultURL,
+                               isSpherical: model.options.projection == .spherical) { corrected in
                     model.applyCorrected(corrected)
                 }
             }

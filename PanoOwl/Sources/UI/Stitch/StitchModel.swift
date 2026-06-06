@@ -25,6 +25,13 @@ final class StitchModel {
     var resultSize: CGSize = .zero
     var extraResultURLs: [URL] = []   // additional detected panoramas
     var didSave = false
+    /// The un-edited stitch, kept so edits can be reverted (even after applying) and
+    /// projection changes can restore instantly.
+    private(set) var originalResultURL: URL?
+    var canRevert: Bool { originalResultURL != nil && originalResultURL != resultURL }
+    /// Cache of each projection's rendered result (kept in tmp this session) so
+    /// switching projection and back is instant instead of re-stitching.
+    private var projectionCache: [PanoProjection: (url: URL, size: CGSize)] = [:]
     /// Source frames of the last stitch, kept so the projection can be changed and
     /// re-rendered without re-importing the media.
     private(set) var sourceURLs: [URL] = []
@@ -72,7 +79,8 @@ final class StitchModel {
                                                         outputDirectory: outDir,
                                                         bitDepth: options.bitDepth)
             _ = presentResult(url: result.outputURL,
-                              size: CGSize(width: result.pixelWidth, height: result.pixelHeight))
+                              size: CGSize(width: result.pixelWidth, height: result.pixelHeight),
+                              markOriginal: true)
             phase = .done
         } catch let error as PanoError { phase = .failed(error.description) }
         catch { phase = .failed(error.localizedDescription) }
@@ -99,6 +107,12 @@ final class StitchModel {
     /// re-import the photos or video.
     func reproject(to projection: PanoProjection, using engine: PanoEngine) async {
         guard sourceURLs.count >= 2 else { return }
+        // Instant if we already rendered this projection this session.
+        if let cached = projectionCache[projection] {
+            options.projection = projection
+            if presentResult(url: cached.url, size: cached.size, markOriginal: true) { phase = .done }
+            return
+        }
         options.projection = projection
         // A 360 equirectangular result only makes sense from a rotational sweep.
         if projection == .spherical { options.geometry = .rotational }
@@ -108,6 +122,7 @@ final class StitchModel {
 
     private func runStitch(urls: [URL], using engine: PanoEngine, fallback: Bool = false) async {
         sourceURLs = urls
+        if fallback { projectionCache.removeAll(); originalResultURL = nil }   // fresh import
         // Try the chosen projection first; if `fallback` (initial photo/video import)
         // and it can't register or comes out empty, try the other projections before
         // giving up — a planar pan fails as spherical and vice-versa, so this stops
@@ -134,8 +149,10 @@ final class StitchModel {
                 }
                 if let first = results.first,
                    presentResult(url: first.outputURL,
-                                 size: CGSize(width: first.pixelWidth, height: first.pixelHeight)) {
+                                 size: CGSize(width: first.pixelWidth, height: first.pixelHeight),
+                                 markOriginal: true) {
                     options = opt   // reflect the projection that actually worked
+                    projectionCache[opt.projection] = (first.outputURL, resultSize)
                     extraResultURLs = results.dropFirst().map(\.outputURL)
                     phase = .done
                     return
@@ -164,7 +181,7 @@ final class StitchModel {
     /// file itself can be gigapixel — never decode it whole for display) and keeps
     /// the full-res URL for export. Returns false if the panorama is empty/blank.
     @discardableResult
-    private func presentResult(url: URL, size: CGSize) -> Bool {
+    private func presentResult(url: URL, size: CGSize, markOriginal: Bool = false) -> Bool {
         guard let cg = PlatformImage.downsampledCGImage(contentsOf: url, maxPixel: 4096) else {
             resultURL = url; resultSize = size; resultImage = nil
             return false
@@ -172,12 +189,30 @@ final class StitchModel {
         guard PlatformImage.opaqueFraction(of: cg) > 0.005 else { return false }
         resultURL = url
         resultSize = size
+        if markOriginal { originalResultURL = url }   // pre-edit stitch, for Revert
         #if os(iOS)
         resultImage = UIImage(cgImage: cg)
         #else
         resultImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         #endif
         return true
+    }
+
+    /// Replace the result with a corrected version, written to disk at FULL resolution
+    /// (the panorama keeps its size); the on-screen preview is re-bounded for display.
+    func applyCorrected(_ image: PlatformImage) {
+        guard let data = image.pngRepresentation() else { return }
+        let url = workDir.appendingPathComponent("corrected-\(UUID().uuidString).png")
+        guard (try? data.write(to: url)) != nil else { phase = .failed("Couldn't save the edit."); return }
+        _ = presentResult(url: url, size: image.pixelSize)   // keeps originalResultURL
+        didSave = false
+    }
+
+    /// Discard edits and go back to the original stitch — works even after applying.
+    func revertToOriginal() {
+        guard let url = originalResultURL else { return }
+        _ = presentResult(url: url, size: resultSize)
+        didSave = false
     }
 
     /// Write each picked item's data to a temp file the engine can read.
@@ -192,19 +227,6 @@ final class StitchModel {
             urls.append(url)
         }
         return urls
-    }
-
-    /// Replace the result with a corrected version from the editor.
-    func applyCorrected(_ image: PlatformImage) {
-        guard let data = image.pngRepresentation() else { return }
-        let url = workDir.appendingPathComponent("corrected-\(UUID().uuidString).png")
-        do {
-            try data.write(to: url)
-            resultURL = url
-            resultImage = image
-            resultSize = image.pixelSize
-            didSave = false
-        } catch { phase = .failed("Couldn't save the correction.") }
     }
 
     /// Save the finished panorama to the user's photo library. Requests add-only

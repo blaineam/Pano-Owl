@@ -25,8 +25,9 @@ struct CorrectionView: View {
         isSpherical ? Mode.allCases : Mode.allCases.filter { $0 != .reorient }
     }
 
-    init(image: PlatformImage, isSpherical: Bool = false, onApply: @escaping (PlatformImage) -> Void) {
-        _model = State(initialValue: CorrectionModel(image: image))
+    init(image: PlatformImage, fullResURL: URL? = nil, isSpherical: Bool = false,
+         onApply: @escaping (PlatformImage) -> Void) {
+        _model = State(initialValue: CorrectionModel(image: image, fullResURL: fullResURL))
         self.isSpherical = isSpherical
         self.onApply = onApply
         _mode = State(initialValue: isSpherical ? .reorient : .straighten)
