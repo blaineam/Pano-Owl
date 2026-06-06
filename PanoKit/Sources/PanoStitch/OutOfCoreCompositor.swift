@@ -190,7 +190,7 @@ struct OutOfCoreCompositor {
                         cmd.commit(); cmd.waitUntilCompleted()
                         if let e = cmd.error { throw CompError.io("band \(e.localizedDescription)") }
                         try writeTile(outTex, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
-                                      outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                      canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
                         return
                     }
 
@@ -239,7 +239,7 @@ struct OutOfCoreCompositor {
                     }
                     cmd.commit(); cmd.waitUntilCompleted()
                     if let e = cmd.error { throw CompError.io("stream \(e.localizedDescription)") }
-                    try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th, outRowBytes: outRowBytes,
+                    try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th, canvasH: canvasH, outRowBytes: outRowBytes,
                                   rawData: &rawData, useMemory: inMemory, file: outFH)
                 }
                 ty += th
@@ -438,7 +438,7 @@ struct OutOfCoreCompositor {
                     cmd.commit(); cmd.waitUntilCompleted()
                     if let e = cmd.error { throw CompError.io("composite \(e.localizedDescription)") }
 
-                    try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th,
+                    try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th, canvasH: canvasH,
                                   outRowBytes: outRowBytes, rawData: &rawData,
                                   useMemory: inMemory, file: outFH)
                 }
@@ -492,7 +492,7 @@ struct OutOfCoreCompositor {
     /// Read a normalized tile (rgba16Float) and convert half→uint16 into the output
     /// (RAM buffer or raw file).
     private func writeTile(_ tex: MTLTexture, srcX: Int = 0, srcY: Int = 0, tx: Int, ty: Int, tw: Int, th: Int,
-                           outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
+                           canvasH: Int, outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
                            file outFH: FileHandle?) throws {
         var halfBytes = [UInt16](repeating: 0, count: tw * th * 4)
         halfBytes.withUnsafeMutableBytes { raw in
@@ -505,7 +505,9 @@ struct OutOfCoreCompositor {
                 let h = Float(Float16(bitPattern: halfBytes[ry * tw * 4 + rx]))
                 u16[rx] = UInt16(max(0, min(1, h)) * 65535 + 0.5)
             }
-            let off = (ty + ry) * outRowBytes + tx * 8
+            // Write bottom-up: the warp/Metal→CGImage pipeline nets one vertical
+            // inversion, so flipping the destination row here makes the file upright.
+            let off = (canvasH - 1 - (ty + ry)) * outRowBytes + tx * 8
             if useMemory {
                 u16.withUnsafeBytes { src in
                     rawData.withUnsafeMutableBytes { dst in
