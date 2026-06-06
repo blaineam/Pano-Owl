@@ -1,5 +1,20 @@
 import SwiftUI
 import ImageIO
+import Photos
+
+/// Add files to the Photos library **off the main actor**. `performChanges` runs its
+/// closure on a Photos background queue, so the closure must NOT be main-actor
+/// isolated — doing so traps under Swift 6 (`EXC_BREAKPOINT`, the Save-to-Photos
+/// crash). This is a free (nonisolated) function, so the closure inherits no actor.
+func addToPhotoLibrary(_ urls: [URL]) async throws {
+    try await PHPhotoLibrary.shared().performChanges {
+        for u in urls {
+            let opts = PHAssetResourceCreationOptions()
+            opts.shouldMoveFile = false
+            PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: u, options: opts)
+        }
+    }
+}
 
 #if os(iOS)
 import UIKit

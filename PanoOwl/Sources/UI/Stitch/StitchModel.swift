@@ -214,13 +214,7 @@ final class StitchModel {
         }
         let urls = [url] + extraResultURLs
         do {
-            try await PHPhotoLibrary.shared().performChanges {
-                for u in urls {
-                    let opts = PHAssetResourceCreationOptions()
-                    opts.shouldMoveFile = false
-                    PHAssetCreationRequest.forAsset().addResource(with: .photo, fileURL: u, options: opts)
-                }
-            }
+            try await addToPhotoLibrary(urls)   // nonisolated — avoids the main-actor trap
             didSave = true
         } catch {
             phase = .failed("Couldn't save to Photos: \(error.localizedDescription)")

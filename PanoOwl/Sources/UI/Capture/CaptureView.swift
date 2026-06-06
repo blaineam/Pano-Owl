@@ -123,19 +123,27 @@ struct CaptureView: View {
         }
     }
 
-    /// A spirit-level horizon line: rotates with device roll and snaps green when
-    /// you're within ~1.5° of level — friendly "steer it level" guidance.
+    /// iOS-Camera-style level: a fixed white reference bar (locked to the phone) and
+    /// a horizon bar that shows true level (counter-rotated by the device's roll).
+    /// Tilt the phone until the two bars merge and turn green — then you're level.
     private func levelIndicator(in size: CGSize) -> some View {
-        let level = abs(cam.roll) < 1.5
-        return Rectangle()
-            .fill(level ? Color.green : .white.opacity(0.7))
-            .frame(width: size.width * 0.5, height: 2)
-            .overlay(alignment: .center) {
-                Circle().fill(level ? Color.green : .white.opacity(0.7)).frame(width: 6, height: 6)
+        let r = cam.roll
+        let level = abs(r) < 1.2
+        let w = size.width * 0.46
+        return ZStack {
+            // Fixed reference (attached to the screen / phone frame).
+            Capsule().fill(.white.opacity(0.35)).frame(width: w * 0.45, height: 3)
+            // True-horizon bar: counter-rotates the device roll, so it reads level.
+            Capsule().fill(level ? Color.green : Color.yellow).frame(width: w, height: 3)
+                .rotationEffect(.degrees(-r))
+            if !level {
+                Text("\(abs(Int(r.rounded())))° \(r > 0 ? "↩︎" : "↪︎")")
+                    .font(.caption2.monospacedDigit().bold())
+                    .foregroundStyle(.yellow).offset(y: -24)
             }
-            .rotationEffect(.degrees(-cam.roll))
-            .animation(.easeOut(duration: 0.12), value: cam.roll)
-            .allowsHitTesting(false)
+        }
+        .animation(.easeOut(duration: 0.1), value: r)
+        .allowsHitTesting(false)
     }
 
     private var statusBar: some View {

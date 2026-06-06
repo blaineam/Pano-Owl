@@ -331,8 +331,13 @@ final class CameraController: NSObject {
         guard motion.isDeviceMotionAvailable else { return }
         motion.deviceMotionUpdateInterval = 1.0 / 30.0
         motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] m, _ in
-            guard let self, let a = m?.attitude else { return }
-            let yawDeg = a.yaw * 180 / .pi, pitchDeg = a.pitch * 180 / .pi, rollDeg = a.roll * 180 / .pi
+            guard let self, let m else { return }
+            let a = m.attitude
+            let yawDeg = a.yaw * 180 / .pi, pitchDeg = a.pitch * 180 / .pi
+            // Left/right tilt from GRAVITY (stable, gimbal-free) — 0 when the phone is
+            // held upright and level; ± when rolled. Raw attitude.roll spins in this pose.
+            let g = m.gravity
+            let rollDeg = atan2(g.x, -g.y) * 180 / .pi
             MainActor.assumeIsolated {   // CoreMotion delivers on the main thread
                 self.roll = rollDeg
                 if self.startYaw == nil { self.startYaw = yawDeg; self.smoothedYaw = nil }

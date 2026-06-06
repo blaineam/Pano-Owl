@@ -144,6 +144,17 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Fix the real Save-to-Photos crash + a proper level (round 10)
+- **Save to Photos no longer crashes.** The crash report showed an `EXC_BREAKPOINT`
+  Swift-concurrency trap: the `PHPhotoLibrary.performChanges` closure was main-actor
+  isolated (created in a `@MainActor` model) but Photos runs it on a background queue
+  → wrong-executor assertion. Moved the save into a **nonisolated** helper so the
+  closure carries no actor. (This — not memory — was what kept killing the app on save.)
+- **The capture "level" is now an actual level.** It was using raw device attitude,
+  which spins in the pano-holding pose. Now it derives left/right tilt from **gravity**
+  (gimbal-free) and shows an iOS-Camera-style indicator: a fixed bar + a true-horizon
+  bar that merge and turn green when you're within ~1° of level, with a degrees readout.
+
 ### Make 100 MP stitches actually work (round 9)
 - **A ~90 MP panorama now stitches on device** (proven by a new on-device test:
   12000×7500, ~47 s, no crash). The blocker was compositor memory, not OpenCV:
