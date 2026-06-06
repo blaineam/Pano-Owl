@@ -203,6 +203,19 @@ struct StitchView: View {
                     }
                 }
 
+                // Quick orientation fix — top-down captures stitch orientation-ambiguous.
+                HStack(spacing: 10) {
+                    Button { model.rotateResult(-1) } label: {
+                        Image(systemName: "rotate.left").frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }.buttonStyle(.bordered)
+                    Button { model.rotateResult(2) } label: {
+                        Text("180°").font(.callout.bold()).frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }.buttonStyle(.bordered)
+                    Button { model.rotateResult(1) } label: {
+                        Image(systemName: "rotate.right").frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }.buttonStyle(.bordered)
+                }
+
                 HStack {
                     Button { showAdjust = true } label: {
                         Label("Adjust", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity).padding(.vertical, 6)

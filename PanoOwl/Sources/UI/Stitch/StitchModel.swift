@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import ImageIO
 import PanoCore
 import PanoCapture
 
@@ -231,6 +232,7 @@ final class StitchModel {
         guard PlatformImage.opaqueFraction(of: cg) > 0.005 else { return false }
         resultURL = url
         resultSize = size
+        didSave = false   // a newly-shown result (stitch/reproject/edit/revert) is unsaved
         if markOriginal { originalResultURL = url }   // pre-edit stitch, for Revert
         #if os(iOS)
         resultImage = UIImage(cgImage: cg)
@@ -248,6 +250,43 @@ final class StitchModel {
         guard (try? data.write(to: url)) != nil else { phase = .failed("Couldn't save the edit."); return }
         _ = presentResult(url: url, size: image.pixelSize)   // keeps originalResultURL
         didSave = false
+    }
+
+    /// Rotate the finished panorama by 90° steps (top-down captures come out
+    /// orientation-ambiguous — gravity is along the lens, so "up" can't be inferred).
+    /// Re-renders the FULL-RES result to disk and re-presents it (re-saveable).
+    func rotateResult(_ quarters: Int) {
+        guard let url = resultURL,
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil),
+              let rotated = Self.rotateCG(cg, quarters: quarters) else { return }
+        let dest = workDir.appendingPathComponent("rotated-\(UUID().uuidString).png")
+        #if os(iOS)
+        guard let data = UIImage(cgImage: rotated).pngData() else { return }
+        #else
+        let rep = NSBitmapImageRep(cgImage: rotated)
+        guard let data = rep.representation(using: .png, properties: [:]) else { return }
+        #endif
+        guard (try? data.write(to: dest)) != nil else { return }
+        _ = presentResult(url: dest, size: CGSize(width: rotated.width, height: rotated.height))
+    }
+
+    /// Rotate a CGImage by `quarters` × 90° clockwise (1 = 90° CW). Buffer is top-down.
+    private static func rotateCG(_ cg: CGImage, quarters: Int) -> CGImage? {
+        let q = ((quarters % 4) + 4) % 4
+        if q == 0 { return cg }
+        let w = cg.width, h = cg.height
+        let swap = (q == 1 || q == 3)
+        let ow = swap ? h : w, oh = swap ? w : h
+        let bmp = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(data: nil, width: ow, height: oh, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bmp) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: CGFloat(ow) / 2, y: CGFloat(oh) / 2)
+        ctx.rotate(by: -CGFloat(q) * .pi / 2)
+        ctx.translateBy(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2)
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
     }
 
     /// Discard edits and go back to the original stitch — works even after applying.
