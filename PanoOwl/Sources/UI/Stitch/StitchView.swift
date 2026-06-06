@@ -92,9 +92,12 @@ struct StitchView: View {
                 }
                 .onChange(of: videoItem) { _, item in
                     guard let item else { return }
+                    model.beginVideoImport()   // show the loader NOW — the copy below can take seconds
                     Task {
                         if let movie = try? await item.loadTransferable(type: Movie.self) {
                             await model.stitchFromVideo(movie.url, using: engine)
+                        } else {
+                            model.fail("Couldn't read that video file.")
                         }
                         videoItem = nil
                     }

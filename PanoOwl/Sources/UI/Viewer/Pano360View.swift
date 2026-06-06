@@ -5,22 +5,32 @@ import PanoCore
 import CoreMotion
 #endif
 
-/// Immersive equirectangular viewer: maps the panorama onto the inside of a
-/// sphere with the camera at the centre, so dragging (or, on iOS, moving the
-/// device) looks around the scene. Works for full 360 and partial bands.
+/// Immersive equirectangular viewer: maps the panorama onto the inside of a sphere
+/// with the camera at the centre. Drag to look around ("grab the world" — drag the
+/// scene the way you'd push the image), or use the gyro on iOS. Camera control is
+/// hand-driven (SceneKit's built-in orbit feels inverted from inside a sphere).
 struct Pano360View: View {
     let image: PlatformImage
     let title: String
-    /// Initial downward look (degrees) — handy for equatorial-band panos whose
-    /// content sits below the equator. 0 = look at the horizon.
     var initialPitchDegrees: Double = 0
     @Environment(\.dismiss) private var dismiss
     @State private var useGyro = false
+    @State private var yaw = 0.0
+    @State private var pitch = 0.0
+    @GestureState private var dragYaw = 0.0
+    @GestureState private var dragPitch = 0.0
+
+    private let sensitivity = 0.005   // rad per point
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            SphereSceneView(image: image, useGyro: useGyro, initialPitch: initialPitchDegrees)
+            SphereSceneView(image: image,
+                            yaw: yaw + dragYaw,
+                            pitch: clampPitch(pitch + dragPitch),
+                            useGyro: useGyro)
                 .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .gesture(lookGesture)
 
             HStack(spacing: 12) {
                 #if os(iOS)
@@ -30,8 +40,7 @@ struct Pano360View: View {
                 }
                 #endif
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .padding(10).background(.ultraThinMaterial, in: Circle())
+                    Image(systemName: "xmark").padding(10).background(.ultraThinMaterial, in: Circle())
                 }
             }
             .padding()
@@ -41,30 +50,48 @@ struct Pano360View: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .preferredColorScheme(.dark)
+        .onAppear { pitch = -initialPitchDegrees * .pi / 180 }
     }
+
+    /// Drag-to-look. Grab-the-world: drag right → scene moves right (you look left);
+    /// drag down → scene moves down (you look up). No-op while the gyro drives it.
+    private var lookGesture: some Gesture {
+        DragGesture()
+            .updating($dragYaw) { v, s, _ in if !useGyro { s = v.translation.width * sensitivity } }
+            .updating($dragPitch) { v, s, _ in if !useGyro { s = v.translation.height * sensitivity } }
+            .onEnded { v in
+                guard !useGyro else { return }
+                yaw += v.translation.width * sensitivity
+                pitch = clampPitch(pitch + v.translation.height * sensitivity)
+            }
+    }
+
+    private func clampPitch(_ p: Double) -> Double { max(-.pi / 2 + 0.01, min(.pi / 2 - 0.01, p)) }
 }
 
-/// SceneKit equirectangular sphere. UIKit/AppKit live in the app target; the
-/// package stays UI-free.
+/// SceneKit equirectangular sphere, camera at centre. Manual look (yaw/pitch) or gyro.
 private struct SphereSceneView: PlatformViewRepresentable {
     let image: PlatformImage
+    var yaw: Double = 0
+    var pitch: Double = 0
     let useGyro: Bool
-    var initialPitch: Double = 0
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     private func makeView(_ coordinator: Coordinator) -> SCNView {
         let view = SCNView()
         view.backgroundColor = .black
-        view.scene = coordinator.makeScene(image: image, initialPitch: initialPitch)
+        view.scene = coordinator.makeScene(image: image)
         view.pointOfView = coordinator.cameraNode
-        view.allowsCameraControl = true
+        view.allowsCameraControl = false      // we drive the camera ourselves
         view.antialiasingMode = .multisampling4X
         return view
     }
     private func update(_ view: SCNView, _ coordinator: Coordinator) {
-        view.allowsCameraControl = !useGyro
         coordinator.setGyro(useGyro)
+        if !useGyro {
+            coordinator.cameraNode.eulerAngles = SCNVector3(Float(pitch), Float(yaw), 0)
+        }
     }
 
     #if os(iOS)
@@ -83,7 +110,7 @@ private struct SphereSceneView: PlatformViewRepresentable {
         private let motion = CMMotionManager()
         #endif
 
-        func makeScene(image: PlatformImage, initialPitch: Double = 0) -> SCNScene {
+        func makeScene(image: PlatformImage) -> SCNScene {
             let scene = SCNScene()
             let sphere = SCNSphere(radius: 10)
             sphere.segmentCount = 96
@@ -97,10 +124,9 @@ private struct SphereSceneView: PlatformViewRepresentable {
             scene.rootNode.addChildNode(node)
 
             let camera = SCNCamera()
-            camera.fieldOfView = 80
+            camera.fieldOfView = 75
             cameraNode.camera = camera
             cameraNode.position = SCNVector3Zero
-            cameraNode.eulerAngles = SCNVector3(Float(-initialPitch * .pi / 180), 0, 0)
             scene.rootNode.addChildNode(cameraNode)
             return scene
         }
@@ -112,8 +138,9 @@ private struct SphereSceneView: PlatformViewRepresentable {
                 motion.deviceMotionUpdateInterval = 1.0 / 60.0
                 motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] m, _ in
                     guard let self, let a = m?.attitude else { return }
-                    self.cameraNode.eulerAngles = SCNVector3(Float(a.pitch - .pi / 2),
-                                                             Float(a.yaw), Float(a.roll))
+                    // Hold the phone up to look around: pitch − 90° puts the horizon at
+                    // eye level; yaw turns you; roll lets you tilt your head.
+                    self.cameraNode.eulerAngles = SCNVector3(Float(a.pitch - .pi / 2), Float(a.yaw), Float(a.roll))
                 }
             } else if motion.isDeviceMotionActive {
                 motion.stopDeviceMotionUpdates()

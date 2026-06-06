@@ -1,5 +1,7 @@
 import Testing
+import Foundation
 import CoreImage
+import CoreGraphics
 @testable import PanoCore
 
 struct CorrectionTests {
@@ -60,6 +62,35 @@ struct CorrectionTests {
         var full = PanoCorrection(); full.reorientYaw = 360
         let r = EquirectReorient.rotation(yawDeg: 360, pitchDeg: 0, rollDeg: 0)
         #expect(abs(r.columns.0.x - 1) < 1e-6)   // cos(360°) ≈ 1
+    }
+
+    @Test("Reorient does not vertically flip (top stays on top under yaw)")
+    func reorientNoFlip() {
+        let w = 32, h = 16, bpr = w * 4
+        let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let space = CGColorSpaceCreateDeviceRGB()
+        // Top-down buffer: top half red, bottom half blue.
+        var buf = [UInt8](repeating: 0, count: bpr * h)
+        for y in 0..<h { for x in 0..<w {
+            let o = (y * w + x) * 4
+            if y < h / 2 { buf[o] = 255; buf[o + 3] = 255 } else { buf[o + 2] = 255; buf[o + 3] = 255 }
+        } }
+        let prov = CGDataProvider(data: Data(buf) as CFData)!
+        let cg = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bpr,
+                         space: space, bitmapInfo: CGBitmapInfo(rawValue: bitmap), provider: prov,
+                         decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        var c = PanoCorrection(); c.reorientYaw = 30   // pure horizontal spin: vertical stays put
+        let out = c.reorient(cg)
+
+        // Read back top-down.
+        var rb = [UInt8](repeating: 0, count: bpr * h)
+        let rctx = CGContext(data: &rb, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
+                             space: space, bitmapInfo: bitmap)!
+        rctx.translateBy(x: 0, y: CGFloat(h)); rctx.scaleBy(x: 1, y: -1)
+        rctx.draw(out, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let topO = (2 * w + w / 2) * 4, botO = ((h - 3) * w + w / 2) * 4
+        #expect(rb[topO] > rb[topO + 2], "top must stay RED (r=\(rb[topO]) b=\(rb[topO + 2])) — flipped if blue")
+        #expect(rb[botO + 2] > rb[botO], "bottom must stay BLUE")
     }
 
     @Test("Largest inscribed rectangle finds the biggest valid box")

@@ -47,6 +47,10 @@ public enum EquirectReorient {
         let Rt = rotation(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg).transpose
         var dst = [UInt8](repeating: 0, count: bytesPerRow * h)
 
+        // Precompute per-column longitude sin/cos (constant across rows).
+        var sinLon = [Double](repeating: 0, count: w), cosLon = [Double](repeating: 0, count: w)
+        for x in 0..<w { let lon = (Double(x) + 0.5) / Double(w) * 2 * .pi - .pi; sinLon[x] = sin(lon); cosLon[x] = cos(lon) }
+
         src.withUnsafeBufferPointer { sp in
             dst.withUnsafeMutableBufferPointer { dp in
                 let s = sp.baseAddress!, d = dp.baseAddress!
@@ -54,16 +58,13 @@ public enum EquirectReorient {
                     let lat = .pi / 2 - (Double(y) + 0.5) / Double(h) * .pi
                     let cosLat = cos(lat), sinLat = sin(lat)
                     for x in 0..<w {
-                        let lon = (Double(x) + 0.5) / Double(w) * 2 * .pi - .pi
-                        let dir = SIMD3(cosLat * sin(lon), sinLat, cosLat * cos(lon))
+                        let dir = SIMD3(cosLat * sinLon[x], sinLat, cosLat * cosLon[x])
                         let sdir = Rt * dir
                         let slon = atan2(sdir.x, sdir.z)
                         let slat = asin(max(-1, min(1, sdir.y)))
                         var u = (slon + .pi) / (2 * .pi) * Double(w) - 0.5
-                        var v = (.pi / 2 - slat) / .pi * Double(h) - 0.5
+                        let v = max(0, min(Double(h) - 1, (.pi / 2 - slat) / .pi * Double(h) - 0.5))
                         u = u.truncatingRemainder(dividingBy: Double(w)); if u < 0 { u += Double(w) }
-                        v = max(0, min(Double(h) - 1, v))
-                        // Bilinear (wrap u, clamp v).
                         let x0 = Int(u), y0 = Int(v)
                         let x1 = (x0 + 1) % w, y1 = min(h - 1, y0 + 1)
                         let fx = u - Double(x0), fy = v - Double(y0)
@@ -79,10 +80,12 @@ public enum EquirectReorient {
             }
         }
 
-        return dst.withUnsafeMutableBytes { raw -> CGImage? in
-            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8,
-                                      bytesPerRow: bytesPerRow, space: space, bitmapInfo: bitmap) else { return nil }
-            return ctx.makeImage()
-        }
+        // Build the result via a TOP-DOWN CGImage(provider:) — `dst` is filled row 0 =
+        // top, but CGContext.makeImage() reads bottom-up (which vertically flipped it).
+        guard let provider = CGDataProvider(data: Data(dst) as CFData) else { return cg }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: bytesPerRow, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: bitmap), provider: provider,
+                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 }

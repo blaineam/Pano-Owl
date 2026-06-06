@@ -4,6 +4,9 @@ import simd
 import PanoTypes
 import PanoMetal
 import CVBridge
+#if canImport(os)
+import os
+#endif
 
 /// Orchestrates the hybrid pipeline for one job:
 ///   register (reduced res) → warp at FULL res to per-source footprints →
@@ -242,11 +245,18 @@ public struct Stitcher: Sendable {
 
     /// True when warped footprints + the output canvas fit the in-memory budget, so
     /// the compositor can keep everything in RAM and write only the final image.
+    /// The budget is capped by **actually-available** memory (queried live) so a
+    /// many-frame video stitch can't over-commit and get jetsam-killed.
     private func fitsInMemory(footprints: [(x: Int, y: Int, w: Int, h: Int)],
                               canvasW: Int, canvasH: Int) -> Bool {
         let fpBytes = footprints.reduce(0) { $0 + $1.w * $1.h * 8 }
         let canvasBytes = canvasW * canvasH * 8
-        return (fpBytes + canvasBytes) <= inMemoryBudgetBytes
+        var budget = inMemoryBudgetBytes
+        #if os(iOS)
+        let avail = Int(os_proc_available_memory())   // remaining before jetsam (iOS only)
+        if avail > 0 { budget = min(budget, Int(Double(avail) * 0.5)) }   // leave headroom for GPU + the rest
+        #endif
+        return (fpBytes + canvasBytes) <= budget
     }
 
     // MARK: - Projection footprints (equirectangular / cylindrical, out-of-core)

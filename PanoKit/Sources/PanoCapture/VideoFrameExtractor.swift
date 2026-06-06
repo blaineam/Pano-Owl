@@ -18,7 +18,7 @@ public struct VideoFrameExtractor: Sendable {
     ///   - directory: where extracted JPEGs are written.
     ///   - maxFrames: target number of keyframes (more overlap → better stitch).
     /// - Returns: URLs of the chosen frames, in time order.
-    public func extractFrames(from url: URL, into directory: URL, maxFrames: Int = 24) async throws -> [URL] {
+    public func extractFrames(from url: URL, into directory: URL, maxFrames: Int = 16) async throws -> [URL] {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration)
         guard duration.seconds > 0 else { throw ExtractError.noVideoTrack }
@@ -27,7 +27,10 @@ public struct VideoFrameExtractor: Sendable {
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        generator.maximumSize = CGSize(width: 4032, height: 4032)   // bound decode
+        // Bound per-frame decode. A multi-frame stitch's resolution comes from frame
+        // count × overlap, not 4K per frame — capping here keeps the warped footprints
+        // (held in RAM) small enough to avoid a memory jetsam on a video pano.
+        generator.maximumSize = CGSize(width: 2560, height: 2560)
 
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 

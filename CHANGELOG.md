@@ -144,6 +144,23 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Reorient flip, 360 viewer, video crash & freeze (round 11)
+- **360 Reorient no longer flips the image upside down.** The resampled buffer was
+  filled top-down but read back bottom-up (`CGContext.makeImage`), vertically
+  mirroring it. Now built via a top-down `CGImage(provider:)` (regression-tested).
+- **Reorient sliders are faster**: per-column longitude trig is precomputed and the
+  live editor preview is smaller — less CPU per drag.
+- **360 viewer fixed**: swipe was inverted in every direction (SceneKit's built-in
+  orbit feels backwards from inside a sphere). Camera is now hand-driven with
+  "grab-the-world" drag, and the gyro path is rebuilt — both work again.
+- **Video-to-pano no longer freezes silently on pick**: the loader shows immediately
+  while the system copies the file (which can take seconds).
+- **Video stitch crash (memory jetsam) fixed**: the crash log showed the app killed
+  as the largest process at ~1.5 GB — 24 video frames hold far more in-memory than a
+  photo stitch. Now: fewer keyframes (24→16), bounded per-frame decode (2560 px), and
+  the in-memory composite budget is capped by **live available memory**
+  (`os_proc_available_memory`) so a big video can't over-commit and get killed.
+
 ### Fix the real Save-to-Photos crash + a proper level (round 10)
 - **Save to Photos no longer crashes.** The crash report showed an `EXC_BREAKPOINT`
   Swift-concurrency trap: the `PHPhotoLibrary.performChanges` closure was main-actor

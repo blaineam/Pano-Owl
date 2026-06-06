@@ -17,7 +17,8 @@ final class CorrectionModel {
 
     init(image: PlatformImage) {
         fullImage = image
-        previewCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 1400) }
+        // Smaller preview keeps the CPU 360-reorient resample responsive while dragging.
+        previewCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 1000) }
         render()
     }
 

@@ -78,6 +78,11 @@ final class StitchModel {
         catch { phase = .failed(error.localizedDescription) }
     }
 
+    /// Show the loading state immediately when a video is picked (the system copies
+    /// the file before we even get a URL, which can take a few seconds).
+    func beginVideoImport() { phase = .preparing; didSave = false; resultImage = nil }
+    func fail(_ message: String) { phase = .failed(message) }
+
     /// Extract clean keyframes from a video, then stitch them.
     func stitchFromVideo(_ url: URL, using engine: PanoEngine) async {
         phase = .preparing; didSave = false; resultImage = nil
