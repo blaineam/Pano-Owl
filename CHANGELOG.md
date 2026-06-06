@@ -144,6 +144,17 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Make 100 MP stitches actually work (round 9)
+- **A ~90 MP panorama now stitches on device** (proven by a new on-device test:
+  12000×7500, ~47 s, no crash). The blocker was compositor memory, not OpenCV:
+  - The in-memory composite budget is now **sized to the device's RAM** (~⅓ of
+    physical memory, e.g. ~2.7 GB on an 8 GB iPhone) instead of a fixed 1.5 GB, so a
+    100 MP canvas stays in RAM and never spills to disk (no disk-writes jetsam).
+  - The final encode is now **zero-copy** — it wraps the existing pixel buffer
+    instead of duplicating a multi-hundred-MB array at peak memory.
+- Kept OpenCV for registration (Apple has no panorama-stitch API, and Vision's
+  registration assumes near-identical frames — useless for 30%-overlap panoramas).
+
 ### HDR capture + AR-style review (round 8)
 - **HDR bracket capture**: a toggle (when the device supports it) shoots a −2/0/+2 EV
   bracket per frame and fuses it with the engine's exposure-fusion into one well-

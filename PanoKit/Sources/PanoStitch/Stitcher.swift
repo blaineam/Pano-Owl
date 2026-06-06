@@ -32,7 +32,10 @@ public struct Stitcher: Sendable {
     /// when (footprints + canvas) bytes fit this budget — so a large stitch writes
     /// only the final image and never trips the iOS disk-writes jetsam. Above it, the
     /// disk-streaming out-of-core path handles arbitrarily large (gigapixel) canvases.
-    public var inMemoryBudgetBytes: Int = 1_500_000_000
+    /// Sized to the device: ~⅓ of physical RAM (e.g. ~2.7 GB on an 8 GB iPhone), which
+    /// comfortably covers a 100+ MP panorama in memory.
+    public var inMemoryBudgetBytes: Int =
+        max(800_000_000, Int(ProcessInfo.processInfo.physicalMemory / 3))
     /// Out-of-core compositor tile size + warp chunk size (peak RAM ∝ these²,
     /// independent of panorama resolution). Bigger tiles → far fewer per-tile
     /// allocate/dispatch/readback round-trips, which dominated compose time.

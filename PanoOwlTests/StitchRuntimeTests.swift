@@ -170,6 +170,68 @@ struct StitchRuntimeTests {
         return ctx.makeImage()!
     }
 
+    /// Proves a LARGE (~90 MP) panorama actually composites on device — the case the
+    /// out-of-core compositor must handle without an OOM/disk-writes kill. Splits a
+    /// big textured image into overlapping halves and reconstructs it.
+    @Test("iOS runtime: a ~90 MP panorama stitches without crashing")
+    func runtimeLargeCanvas() async throws {
+        let engine = PanoEngine()
+        guard engine.isEngineOnline else { return }
+        let fullW = 12000, fullH = 7500          // ≈ 90 megapixels
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lURL = dir.appendingPathComponent("l.png"), rURL = dir.appendingPathComponent("r.png")
+
+        // Generate + write the halves in their own scope so the big source CGImages
+        // are released BEFORE stitching (a real capture has frames on disk, not a
+        // 90 MP image resident in RAM) — isolates the engine's true peak memory.
+        try autoreleasepool {
+            let original = Self.densePattern(fullW, fullH)
+            let halfW = (fullW + 2600) / 2
+            let left = original.cropping(to: CGRect(x: 0, y: 0, width: halfW, height: fullH))!
+            let right = original.cropping(to: CGRect(x: fullW - halfW, y: 0, width: halfW, height: fullH))!
+            try Self.write(left, lURL); try Self.write(right, rURL)
+        }
+
+        let req = StitchRequest(images: [PanoSourceImage(url: lURL), PanoSourceImage(url: rURL)],
+                                options: StitchOptions(projection: .planar, geometry: .planar, bitDepth: .eight),
+                                outputDirectory: dir.appendingPathComponent("out"))
+        let t0 = Date()
+        let results = try await engine.stitch(req)
+        let elapsed = Date().timeIntervalSince(t0)
+        let r = try #require(results.first)
+        #expect(r.pixelWidth > 9000, "wide \(r.pixelWidth)x\(r.pixelHeight)")
+        #expect(Int(r.pixelWidth) * Int(r.pixelHeight) > 50_000_000, "should be tens of MP")
+        #expect(FileManager.default.fileExists(atPath: r.outputURL.path), "output written")
+        #expect(elapsed < 120, "took \(elapsed)s")
+    }
+
+    /// A dense pattern (gradient + fine grid + many blobs) so registration finds
+    /// plenty of features even after the big image is downscaled for matching.
+    static func densePattern(_ w: Int, _ h: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                              colors: [CGColor(red: 0.15, green: 0.2, blue: 0.3, alpha: 1),
+                                       CGColor(red: 0.4, green: 0.3, blue: 0.2, alpha: 1)] as CFArray,
+                              locations: [0, 1])!
+        ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: w, y: h), options: [])
+        ctx.setStrokeColor(CGColor(gray: 0.85, alpha: 0.5)); ctx.setLineWidth(2)
+        let step = max(40, w / 200)
+        for x in stride(from: 0, to: w, by: step) { ctx.move(to: CGPoint(x: x, y: 0)); ctx.addLine(to: CGPoint(x: x, y: h)) }
+        for y in stride(from: 0, to: h, by: step) { ctx.move(to: CGPoint(x: 0, y: y)); ctx.addLine(to: CGPoint(x: w, y: y)) }
+        ctx.strokePath()
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func rnd() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(UInt64(1) << 53) }
+        for _ in 0..<2000 {
+            ctx.setFillColor(CGColor(red: rnd(), green: rnd(), blue: rnd(), alpha: 1))
+            ctx.fillEllipse(in: CGRect(x: rnd() * Double(w), y: rnd() * Double(h), width: 10 + rnd() * 30, height: 10 + rnd() * 30))
+        }
+        return ctx.makeImage()!
+    }
+
     static func equirect(_ w: Int, _ h: Int) -> [UInt8] {
         var px = [UInt8](repeating: 0, count: w * h * 4)
         var seed: UInt64 = 0xD1B54A32D192ED03

@@ -308,9 +308,14 @@ struct OutOfCoreCompositor {
     }
 
     private func encodeRaw(data: [UInt8], width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
-        let cfData = Data(data) as CFData
-        guard let provider = CGDataProvider(data: cfData) else { throw CompError.io("provider") }
-        try encode(provider: provider, width: width, height: height, to: url, bitDepth: bitDepth)
+        // Zero-copy: wrap the existing buffer (no second multi-hundred-MB allocation
+        // at peak memory). The buffer outlives the synchronous encode.
+        try data.withUnsafeBytes { raw in
+            let base = raw.bindMemory(to: UInt8.self).baseAddress
+            guard let cf = CFDataCreateWithBytesNoCopy(nil, base, raw.count, kCFAllocatorNull),
+                  let provider = CGDataProvider(data: cf) else { throw CompError.io("provider") }
+            try encode(provider: provider, width: width, height: height, to: url, bitDepth: bitDepth)
+        }
     }
 
     private func encode(provider: CGDataProvider, width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
