@@ -125,8 +125,15 @@ public struct Stitcher: Sendable {
         compositor.tileSize = compositorTileSize
         compositor.chunkSize = warpChunkSize
 
+        // Spherical, cylindrical AND planar all prefer the bundle-adjusted camera
+        // geometry (a common warp surface) when it's available — planar via OpenCV's
+        // PlaneWarper. Only fall back to the pairwise-homography chain (composePlanar)
+        // for affine/scanner captures that have no recovered camera geometry. Routing
+        // planar here is what fixes "planar ghosts but spherical aligns": both now use
+        // the same globally-consistent cameras instead of a drifting homography chain.
         let wantsProjection = request.options.projection == .spherical
                            || request.options.projection == .cylindrical
+                           || request.options.projection == .planar
         let outURL = request.outputDirectory.appendingPathComponent(
             "Panorama-\(Int(Date().timeIntervalSince1970)).\(request.options.bitDepth == .sixteen ? "png" : "heic")")
 
@@ -135,7 +142,13 @@ public struct Stitcher: Sendable {
         let budget = cacheBudget()
         _ = workDir   // no per-source scratch files anymore — streaming writes only the output
 
-        if wantsProjection, let reg = registration, reg.hasCameraGeometry,
+        // Planar uses OpenCV's PlaneWarper (CPU maps), which diverge for wide pans —
+        // only take that path when the view spread is sane; otherwise the homography
+        // chain (Metal-warped, memory-bounded) handles it without exploding.
+        let planarSafe = request.options.projection != .planar
+            || (registration.map { reg in Self.maxViewAngle(usedIdx.map { reg.cameras[$0] }) <= .pi / 2 } ?? false)
+
+        if wantsProjection, planarSafe, let reg = registration, reg.hasCameraGeometry,
            let r = try? composeProjection(ctx: ctx, ingest: ingest, compositor: &compositor,
                                           urls: usedIdx.map { urls[$0] },
                                           cameras: usedIdx.map { reg.cameras[$0] },
@@ -272,8 +285,12 @@ public struct Stitcher: Sendable {
             CVBackend.CVCamera(focal: c.focal * fScale, aspect: c.aspect,
                                ppx: c.ppx * fScale, ppy: c.ppy * fScale, R: c.R, valid: c.valid)
         }
-        let proj: pano_projection_t = projection == .spherical ? PANO_PROJECTION_SPHERICAL
-                                                               : PANO_PROJECTION_CYLINDRICAL
+        let proj: pano_projection_t
+        switch projection {
+        case .spherical:   proj = PANO_PROJECTION_SPHERICAL
+        case .cylindrical: proj = PANO_PROJECTION_CYLINDRICAL
+        default:           proj = PANO_PROJECTION_PLANAR   // bundle-adjusted PlaneWarper
+        }
         var scale = rawScale * fScale
 
         // Per-source bounding boxes (one map at a time, discarded) → canvas size.
@@ -335,6 +352,25 @@ public struct Stitcher: Sendable {
 
     private func scaleMat(_ s: Float) -> simd_float3x3 {
         simd_float3x3(SIMD3(s, 0, 0), SIMD3(0, s, 0), SIMD3(0, 0, 1))
+    }
+
+    /// Largest angle (radians) between any two cameras' optical axes — how wide the
+    /// pan spreads. Used to keep the (divergent) planar PlaneWarper off near-360 sets.
+    static func maxViewAngle(_ cameras: [CVBackend.CVCamera]) -> Double {
+        let axes: [SIMD3<Double>] = cameras.filter { $0.valid && $0.R.count == 9 }.map { c in
+            // Optical axis = R · (0,0,1) → third column of the row-major R.
+            let v = SIMD3(c.R[2], c.R[5], c.R[8])
+            let n = simd_length(v)
+            return n > 0 ? v / n : SIMD3(0, 0, 1)
+        }
+        guard axes.count > 1 else { return 0 }
+        var maxAngle = 0.0
+        for i in 0..<axes.count {
+            for j in (i + 1)..<axes.count {
+                maxAngle = max(maxAngle, acos(max(-1, min(1, simd_dot(axes[i], axes[j])))))
+            }
+        }
+        return maxAngle
     }
 
     private func cornerBBox(_ H: simd_float3x3, _ w: Int, _ h: Int) -> (x: Int, y: Int, w: Int, h: Int) {

@@ -190,21 +190,22 @@ private struct AssetThumb: View {
     @State private var image: PlatformImage?
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10).fill(.ultraThinMaterial)
-            if let image {
-                Image(platformImage: image).resizable().scaledToFill()
-            } else {
-                Image(systemName: "photo.stack").foregroundStyle(.secondary)
+        // A uniform 4:3 cell: the background defines the cell size from the column
+        // width; the thumbnail fills it and is clipped to the rounded rect. Every cell
+        // is the same shape with the same insets, so the grid spacing is even.
+        RoundedRectangle(cornerRadius: 10)
+            .fill(.ultraThinMaterial)
+            .aspectRatio(4.0 / 3.0, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(platformImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "photo.stack").foregroundStyle(.secondary)
+                }
             }
-        }
-        // Fill the full grid-column width so wide panorama thumbnails can't overflow
-        // into the neighbouring cell's gap (which collapsed the horizontal spacing).
-        .frame(maxWidth: .infinity)
-        .frame(height: 96)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
-        .task(id: id) { image = await model.thumbnail(id, side: 150) }
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .task(id: id) { image = await model.thumbnail(id, side: 300) }
     }
 }
 

@@ -47,6 +47,40 @@ struct RealSampleHarness {
         #expect(!results.isEmpty)
     }
 
+    @Test("Stitch a narrow subset in PLANAR (exercises the PlaneWarper camera path)")
+    func planar() async throws {
+        let fm = FileManager.default
+        guard ProcessInfo.processInfo.environment["POPPY_HARNESS"] == "1",
+              fm.fileExists(atPath: Self.poppyDir), Stitcher.isOnline else {
+            print("PLANAR: set POPPY_HARNESS=1 + provide samples — skipping"); return
+        }
+        // A narrow pan (first few frames) so planar projection is well-conditioned.
+        let urls = Array((try fm.contentsOfDirectory(atPath: Self.poppyDir))
+            .filter { $0.lowercased().hasSuffix(".jpeg") || $0.lowercased().hasSuffix(".jpg") }
+            .sorted()
+            .map { URL(fileURLWithPath: Self.poppyDir).appendingPathComponent($0) }
+            .prefix(5))
+        print("PLANAR: \(urls.count) photos")
+
+        let engine = PanoEngine()
+        let out = fm.temporaryDirectory.appendingPathComponent("planar-out-\(UUID().uuidString)")
+        let req = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
+                                options: StitchOptions(projection: .planar, geometry: .rotational, bitDepth: .eight),
+                                outputDirectory: out)
+        let results = try await engine.stitch(req) { p in
+            if p.fraction == 0 || Int(p.fraction * 10) != Int((p.fraction - 0.01) * 10) {
+                print("  [\(Int(p.fraction * 100))%] \(p.detail ?? p.stage.rawValue)")
+            }
+        }
+        for (i, r) in results.enumerated() {
+            print("  PLANAR pano \(i): \(r.pixelWidth)×\(r.pixelHeight) (\(String(format: "%.1f", Double(r.pixelWidth * r.pixelHeight) / 1e6)) MP) from \(r.sourceImageIndices.count) frames")
+            let dest = URL(fileURLWithPath: "/tmp/planar-result\(i).png")
+            try? fm.removeItem(at: dest); try? fm.copyItem(at: r.outputURL, to: dest)
+            print("  -> /tmp/planar-result\(i).png")
+        }
+        #expect(!results.isEmpty)
+    }
+
     @Test("Stitch the poppy sample photos (real data)")
     func poppy() async throws {
         let fm = FileManager.default
