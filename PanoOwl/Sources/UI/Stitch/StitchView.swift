@@ -177,13 +177,11 @@ struct StitchView: View {
                 Picker("Projection", selection: $model.options.projection) {
                     ForEach(PanoProjection.allCases, id: \.self) { Text($0.displayName).tag($0) }
                 }.pickerStyle(.segmented)
+                Text("Planar = flat mosaic · Cylindrical = wide pan · Spherical = 360.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
-            VStack(alignment: .leading) {
-                Text("Capture Type").font(.subheadline.bold())
-                Picker("Capture", selection: $model.options.geometry) {
-                    ForEach(CaptureGeometry.allCases, id: \.self) { Text($0.displayName).tag($0) }
-                }.pickerStyle(.segmented)
-            }
+            // (Capture-type/geometry is chosen automatically — registration is rotational
+            // for pans, with an affine fallback — so "planar" only appears once, here.)
             Toggle("Auto-crop edges", isOn: $model.options.autoCrop)
             Toggle("Reduce ghosting (moving objects)", isOn: $model.options.deghost)
             Toggle("Detect multiple panoramas", isOn: $model.options.detectMultiplePanoramas)
@@ -195,15 +193,18 @@ struct StitchView: View {
     // MARK: - Progress / result / failure
 
     private func progressView(stage: String, fraction: Double) -> some View {
-        OwlProgressView(fraction: fraction, stage: stage)
-            .overlay(alignment: .bottom) {
-                Button(role: .destructive) { model.cancelStitch() } label: {
-                    Label("Abort Stitch", systemImage: "xmark.circle.fill")
-                        .padding(.vertical, 10).padding(.horizontal, 22)
-                }
-                .buttonStyle(.borderedProminent).tint(.red)
-                .padding(.bottom, 44)
+        // Owl + progress centred; Abort pinned to the bottom of the SCREEN so it never
+        // collides with the animation or the status text.
+        ZStack(alignment: .bottom) {
+            OwlProgressView(fraction: fraction, stage: stage)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Button(role: .destructive) { model.cancelStitch() } label: {
+                Label("Abort Stitch", systemImage: "xmark.circle.fill")
+                    .padding(.vertical, 10).padding(.horizontal, 22)
             }
+            .buttonStyle(.borderedProminent).tint(.red)
+            .padding(.bottom, 28)
+        }
     }
 
     private var resultView: some View {

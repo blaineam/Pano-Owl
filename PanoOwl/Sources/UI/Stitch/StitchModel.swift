@@ -43,6 +43,9 @@ final class StitchModel {
     /// Cache of each projection's rendered result (kept in tmp this session) so
     /// switching projection and back is instant instead of re-stitching.
     private var projectionCache: [PanoProjection: (url: URL, size: CGSize)] = [:]
+    /// What was on screen before a reproject started, so aborting a projection change
+    /// returns to that result instead of the "cancelled" screen (a fresh stitch has none).
+    private var preReprojectResult: (url: URL, size: CGSize, projection: PanoProjection)?
     /// Source frames of the last stitch, kept so the projection can be changed and
     /// re-rendered without re-importing the media.
     private(set) var sourceURLs: [URL] = []
@@ -168,12 +171,15 @@ final class StitchModel {
     /// re-import the photos or video.
     func reproject(to projection: PanoProjection, using engine: PanoEngine) async {
         guard sourceURLs.count >= 2 else { return }
+        // Remember the on-screen result so an abort can return to it.
+        let restore = resultURL.map { (url: $0, size: resultSize, projection: options.projection) }
         // Instant if we already rendered this projection this session.
         if let cached = projectionCache[projection] {
             options.projection = projection
             if presentResult(url: cached.url, size: cached.size, markOriginal: true) { phase = .done }
             return
         }
+        preReprojectResult = restore
         options.projection = projection
         // The source was a pan/sweep, so always register rotationally — this keeps planar
         // (and cylindrical) on the bundle-adjusted geometry that aligns cleanly rather
@@ -185,7 +191,7 @@ final class StitchModel {
 
     private func runStitch(urls: [URL], using engine: PanoEngine, fallback: Bool = false) async {
         sourceURLs = urls
-        if fallback { projectionCache.removeAll(); originalResultURL = nil }   // fresh import
+        if fallback { projectionCache.removeAll(); originalResultURL = nil; preReprojectResult = nil }   // fresh import
         // Try the chosen projection first; if `fallback` (initial photo/video import)
         // and it can't register or comes out empty, try the other projections before
         // giving up — a planar pan fails as spherical and vice-versa, so this stops
@@ -217,12 +223,22 @@ final class StitchModel {
                     options = opt   // reflect the projection that actually worked
                     projectionCache[opt.projection] = (first.outputURL, resultSize)
                     extraResultURLs = results.dropFirst().map(\.outputURL)
+                    preReprojectResult = nil
                     phase = .done
                     return
                 }
                 lastError = "empty"
             } catch is CancellationError {
-                phase = .cancelled   // user aborted — keep sourceURLs so they can retry
+                // Aborted. If this was a projection change, restore the prior result;
+                // otherwise show the Cancelled screen (sourceURLs kept so they can retry).
+                if let prev = preReprojectResult {
+                    options.projection = prev.projection
+                    _ = presentResult(url: prev.url, size: prev.size, markOriginal: true)
+                    phase = .done
+                } else {
+                    phase = .cancelled
+                }
+                preReprojectResult = nil
                 return
             } catch let error as PanoError { lastError = error.description }
             catch { lastError = error.localizedDescription }

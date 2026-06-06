@@ -79,19 +79,14 @@ struct CaptureView: View {
         }
     }
 
+    /// The guide ring is driven by the SAME yaw/pitch the auto-capture trigger uses, so
+    /// when you bring it to the centre crosshair you ARE on target and it fires. It
+    /// snaps between grid cells as the contiguous (king-move) target selection advances.
     private func reticle(in size: CGSize) -> some View {
         let target = cam.aimTarget
-        // Project the target's WORLD direction into the current view (gimbal-free), so
-        // the ring sits exactly where the next frame belongs and stays put as you pan.
-        let placed = target.map {
-            screenOffset(cam.targetWorldDir(yawDegrees: $0.yawDegrees, pitchDegrees: $0.pitchDegrees), in: size)
-        }
-        // Clamp to the screen edge so an off-screen / behind-you target still points the way.
-        let raw = placed?.offset ?? .zero
-        let lim = min(size.width, size.height) * 0.42
-        let mag = max(hypot(raw.width, raw.height), 0.0001)
-        let scale = mag > lim ? lim / mag : 1
-        let offset = CGSize(width: raw.width * scale, height: raw.height * scale)
+        let nudge = target.map { cam.guidance.nudge(to: $0, yaw: cam.yaw, pitch: cam.pitch) } ?? (x: 0.0, y: 0.0)
+        // +x = target is to the right; pitch is negated so a higher target rings upward.
+        let offset = CGSize(width: nudge.x * size.width * 0.42, height: -nudge.y * size.height * 0.42)
         return ZStack {
             Circle().stroke(.white.opacity(0.5), lineWidth: 2).frame(width: 80, height: 80)   // center
             if target != nil {
@@ -104,32 +99,19 @@ struct CaptureView: View {
         }
     }
 
-    /// AR-style review: each captured frame floats at its real world capture direction
-    /// projected into the current view — so it stays pinned in space as you look
-    /// around (no drift when you tilt up/down), with a redo badge to retake a bad shot.
+    /// Captured frames float at their capture direction relative to where you're now
+    /// aiming (same yaw/pitch frame as the guide), with a redo badge to retake a shot.
     private func capturedFramesOverlay(in size: CGSize) -> some View {
-        ForEach(cam.captures) { f in
-            let p = screenOffset(f.worldDir, in: size)
-            if p.front, abs(p.offset.width) < size.width * 0.6, abs(p.offset.height) < size.height * 0.6 {
+        let denom = max(cam.guidance.plan.tolerance * 4, 1)
+        return ForEach(cam.captures) { f in
+            let nx = cam.guidance.wrapDegrees(f.yaw - cam.yaw) / denom
+            let ny = (cam.pitch - f.pitch) / denom   // raising the phone moves a lower frame down
+            if abs(nx) < 1.4, abs(ny) < 1.4 {
                 capturedThumb(f)
-                    .position(x: size.width / 2 + p.offset.width,
-                              y: size.height / 2 + p.offset.height)
+                    .position(x: size.width / 2 + nx * size.width * 0.42,
+                              y: size.height / 2 + ny * size.height * 0.42)
             }
         }
-    }
-
-    /// Perspective-project a world direction to a screen offset (points) from center.
-    /// `front` is false when the direction is behind the camera. Uses the lens vertical
-    /// FOV; horizontal FOV is derived from the view aspect (portrait aspect-fill).
-    private func screenOffset(_ world: SIMD3<Double>, in size: CGSize) -> (offset: CGSize, front: Bool) {
-        let d = cam.deviceDirection(forWorld: world)
-        let front = d.z < -1e-4
-        let z = front ? -d.z : 1e-4
-        let vf = tan(cam.verticalFOVDegrees * .pi / 180 / 2)
-        let hf = max(vf * Double(size.width / max(size.height, 1)), 1e-4)
-        let nx = (d.x / z) / hf
-        let ny = -(d.y / z) / vf
-        return (CGSize(width: nx * Double(size.width) / 2, height: ny * Double(size.height) / 2), front)
     }
 
     private func capturedThumb(_ f: CapturedFrame) -> some View {
