@@ -58,6 +58,9 @@ struct CaptureView: View {
     private var overlay: some View {
         GeometryReader { geo in
             ZStack {
+                // The whole capture grid, pinned in space (each uncaptured cell is a dot
+                // fixed at its world direction), then the active target ring on top.
+                gridDots(in: geo.size)
                 // Guidance reticle: center crosshair + the next target ring.
                 reticle(in: geo.size)
                 levelIndicator(in: geo.size)
@@ -71,6 +74,25 @@ struct CaptureView: View {
                 .padding()
 
                 if stitching { stitchingOverlay }
+            }
+        }
+    }
+
+    /// Every not-yet-captured grid cell as a small dot fixed at its world direction —
+    /// so the capture grid is visibly anchored in space and the guide "snaps" between
+    /// these points instead of floating freely. The active target gets the big ring.
+    private func gridDots(in size: CGSize) -> some View {
+        let targets = cam.guidance.plan.targets.filter {
+            !cam.guidance.isCaptured($0.id) && $0.id != cam.aimTargetID
+        }
+        return ForEach(targets, id: \.id) { t in
+            let p = screenOffset(cam.targetWorldDir(yawDegrees: t.yawDegrees, pitchDegrees: t.pitchDegrees), in: size)
+            if p.front, abs(p.offset.width) < size.width * 0.55, abs(p.offset.height) < size.height * 0.55 {
+                Circle()
+                    .fill(PanoTheme.accent.opacity(0.30))
+                    .frame(width: 16, height: 16)
+                    .overlay(Circle().stroke(.white.opacity(0.55), lineWidth: 1.5))
+                    .position(x: size.width / 2 + p.offset.width, y: size.height / 2 + p.offset.height)
             }
         }
     }

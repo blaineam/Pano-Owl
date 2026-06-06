@@ -20,7 +20,10 @@ struct LibraryView: View {
     @State private var showFiles = false
     @State private var loading = false
 
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 8)]
+    // Two even, flexible columns with explicit gaps — guarantees the same horizontal
+    // spacing as the vertical spacing (the adaptive grid was collapsing the gaps).
+    private let columns = [GridItem(.flexible(), spacing: 10),
+                           GridItem(.flexible(), spacing: 10)]
 
     var body: some View {
         NavigationStack {
@@ -52,13 +55,13 @@ struct LibraryView: View {
     private var content: some View {
         if model.authorized && !model.assetIDs.isEmpty {
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 8) {
+                LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(model.assetIDs, id: \.self) { id in
                         AssetThumb(id: id, model: model)
                             .onTapGesture { Task { await openAsset(id) } }
                     }
                 }
-                .padding(8)
+                .padding(10)
             }
         } else {
             ContentUnavailableView {
