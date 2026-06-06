@@ -105,6 +105,10 @@ public struct Stitcher: Sendable {
         }
         let usedIdx = (0..<regCGs.count).filter { validMask[$0] }
         guard !usedIdx.isEmpty else { throw PanoError.needMoreImages }
+        if ProcessInfo.processInfo.environment["POPPY_DEBUG"] == "1", let reg = registration {
+            let ang = Self.maxViewAngle(usedIdx.map { reg.cameras[$0] }) * 180 / .pi
+            print("DEBUG: proj=\(request.options.projection) geom=\(request.options.geometry) used=\(usedIdx.count)/\(regCGs.count) hasCamGeo=\(reg.hasCameraGeometry) maxViewAngle=\(String(format: "%.1f", ang))°")
+        }
 
         // 3) Full-res sizes + per-frame scale factor (full ÷ registration).
         var fullSizes: [(w: Int, h: Int)] = []
@@ -125,15 +129,19 @@ public struct Stitcher: Sendable {
         compositor.tileSize = compositorTileSize
         compositor.chunkSize = warpChunkSize
 
-        // Spherical, cylindrical AND planar all prefer the bundle-adjusted camera
-        // geometry (a common warp surface) when it's available — planar via OpenCV's
-        // PlaneWarper. Only fall back to the pairwise-homography chain (composePlanar)
-        // for affine/scanner captures that have no recovered camera geometry. Routing
-        // planar here is what fixes "planar ghosts but spherical aligns": both now use
-        // the same globally-consistent cameras instead of a drifting homography chain.
         let wantsProjection = request.options.projection == .spherical
                            || request.options.projection == .cylindrical
-                           || request.options.projection == .planar
+
+        // Planar mosaic: the chained pairwise homographies (cam.H) accumulate drift and
+        // ghost. When we have bundle-adjusted camera geometry, rebuild each frame's
+        // homography to a CENTRAL reference frame straight from the (drift-free, wave-
+        // corrected) rotations — a flat rectilinear pano that aligns as well as the
+        // spherical path, just projected onto a plane instead of a sphere. Falls back to
+        // the chained homographies for affine/scanner captures with no camera geometry.
+        var planarHomographies = homographies
+        if let reg = registration, reg.hasCameraGeometry {
+            planarHomographies = Self.absoluteHomographies(cameras: reg.cameras, valid: validMask)
+        }
         let outURL = request.outputDirectory.appendingPathComponent(
             "Panorama-\(Int(Date().timeIntervalSince1970)).\(request.options.bitDepth == .sixteen ? "png" : "heic")")
 
@@ -142,13 +150,7 @@ public struct Stitcher: Sendable {
         let budget = cacheBudget()
         _ = workDir   // no per-source scratch files anymore — streaming writes only the output
 
-        // Planar uses OpenCV's PlaneWarper (CPU maps), which diverge for wide pans —
-        // only take that path when the view spread is sane; otherwise the homography
-        // chain (Metal-warped, memory-bounded) handles it without exploding.
-        let planarSafe = request.options.projection != .planar
-            || (registration.map { reg in Self.maxViewAngle(usedIdx.map { reg.cameras[$0] }) <= .pi / 2 } ?? false)
-
-        if wantsProjection, planarSafe, let reg = registration, reg.hasCameraGeometry,
+        if wantsProjection, let reg = registration, reg.hasCameraGeometry,
            let r = try? composeProjection(ctx: ctx, ingest: ingest, compositor: &compositor,
                                           urls: usedIdx.map { urls[$0] },
                                           cameras: usedIdx.map { reg.cameras[$0] },
@@ -161,7 +163,7 @@ public struct Stitcher: Sendable {
         } else {
             let r = try composePlanar(ctx: ctx, ingest: ingest, compositor: &compositor,
                                       urls: usedIdx.map { urls[$0] },
-                                      homographies: usedIdx.map { homographies[$0] },
+                                      homographies: usedIdx.map { planarHomographies[$0] },
                                       fullSizes: fullSizes, fScales: fScales,
                                       deghost: request.options.deghost, bitDepth: request.options.bitDepth,
                                       texBudget: budget, outURL: outURL, report: report)
@@ -354,8 +356,45 @@ public struct Stitcher: Sendable {
         simd_float3x3(SIMD3(s, 0, 0), SIMD3(0, s, 0), SIMD3(0, 0, 1))
     }
 
+    /// Drift-free image→reference homographies for a flat (planar) mosaic, built from
+    /// the bundle-adjusted cameras: `H_i = K_ref · R_ref · R_iᵀ · K_i⁻¹`. The reference
+    /// is the most CENTRAL view (minimizes edge stretch). Invalid frames get identity.
+    /// Coordinates are in registration-image pixels, matching the chained homographies.
+    static func absoluteHomographies(cameras: [CVBackend.CVCamera], valid: [Bool]) -> [simd_float3x3] {
+        func K(_ c: CVBackend.CVCamera) -> simd_float3x3 {
+            let fy = Float(c.focal * (c.aspect > 0 ? c.aspect : 1))
+            return simd_float3x3(rows: [SIMD3(Float(c.focal), 0, Float(c.ppx)),
+                                        SIMD3(0, fy, Float(c.ppy)),
+                                        SIMD3(0, 0, 1)])
+        }
+        func Rm(_ c: CVBackend.CVCamera) -> simd_float3x3 {
+            let r = c.R
+            return simd_float3x3(rows: [SIMD3(Float(r[0]), Float(r[1]), Float(r[2])),
+                                        SIMD3(Float(r[3]), Float(r[4]), Float(r[5])),
+                                        SIMD3(Float(r[6]), Float(r[7]), Float(r[8]))])
+        }
+        let usable = cameras.indices.filter { valid[$0] && cameras[$0].valid && cameras[$0].focal > 0 && cameras[$0].R.count == 9 }
+        guard !usable.isEmpty else { return cameras.map { _ in matrix_identity_float3x3 } }
+        // Central reference = the view whose optical axis is closest to all the others.
+        let axes: [Int: SIMD3<Double>] = Dictionary(uniqueKeysWithValues: usable.map { i in
+            let v = SIMD3(cameras[i].R[2], cameras[i].R[5], cameras[i].R[8])
+            let n = simd_length(v); return (i, n > 0 ? v / n : SIMD3(0, 0, 1))
+        })
+        let refI = usable.min { a, b in
+            func worst(_ i: Int) -> Double { usable.map { acos(max(-1, min(1, simd_dot(axes[i]!, axes[$0]!)))) }.max() ?? 0 }
+            return worst(a) < worst(b)
+        }!
+        let Kref = K(cameras[refI]), RrefT = Rm(cameras[refI]).transpose
+        // OpenCV's projector maps a source pixel to a 3D ray as ray = R·K⁻¹·x, so the
+        // image-i → reference-image homography is  K_ref · R_refᵀ · R_i · K_i⁻¹.
+        return cameras.indices.map { i in
+            guard usable.contains(i) else { return matrix_identity_float3x3 }
+            return Kref * RrefT * Rm(cameras[i]) * K(cameras[i]).inverse
+        }
+    }
+
     /// Largest angle (radians) between any two cameras' optical axes — how wide the
-    /// pan spreads. Used to keep the (divergent) planar PlaneWarper off near-360 sets.
+    /// pan spreads.
     static func maxViewAngle(_ cameras: [CVBackend.CVCamera]) -> Double {
         let axes: [SIMD3<Double>] = cameras.filter { $0.valid && $0.R.count == 9 }.map { c in
             // Optical axis = R · (0,0,1) → third column of the row-major R.

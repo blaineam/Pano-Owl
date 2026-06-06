@@ -47,6 +47,33 @@ struct RealSampleHarness {
         #expect(!results.isEmpty)
     }
 
+    @Test("Stitch the sample VIDEO in planar + spherical (diagnose alignment)")
+    func videoPlanar() async throws {
+        let fm = FileManager.default
+        guard ProcessInfo.processInfo.environment["POPPY_HARNESS"] == "1",
+              fm.fileExists(atPath: Self.videoPath), Stitcher.isOnline else {
+            print("VIDEOPLANAR: set POPPY_HARNESS=1 + provide video — skipping"); return
+        }
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let frames = try await VideoFrameExtractor().extractFrames(
+            from: URL(fileURLWithPath: Self.videoPath), into: dir.appendingPathComponent("frames"))
+        print("VIDEOPLANAR: \(frames.count) keyframes")
+
+        let engine = PanoEngine()
+        for proj in [PanoProjection.planar, .spherical] as [PanoProjection] {
+            let out = dir.appendingPathComponent("out-\(proj)")
+            let req = StitchRequest(images: frames.map { PanoSourceImage(url: $0) },
+                                    options: StitchOptions(projection: proj, geometry: .rotational, bitDepth: .eight),
+                                    outputDirectory: out)
+            guard let r = (try? await engine.stitch(req) { _ in })?.first else { print("  \(proj): FAILED"); continue }
+            print("  \(proj): \(r.pixelWidth)×\(r.pixelHeight) from \(r.sourceImageIndices.count) frames")
+            let dest = URL(fileURLWithPath: "/tmp/video-\(proj).png")
+            try? fm.removeItem(at: dest); try? fm.copyItem(at: r.outputURL, to: dest)
+        }
+    }
+
     @Test("Stitch a narrow subset in PLANAR (exercises the PlaneWarper camera path)")
     func planar() async throws {
         let fm = FileManager.default
