@@ -33,6 +33,7 @@ final class CameraSession: NSObject, @unchecked Sendable {
                 session.addOutput(photoOutput)
                 photoOutput.maxPhotoQualityPrioritization = .quality
             }
+            applyMaxPhotoDimensions()   // capture at the sensor's full resolution (up to 48MP)
             session.commitConfiguration()
             session.startRunning()
             onReady(present, Double(device?.activeFormat.videoFieldOfView ?? 65))
@@ -44,8 +45,19 @@ final class CameraSession: NSObject, @unchecked Sendable {
         queue.async { [self] in
             session.beginConfiguration()
             if !addInput(type) { _ = addInput(.builtInWideAngleCamera) }
+            applyMaxPhotoDimensions()
             session.commitConfiguration()
             onReady(Double(device?.activeFormat.videoFieldOfView ?? 65))
+        }
+    }
+
+    /// Capture at the active format's maximum still resolution (up to 48MP on Pro
+    /// devices) so the stitched panorama keeps every available pixel.
+    private func applyMaxPhotoDimensions() {
+        guard #available(iOS 16.0, *), let dev = device else { return }
+        if let maxDim = dev.activeFormat.supportedMaxPhotoDimensions
+            .max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
+            photoOutput.maxPhotoDimensions = maxDim
         }
     }
 
@@ -54,6 +66,7 @@ final class CameraSession: NSObject, @unchecked Sendable {
             guard session.isRunning, !session.inputs.isEmpty else { onPhoto(nil, targetID); return }
             let settings = AVCapturePhotoSettings()
             settings.photoQualityPrioritization = .quality
+            if #available(iOS 16.0, *) { settings.maxPhotoDimensions = photoOutput.maxPhotoDimensions }
             let delegate = PhotoDelegate(targetID: targetID) { [weak self] data, tid in
                 onPhoto(data, tid)
                 self?.queue.async { self?.delegates.removeAll { $0.targetID == tid } }
