@@ -128,38 +128,31 @@ public struct Stitcher: Sendable {
 
         var sphere: PanoExporter.SphereInfo?
         var canvasW = 0, canvasH = 0
-        var footprints: [OutOfCoreCompositor.Footprint] = []
-        var inMemory = false
+        let budget = cacheBudget()
+        _ = workDir   // no per-source scratch files anymore — streaming writes only the output
 
         if wantsProjection, let reg = registration, reg.hasCameraGeometry,
-           let proj = try? projectionFootprints(ctx: ctx, ingest: ingest, compositor: compositor,
-                                                 urls: usedIdx.map { urls[$0] },
-                                                 cameras: usedIdx.map { reg.cameras[$0] },
-                                                 fullSizes: fullSizes, fScale: fScales.first ?? 1,
-                                                 projection: request.options.projection,
-                                                 rawScale: reg.warpedImageScale,
-                                                 deghost: request.options.deghost,
-                                                 workDir: workDir, report: report) {
-            footprints = proj.footprints; canvasW = proj.w; canvasH = proj.h
-            sphere = proj.sphere; inMemory = proj.inMemory
+           let r = try? composeProjection(ctx: ctx, ingest: ingest, compositor: &compositor,
+                                          urls: usedIdx.map { urls[$0] },
+                                          cameras: usedIdx.map { reg.cameras[$0] },
+                                          fullSizes: fullSizes, fScale: fScales.first ?? 1,
+                                          projection: request.options.projection,
+                                          rawScale: reg.warpedImageScale, deghost: request.options.deghost,
+                                          bitDepth: request.options.bitDepth, texBudget: budget, mapBudget: budget,
+                                          outURL: outURL, report: report) {
+            canvasW = r.w; canvasH = r.h; sphere = r.sphere
         } else {
-            let plan = try planarFootprints(ingest: ingest, compositor: compositor,
-                                            urls: usedIdx.map { urls[$0] },
-                                            homographies: usedIdx.map { homographies[$0] },
-                                            regSizes: usedIdx.map { (regCGs[$0].width, regCGs[$0].height) },
-                                            fullSizes: fullSizes, fScales: fScales,
-                                            deghost: request.options.deghost,
-                                            workDir: workDir, report: report)
-            footprints = plan.footprints; canvasW = plan.w; canvasH = plan.h; inMemory = plan.inMemory
+            let r = try composePlanar(ctx: ctx, ingest: ingest, compositor: &compositor,
+                                      urls: usedIdx.map { urls[$0] },
+                                      homographies: usedIdx.map { homographies[$0] },
+                                      fullSizes: fullSizes, fScales: fScales,
+                                      deghost: request.options.deghost, bitDepth: request.options.bitDepth,
+                                      texBudget: budget, outURL: outURL, report: report)
+            canvasW = r.w; canvasH = r.h
         }
 
-        guard canvasW > 0, canvasH > 0, !footprints.isEmpty else { throw PanoError.needMoreImages }
-
-        // Compose tile-by-tile (RAM-only when it fits the budget; else stream-encode).
-        report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
-        compositor.inMemory = inMemory
-        _ = try compositor.composite(footprints: footprints, canvasW: canvasW, canvasH: canvasH,
-                                     bitDepth: request.options.bitDepth, to: outURL)
+        guard canvasW > 0, canvasH > 0 else { throw PanoError.needMoreImages }
+        // composeProjection/composePlanar already streamed the panorama to outURL.
         if let sphere {
             try? PanoExporter.injectEquirectGPano(into: outURL, width: canvasW, height: canvasH,
                                                   sphere: sphere, heading: request.geoTag.headingDegrees)
@@ -188,23 +181,29 @@ public struct Stitcher: Sendable {
 
     // MARK: - Planar footprints (full-res homography, out-of-core)
 
-    private func planarFootprints(ingest: ImageIngest, compositor: OutOfCoreCompositor,
-                                  urls: [URL], homographies: [simd_float3x3],
-                                  regSizes: [(Int, Int)], fullSizes: [(w: Int, h: Int)],
-                                  fScales: [Double], deghost: Bool, workDir: URL,
-                                  report: (StitchProgress.Stage, Double, String?) -> Void)
-        throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int, inMemory: Bool) {
-        let exponent: Float = deghost ? 6 : 1
-        // Wide feather ramp (∝ frame size) so exposure differences cross-fade over a
-        // band instead of leaving a hard seam line.
-        let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
+    /// Per-cache RAM budget for the streaming compositor — bounded by live available
+    /// memory on device so the texture/map caches can't push the app into a jetsam.
+    private func cacheBudget() -> Int {
+        var b = inMemoryBudgetBytes / 3
+        #if os(iOS)
+        let avail = Int(os_proc_available_memory())
+        if avail > 0 { b = min(b, Int(Double(avail) * 0.25)) }
+        #endif
+        return max(150_000_000, b)
+    }
 
+    // MARK: - Planar compose (full-res homography, streamed)
+
+    private func composePlanar(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
+                               urls: [URL], homographies: [simd_float3x3], fullSizes: [(w: Int, h: Int)],
+                               fScales: [Double], deghost: Bool, bitDepth: BitDepth, texBudget: Int, outURL: URL,
+                               report: (StitchProgress.Stage, Double, String?) -> Void) throws -> (w: Int, h: Int) {
+        let exponent: Float = deghost ? 6 : 1
+        let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
         let fRef = fScales.first ?? 1
-        // Scale each registration homography into full-res reference coordinates.
         var fullH: [simd_float3x3] = (0..<urls.count).map { i in
             scaleMat(Float(fRef)) * homographies[i] * scaleMat(Float(1 / fScales[i]))
         }
-        // Per-source full-res footprint = bbox of warped corners.
         func bbox() -> (rects: [(x: Int, y: Int, w: Int, h: Int)], minX: Int, minY: Int, w: Int, h: Int) {
             let rects = (0..<urls.count).map { cornerBBox(fullH[$0], fullSizes[$0].w, fullSizes[$0].h) }
             let minX = rects.map(\.x).min()!, minY = rects.map(\.y).min()!
@@ -212,35 +211,31 @@ public struct Stitcher: Sendable {
             return (rects, minX, minY, maxX - minX, maxY - minY)
         }
         var b = bbox()
-        // Rotated views warped planarly (the fallback when camera geometry isn't
-        // recovered) can blow up to an absurd canvas via near-degenerate homographies.
-        // Bound it two ways without limiting legitimate large stitches: an absolute
-        // long-side cap, and a cap at a generous multiple of the total source area (a
-        // sane planar pano's canvas ≈ the un-overlapped source area, never 100×).
         let totalSrcArea = fullSizes.reduce(0) { $0 + $1.w * $1.h }
         var s = 1.0
         if max(b.w, b.h) > maxCanvasLongSide { s = min(s, Double(maxCanvasLongSide) / Double(max(b.w, b.h))) }
         if b.w * b.h > 24 * totalSrcArea { s = min(s, (Double(24 * totalSrcArea) / Double(b.w * b.h)).squareRoot()) }
-        if s < 1.0 {
-            fullH = fullH.map { scaleMat(Float(s)) * $0 }
-            b = bbox()
-        }
-        let rects = b.rects, minX = b.minX, minY = b.minY, canvasW = b.w, canvasH = b.h
+        if s < 1.0 { fullH = fullH.map { scaleMat(Float(s)) * $0 }; b = bbox() }
+        let minX = b.minX, minY = b.minY, canvasW = b.w, canvasH = b.h
+        let rects = b.rects.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
+        compositor.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
 
-        var c = compositor
-        c.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
-
-        var footprints: [OutOfCoreCompositor.Footprint] = []
-        for i in 0..<urls.count {
-            report(.warp, 0.4 + 0.35 * Double(i) / Double(urls.count), "Warping frame \(i + 1)/\(urls.count)")
-            let full = try ingest.loadFullTexture(url: urls[i], cap: fullFrameCap)
-            let fp = (x: rects[i].x - minX, y: rects[i].y - minY, w: rects[i].w, h: rects[i].h)
-            let tmp = workDir.appendingPathComponent("fp\(i).raw16")
-            footprints.append(try c.warpHomography(
-                source: full.texture, hInv: fullH[i].inverse, footprint: fp,
-                srcW: full.width, srcH: full.height, feather: feather, weightExponent: exponent, to: tmp))
+        let jobs = (0..<urls.count).map { i in
+            OutOfCoreCompositor.WarpJob(footprint: rects[i], index: i, srcW: fullSizes[i].w, srcH: fullSizes[i].h,
+                                        feather: feather, weightExponent: exponent, hInv: fullH[i].inverse,
+                                        canvasRefOrigin: SIMD2(Int32(minX), Int32(minY)))
         }
-        return (footprints, canvasW, canvasH, c.inMemory)
+        let cap = fullFrameCap
+        let loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
+            guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
+            return (f.texture, f.width, f.height)
+        }
+        report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
+        _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
+                                              textureBudget: texBudget, mapBudget: 0, loadTexture: loadTexture,
+                                              loadMap: nil, report: { f in report(.compose, 0.8 + 0.2 * f, nil) },
+                                              to: outURL)
+        return (canvasW, canvasH)
     }
 
     /// True when warped footprints + the output canvas fit the in-memory budget, so
@@ -259,18 +254,16 @@ public struct Stitcher: Sendable {
         return (fpBytes + canvasBytes) <= budget
     }
 
-    // MARK: - Projection footprints (equirectangular / cylindrical, out-of-core)
+    // MARK: - Projection compose (equirectangular / cylindrical, streamed)
 
-    private func projectionFootprints(ctx: MetalContext, ingest: ImageIngest, compositor: OutOfCoreCompositor,
-                                      urls: [URL], cameras: [CVBackend.CVCamera],
-                                      fullSizes: [(w: Int, h: Int)], fScale: Double,
-                                      projection: PanoProjection, rawScale: Double, deghost: Bool, workDir: URL,
-                                      report: (StitchProgress.Stage, Double, String?) -> Void)
-        throws -> (footprints: [OutOfCoreCompositor.Footprint], w: Int, h: Int,
-                   sphere: PanoExporter.SphereInfo?, inMemory: Bool)? {
+    private func composeProjection(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
+                                   urls: [URL], cameras: [CVBackend.CVCamera], fullSizes: [(w: Int, h: Int)],
+                                   fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
+                                   bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
+                                   report: (StitchProgress.Stage, Double, String?) -> Void)
+        throws -> (w: Int, h: Int, sphere: PanoExporter.SphereInfo?)? {
         let exponent: Float = deghost ? 6 : 1
         let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
-
         let fullCameras = cameras.map { c in
             CVBackend.CVCamera(focal: c.focal * fScale, aspect: c.aspect,
                                ppx: c.ppx * fScale, ppy: c.ppy * fScale, R: c.R, valid: c.valid)
@@ -279,9 +272,7 @@ public struct Stitcher: Sendable {
                                                                : PANO_PROJECTION_CYLINDRICAL
         var scale = rawScale * fScale
 
-        // Build warp maps ONE SOURCE AT A TIME — holding all sources' xmap/ymap at
-        // once is gigabytes for high-res photos (an instant jetsam on device).
-        // Pass 1: per-source bounding boxes only (discard the maps immediately).
+        // Per-source bounding boxes (one map at a time, discarded) → canvas size.
         func boundsPass(_ s: Double) -> (valid: [Int], corners: [(x: Int, y: Int, w: Int, h: Int)])? {
             var valid: [Int] = [], corners: [(x: Int, y: Int, w: Int, h: Int)] = []
             for i in 0..<urls.count {
@@ -299,7 +290,6 @@ public struct Stitcher: Sendable {
             let maxX = corners.map { $0.x + $0.w }.max()!, maxY = corners.map { $0.y + $0.h }.max()!
             return (minX, minY, maxX - minX, maxY - minY)
         }
-
         guard var b = boundsPass(scale) else { return nil }
         var cv = canvas(b.corners)
         if max(cv.w, cv.h) > maxCanvasLongSide {
@@ -308,29 +298,33 @@ public struct Stitcher: Sendable {
             b = b2; cv = canvas(b.corners)
         }
         let minX = cv.minX, minY = cv.minY, canvasW = cv.w, canvasH = cv.h
-
         let rects = b.corners.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
-        var c = compositor
-        c.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
+        compositor.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
 
-        // Pass 2: warp each source (rebuild its map, warp, free) — peak map RAM = 1 source.
-        var footprints: [OutOfCoreCompositor.Footprint] = []
-        for (n, i) in b.valid.enumerated() {
-            report(.warp, 0.4 + 0.35 * Double(n) / Double(b.valid.count), "Warping frame \(n + 1)/\(b.valid.count)")
-            try autoreleasepool {
-                guard let m = try CVBackend.buildWarpMaps(cameras: [fullCameras[i]], sizes: [fullSizes[i]],
-                                                          projection: proj, scale: scale).first, m.valid else { return }
-                let full = try ingest.loadFullTexture(url: urls[i], cap: fullFrameCap)
-                let fp = (x: m.cornerX - minX, y: m.cornerY - minY, w: m.mapW, h: m.mapH)
-                let tmp = workDir.appendingPathComponent("fp\(i).raw16")
-                footprints.append(try c.warpMaps(
-                    source: full.texture, xmap: m.xmap, ymap: m.ymap, footprint: fp,
-                    srcW: full.width, srcH: full.height, feather: feather, weightExponent: exponent, to: tmp))
-            }
+        // Each source warps directly into the output tiles it overlaps (no scratch).
+        let jobs = b.valid.enumerated().map { (n, i) in
+            OutOfCoreCompositor.WarpJob(footprint: rects[n], index: i, srcW: fullSizes[i].w, srcH: fullSizes[i].h,
+                                        feather: feather, weightExponent: exponent, hInv: nil, canvasRefOrigin: SIMD2(0, 0))
         }
+        let cap = fullFrameCap
+        let finalScale = scale
+        let loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
+            guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
+            return (f.texture, f.width, f.height)
+        }
+        let loadMap: (Int) -> (x: [Float], y: [Float])? = { idx in
+            guard let m = try? CVBackend.buildWarpMaps(cameras: [fullCameras[idx]], sizes: [fullSizes[idx]],
+                                                       projection: proj, scale: finalScale).first, m.valid else { return nil }
+            return (m.xmap, m.ymap)
+        }
+        report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
+        _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
+                                              textureBudget: texBudget, mapBudget: mapBudget, loadTexture: loadTexture,
+                                              loadMap: loadMap, report: { f in report(.compose, 0.8 + 0.2 * f, nil) },
+                                              to: outURL)
         let sphere = projection == .spherical
             ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil
-        return (footprints, canvasW, canvasH, sphere, c.inMemory)
+        return (canvasW, canvasH, sphere)
     }
 
     // MARK: - Helpers

@@ -41,6 +41,144 @@ struct OutOfCoreCompositor {
 
     enum CompError: Error { case io(String) }
 
+    // MARK: - Streaming compositor (no footprint scratch — bounded RAM AND disk)
+
+    /// One source's contribution: where it lands on the canvas + how to warp it.
+    struct WarpJob {
+        let footprint: (x: Int, y: Int, w: Int, h: Int)   // canvas coords (0-based)
+        let index: Int                                    // source index for the loaders
+        let srcW: Int, srcH: Int
+        let feather: Float, weightExponent: Float
+        let hInv: simd_float3x3?                          // planar (nil ⇒ projection via loadMap)
+        let canvasRefOrigin: SIMD2<Int32>                // planar: reference coord of canvas (0,0)
+    }
+
+    /// Composite by warping each source **directly into each output tile** — sources
+    /// are warped on demand from an LRU texture/map cache, and only the final image
+    /// touches disk. Peak RAM ≈ one tile + a few cached sources, independent of the
+    /// panorama's size; no per-source footprint scratch (which spilled gigabytes).
+    func compositeStreaming(jobs: [WarpJob], canvasW: Int, canvasH: Int, bitDepth: BitDepth,
+                            textureBudget: Int, mapBudget: Int,
+                            loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)?,
+                            loadMap: ((Int) -> (x: [Float], y: [Float])?)?,
+                            report: (Double) -> Void,
+                            to outputURL: URL) throws -> (w: Int, h: Int) {
+        let outRowBytes = canvasW * 8
+        var rawData = inMemory ? [UInt8](repeating: 0, count: outRowBytes * canvasH) : []
+        let rawURL = outputURL.deletingPathExtension().appendingPathExtension("raw16")
+        var outFH: FileHandle?
+        if !inMemory {
+            FileManager.default.createFile(atPath: rawURL.path, contents: nil)
+            guard let h = try? FileHandle(forWritingTo: rawURL) else { throw CompError.io("out open") }
+            try h.truncate(atOffset: UInt64(outRowBytes * canvasH)); outFH = h
+        }
+
+        let clear = try ctx.pipeline("clear_rgba")
+        let warpH = try ctx.pipeline("warp_accumulate_homography")
+        let warpM = try ctx.pipeline("warp_maps_accumulate")
+        let normalize = try ctx.pipeline("normalize_accum")
+
+        // LRU caches keyed by source index.
+        var texCache: [Int: (tex: MTLTexture, w: Int, h: Int, bytes: Int)] = [:]
+        var texOrder: [Int] = [], texBytes = 0
+        func texture(_ i: Int) -> (MTLTexture, Int, Int)? {
+            if let e = texCache[i] { texOrder.removeAll { $0 == i }; texOrder.append(i); return (e.tex, e.w, e.h) }
+            guard let l = loadTexture(i) else { return nil }
+            let bytes = l.width * l.height * 4
+            texCache[i] = (l.texture, l.width, l.height, bytes); texOrder.append(i); texBytes += bytes
+            while texBytes > textureBudget, texOrder.count > 1, let old = texOrder.first {
+                texOrder.removeFirst(); if let e = texCache.removeValue(forKey: old) { texBytes -= e.bytes }
+            }
+            return (l.texture, l.width, l.height)
+        }
+        var mapCache: [Int: (x: [Float], y: [Float], bytes: Int)] = [:]
+        var mapOrder: [Int] = [], mapBytes = 0
+        func map(_ i: Int) -> (x: [Float], y: [Float])? {
+            if let e = mapCache[i] { mapOrder.removeAll { $0 == i }; mapOrder.append(i); return (e.x, e.y) }
+            guard let m = loadMap?(i) else { return nil }
+            let bytes = m.x.count * 8
+            mapCache[i] = (m.x, m.y, bytes); mapOrder.append(i); mapBytes += bytes
+            while mapBytes > mapBudget, mapOrder.count > 1, let old = mapOrder.first {
+                mapOrder.removeFirst(); if let e = mapCache.removeValue(forKey: old) { mapBytes -= e.bytes }
+            }
+            return (m.x, m.y)
+        }
+
+        // Column-major tile order: a source loaded for an x-band is reused down its
+        // whole height before it's evicted (good cache locality for wide panoramas).
+        var tx = 0
+        while tx < canvasW {
+            let tw = min(tileSize, canvasW - tx)
+            var ty = 0
+            while ty < canvasH {
+                let th = min(tileSize, canvasH - ty)
+                try autoreleasepool {
+                    let hits = jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), (tx, ty, tw, th)) }
+                    if hits.isEmpty { return }
+                    guard let accum = ctx.makeWorkingTexture(width: tw, height: th),
+                          let outTex = ctx.makeWorkingTexture(width: tw, height: th, cpuReadable: true),
+                          let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
+                    if let enc = cmd.makeComputeCommandEncoder() {
+                        enc.setTexture(accum, index: 0)
+                        ctx.dispatch2D(enc, pipeline: clear, width: tw, height: th); enc.endEncoding()
+                    }
+                    for job in hits {
+                        guard let (src, _, _) = texture(job.index) else { continue }
+                        if let hInv = job.hInv {
+                            guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                            var p = WarpHomographyParams(hInv: hInv,
+                                canvasOrigin: SIMD2(job.canvasRefOrigin.x + Int32(tx), job.canvasRefOrigin.y + Int32(ty)),
+                                srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather,
+                                weightExponent: job.weightExponent)
+                            enc.setTexture(src, index: 0); enc.setTexture(accum, index: 1)
+                            enc.setBytes(&p, length: MemoryLayout<WarpHomographyParams>.stride, index: 0)
+                            ctx.dispatch2D(enc, pipeline: warpH, width: tw, height: th); enc.endEncoding()
+                        } else {
+                            let fp = job.footprint
+                            let ix = max(tx, fp.x), iy = max(ty, fp.y)
+                            let iw = min(tx + tw, fp.x + fp.w) - ix, ih = min(ty + th, fp.y + fp.h) - iy
+                            guard iw > 0, ih > 0, let (mx, my) = map(job.index) else { continue }
+                            let offX = ix - fp.x, offY = iy - fp.y
+                            var xs = [Float](repeating: -1, count: iw * ih), ys = [Float](repeating: -1, count: iw * ih)
+                            for ry in 0..<ih { let s = (offY + ry) * fp.w + offX, d = ry * iw
+                                for rx in 0..<iw { xs[d + rx] = mx[s + rx]; ys[d + rx] = my[s + rx] } }
+                            guard let xt = floatTexture(xs, width: iw, height: ih),
+                                  let yt = floatTexture(ys, width: iw, height: ih),
+                                  let enc = cmd.makeComputeCommandEncoder() else { continue }
+                            var p = WarpMapParams(tileOrigin: SIMD2(Int32(ix - tx), Int32(iy - ty)),
+                                                  tileW: Int32(iw), tileH: Int32(ih), srcW: Int32(job.srcW), srcH: Int32(job.srcH),
+                                                  featherMargin: job.feather, weightExponent: job.weightExponent)
+                            enc.setTexture(src, index: 0); enc.setTexture(xt, index: 1); enc.setTexture(yt, index: 2)
+                            enc.setTexture(accum, index: 3)
+                            enc.setBytes(&p, length: MemoryLayout<WarpMapParams>.stride, index: 0)
+                            ctx.dispatch2D(enc, pipeline: warpM, width: iw, height: ih); enc.endEncoding()
+                        }
+                    }
+                    if let enc = cmd.makeComputeCommandEncoder() {
+                        enc.setTexture(accum, index: 0); enc.setTexture(outTex, index: 1)
+                        ctx.dispatch2D(enc, pipeline: normalize, width: tw, height: th); enc.endEncoding()
+                    }
+                    cmd.commit(); cmd.waitUntilCompleted()
+                    if let e = cmd.error { throw CompError.io("stream \(e.localizedDescription)") }
+                    try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th, outRowBytes: outRowBytes,
+                                  rawData: &rawData, useMemory: inMemory, file: outFH)
+                }
+                ty += th
+            }
+            tx += tw
+            report(Double(tx) / Double(canvasW))
+        }
+
+        if inMemory {
+            try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
+        } else {
+            try? outFH?.close()
+            try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
+            try? FileManager.default.removeItem(at: rawURL)
+        }
+        return (canvasW, canvasH)
+    }
+
     // MARK: - Phase A: warp one full-res source → footprint (chunked)
 
     func warpHomography(source: MTLTexture, hInv: simd_float3x3,
