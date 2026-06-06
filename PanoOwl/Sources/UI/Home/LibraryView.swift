@@ -195,8 +195,12 @@ private struct AssetThumb: View {
                 Image(systemName: "photo.stack").foregroundStyle(.secondary)
             }
         }
+        // Fill the full grid-column width so wide panorama thumbnails can't overflow
+        // into the neighbouring cell's gap (which collapsed the horizontal spacing).
+        .frame(maxWidth: .infinity)
         .frame(height: 96)
         .clipShape(RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
         .task(id: id) { image = await model.thumbnail(id, side: 150) }
     }
 }

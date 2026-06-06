@@ -67,6 +67,18 @@ struct CaptureGuidanceTests {
         #expect(g.stableTarget(current: ts[0].id, yaw: ts[0].yawDegrees, pitch: 0)?.id != ts[0].id)
     }
 
+    @Test("Contiguous targeting grows from captured cells (king-move), not nearest-to-aim")
+    func contiguous() {
+        var g = CaptureGuidance(plan: plan())   // single row, columns in id order
+        g.markCaptured(0)                        // captured the first column
+        // Aiming at a FAR column: plain nearest jumps there…
+        let near = try! #require(g.nextTarget(yaw: 200, pitch: 0, contiguous: false))
+        #expect(near.id != 1)
+        // …but contiguous restricts to a cell adjacent to a captured one → column 1.
+        let grown = try! #require(g.nextTarget(yaw: 200, pitch: 0, contiguous: true))
+        #expect(grown.id == 1)
+    }
+
     @Test("Completion tracks captured set")
     func completion() {
         var g = CaptureGuidance(plan: plan())

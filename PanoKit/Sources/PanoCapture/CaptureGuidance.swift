@@ -20,10 +20,30 @@ public struct CaptureGuidance: Sendable {
     public func isCaptured(_ id: Int) -> Bool { captured.contains(id) }
 
     /// Nearest not-yet-captured target to the current aim.
-    public func nextTarget(yaw: Double, pitch: Double) -> CapturePlan.Target? {
-        plan.targets
-            .filter { !captured.contains($0.id) }
-            .min { angularDistance($0, yaw: yaw, pitch: pitch) < angularDistance($1, yaw: yaw, pitch: pitch) }
+    ///
+    /// When `contiguous` is set and at least one frame is already captured, the
+    /// candidates are restricted to the grid cells **8-adjacent** to a captured cell
+    /// (a chess king-move). This makes the guide grow the panorama outward from where
+    /// you started one neighbouring cell at a time, instead of sending you to a far
+    /// isolated cell — i.e. the purple guide "snaps" to the next relative grid spot.
+    public func nextTarget(yaw: Double, pitch: Double, contiguous: Bool = false) -> CapturePlan.Target? {
+        let uncaptured = plan.targets.filter { !captured.contains($0.id) }
+        let pool: [CapturePlan.Target]
+        if contiguous, !captured.isEmpty {
+            let adjacent = uncaptured.filter { t in captured.contains { isAdjacent($0, t.id) } }
+            pool = adjacent.isEmpty ? uncaptured : adjacent
+        } else {
+            pool = uncaptured
+        }
+        return pool.min { angularDistance($0, yaw: yaw, pitch: pitch) < angularDistance($1, yaw: yaw, pitch: pitch) }
+    }
+
+    /// Grid 8-adjacency between two target ids (row-major over `plan.columns`).
+    private func isAdjacent(_ a: Int, _ b: Int) -> Bool {
+        let cols = max(plan.columns, 1)
+        let (ra, ca) = (a / cols, a % cols)
+        let (rb, cb) = (b / cols, b % cols)
+        return abs(ra - rb) <= 1 && abs(ca - cb) <= 1 && a != b
     }
 
     /// Hysteretic target choice for the reticle: keep `current` until it's captured
@@ -31,8 +51,8 @@ public struct CaptureGuidance: Sendable {
     /// This stops the reticle flipping between neighbouring targets — the "it
     /// bounces around when I get close" problem — when you hover near one.
     public func stableTarget(current: Int?, yaw: Double, pitch: Double,
-                             switchRatio: Double = 0.7) -> CapturePlan.Target? {
-        let candidate = nextTarget(yaw: yaw, pitch: pitch)
+                             switchRatio: Double = 0.7, contiguous: Bool = false) -> CapturePlan.Target? {
+        let candidate = nextTarget(yaw: yaw, pitch: pitch, contiguous: contiguous)
         if let cur = current, !captured.contains(cur),
            let curT = plan.targets.first(where: { $0.id == cur }) {
             if let cand = candidate, cand.id != cur,

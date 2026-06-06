@@ -102,6 +102,48 @@ final class StitchModel {
         } catch { phase = .failed("Video import failed: \(error.localizedDescription)") }
     }
 
+    /// Stitch source media chosen from the **Files** app (not Photos). Accepts a set
+    /// of images, or a single video. URLs are security-scoped, so we copy each into
+    /// our work directory before the engine reads them.
+    func stitchFromFiles(_ urls: [URL], using engine: PanoEngine) async {
+        let movieExts: Set<String> = ["mov", "mp4", "m4v", "avi", "qt"]
+        let movies = urls.filter { movieExts.contains($0.pathExtension.lowercased()) }
+        let images = urls.filter { !movieExts.contains($0.pathExtension.lowercased()) }
+
+        // A single video → keyframe extraction path.
+        if let movie = movies.first {
+            phase = .preparing; didSave = false; resultImage = nil
+            guard let copy = copyIntoWork(movie, ext: movie.pathExtension.isEmpty ? "mov" : movie.pathExtension) else {
+                phase = .failed("Couldn't read that video file."); return
+            }
+            await stitchFromVideo(copy, using: engine)
+            return
+        }
+
+        guard images.count >= 2 else {
+            phase = .failed("Select at least two overlapping images (or one video)."); return
+        }
+        phase = .preparing; didSave = false; resultImage = nil
+        var copies: [URL] = []
+        for url in images {
+            guard let copy = copyIntoWork(url, ext: "img") else {
+                phase = .failed("Couldn't read \(url.lastPathComponent)."); return
+            }
+            copies.append(copy)
+        }
+        await runStitch(urls: copies, using: engine, fallback: true)
+    }
+
+    /// Copy a (possibly security-scoped) file into the work directory.
+    private func copyIntoWork(_ url: URL, ext: String) -> URL? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let dest = workDir.appendingPathComponent("src-\(UUID().uuidString).\(ext)")
+        guard (try? data.write(to: dest)) != nil else { return nil }
+        return dest
+    }
+
     /// Re-render the *same* source frames with a different projection (the user
     /// picked the wrong one, or wants to compare planar vs. spherical) — no need to
     /// re-import the photos or video.

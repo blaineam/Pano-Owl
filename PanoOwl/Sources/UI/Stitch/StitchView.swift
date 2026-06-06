@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 import PanoCore
 
 /// Pick photos → choose projection/geometry → stitch → preview + save.
@@ -8,6 +9,7 @@ struct StitchView: View {
     @State private var model = StitchModel()
     @State private var show360 = false
     @State private var showAdjust = false
+    @State private var showFiles = false
     @State private var videoItem: PhotosPickerItem?
 
     /// A picked video copied to a temp file the extractor can read.
@@ -100,6 +102,22 @@ struct StitchView: View {
                             model.fail("Couldn't read that video file.")
                         }
                         videoItem = nil
+                    }
+                }
+
+                // Import photos OR a video from the Files app (iCloud Drive, etc.) —
+                // not everything lives in the Photos library.
+                Button { showFiles = true } label: {
+                    Label("From Files", systemImage: "folder")
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+                .fileImporter(isPresented: $showFiles,
+                              allowedContentTypes: [.image, .movie],
+                              allowsMultipleSelection: true) { result in
+                    if case .success(let urls) = result, !urls.isEmpty {
+                        Task { await model.stitchFromFiles(urls, using: engine) }
                     }
                 }
 

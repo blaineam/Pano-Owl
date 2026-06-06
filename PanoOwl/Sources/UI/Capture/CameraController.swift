@@ -3,6 +3,7 @@ import AVFoundation
 import CoreMotion
 import CoreLocation
 import ImageIO
+import simd
 import PanoCore
 import PanoCapture
 
@@ -140,6 +141,10 @@ struct CapturedFrame: Identifiable {
     let url: URL
     let yaw: Double        // capture direction (degrees, relative to start)
     let pitch: Double
+    /// The camera look direction in the world (reference) frame at the moment of
+    /// capture. Placement projects THIS into the current view, so the thumbnail
+    /// stays world-locked and gimbal-free (no drift when you tilt toward vertical).
+    let worldDir: SIMD3<Double>
     let thumbnail: PlatformImage?
 }
 
@@ -238,6 +243,10 @@ final class CameraController: NSObject {
     private let motion = CMMotionManager()
     private let location = CLLocationManager()
     private var startYaw: Double?
+    /// Live device→world rotation (from CoreMotion attitude), the start rotation, and
+    /// the start heading azimuth — the basis for gimbal-free 3D overlay placement.
+    private var currentRotation = matrix_identity_double3x3
+    private var startAzimuth = 0.0
     private var smoothedYaw: Double?     // low-pass filtered aim (kills reticle jitter)
     private var smoothedPitch = 0.0
     private var prevYaw: Double?         // previous raw sample, for pan-speed
@@ -317,6 +326,35 @@ final class CameraController: NSObject {
         aimTargetID = nil
     }
 
+    // MARK: - Spatial (gimbal-free) overlay placement
+
+    /// CoreMotion's rotation matrix as a column-major simd matrix. With this, `R * v`
+    /// maps a vector from the device frame into the world (reference) frame.
+    static func simdMatrix(from m: CMRotationMatrix) -> simd_double3x3 {
+        simd_double3x3(columns: (SIMD3(m.m11, m.m21, m.m31),
+                                 SIMD3(m.m12, m.m22, m.m32),
+                                 SIMD3(m.m13, m.m23, m.m33)))
+    }
+
+    /// World look-direction of the camera right now (used to stamp a captured frame).
+    func currentWorldDir() -> SIMD3<Double> { currentRotation * SIMD3<Double>(0, 0, -1) }
+
+    /// World direction of a grid target at (yaw, pitch) relative to the start heading —
+    /// azimuth/elevation around the world vertical, so it's correct at any device tilt.
+    func targetWorldDir(yawDegrees: Double, pitchDegrees: Double) -> SIMD3<Double> {
+        let az = startAzimuth + yawDegrees * .pi / 180
+        let el = pitchDegrees * .pi / 180
+        return SIMD3(cos(el) * cos(az), cos(el) * sin(az), sin(el))
+    }
+
+    /// Re-express a world direction in the CURRENT device frame (camera looks down −z).
+    func deviceDirection(forWorld w: SIMD3<Double>) -> SIMD3<Double> {
+        currentRotation.transpose * w
+    }
+
+    /// Approx. vertical field of view (deg) of the active lens, for projection scaling.
+    var verticalFOVDegrees: Double { lastFOV }
+
     private func requestCameraAccess() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: return true
@@ -338,9 +376,17 @@ final class CameraController: NSObject {
             // held upright and level; ± when rolled. Raw attitude.roll spins in this pose.
             let g = m.gravity
             let rollDeg = atan2(g.x, -g.y) * 180 / .pi
+            let R = Self.simdMatrix(from: a.rotationMatrix)   // device → world (reference)
             MainActor.assumeIsolated {   // CoreMotion delivers on the main thread
                 self.roll = rollDeg
-                if self.startYaw == nil { self.startYaw = yawDeg; self.smoothedYaw = nil }
+                self.currentRotation = R
+                if self.startYaw == nil {
+                    self.startYaw = yawDeg; self.smoothedYaw = nil
+                    // Heading azimuth of the initial aim — the yaw=0 reference for the
+                    // target grid, so it grows relative to where capture started.
+                    let f0 = R * SIMD3<Double>(0, 0, -1)
+                    self.startAzimuth = atan2(f0.y, f0.x)
+                }
                 let rel = self.guidance.wrapDegrees(yawDeg - (self.startYaw ?? 0))
                 // Pan speed (deg/frame) from the RAW samples, before smoothing.
                 self.angularSpeed = hypot(self.guidance.wrapDegrees(rel - (self.prevYaw ?? rel)),
@@ -382,14 +428,14 @@ final class CameraController: NSObject {
     /// target, so the user is never stuck waiting on auto-capture.
     func captureManually() {
         guard running, !capturing,
-              let t = aimTarget ?? guidance.nextTarget(yaw: yaw, pitch: pitch) else { return }
+              let t = aimTarget ?? guidance.nextTarget(yaw: yaw, pitch: pitch, contiguous: true) else { return }
         capture(for: t.id)
     }
 
     /// Sticky guidance target (hysteresis lives in `CaptureGuidance.stableTarget`),
     /// so the reticle doesn't flip between neighbours while you hover near one.
     private func updateAimTarget() {
-        aimTargetID = guidance.stableTarget(current: aimTargetID, yaw: yaw, pitch: pitch)?.id
+        aimTargetID = guidance.stableTarget(current: aimTargetID, yaw: yaw, pitch: pitch, contiguous: true)?.id
     }
 
     private func capture(for targetID: Int) {
@@ -442,6 +488,7 @@ final class CameraController: NSObject {
         let target = guidance.plan.targets.first { $0.id == targetID }
         captures.append(CapturedFrame(targetID: targetID, url: url,
                                       yaw: target?.yawDegrees ?? yaw, pitch: target?.pitchDegrees ?? pitch,
+                                      worldDir: currentWorldDir(),
                                       thumbnail: PlatformImage.downsampled(contentsOf: url, maxPixel: 240)))
         guidance.markCaptured(targetID)
         let softNote = soft ? " (soft — kept anyway)" : ""
