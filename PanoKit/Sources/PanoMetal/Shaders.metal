@@ -293,6 +293,47 @@ kernel void band_accumulate(texture2d<float, access::read>       color    [[text
     highAcc.write(highAcc.read(gid) + float4(high * wHigh, wHigh), gid);
 }
 
+// Deghosting accumulate: the low band still blends smoothly (exposure/color), but the
+// high-frequency band is WINNER-TAKE-ALL — only the single frame with the greatest
+// coverage weight at this pixel contributes detail. A moving object (grass, person)
+// that sits in a minority of frames is therefore never duplicated. `highBest` stores
+// (winning high-detail rgb, winning weight in .a).
+kernel void band_accumulate_deghost(texture2d<float, access::read>       color    [[texture(0)]],
+                                    texture2d<float, access::sample>     lowSmall [[texture(1)]],
+                                    texture2d<float, access::read_write> lowAcc   [[texture(2)]],
+                                    texture2d<float, access::read_write> highBest [[texture(3)]],
+                                    constant BandParams                  &p        [[buffer(0)]],
+                                    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= color.get_width() || gid.y >= color.get_height()) return;
+    float4 c = color.read(gid);
+    float w = c.a;
+    if (w <= 0.0) return;
+    constexpr sampler smp(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 uv = (float2(gid) + 0.5) / float2(color.get_width(), color.get_height());
+    float3 low = lowSmall.sample(smp, uv).rgb;
+    float3 high = c.rgb - low;
+    lowAcc.write(lowAcc.read(gid) + float4(low * w, w), gid);
+    float4 best = highBest.read(gid);
+    if (w > best.a) highBest.write(float4(high, w), gid);   // keep only the winner's detail
+}
+
+// Resolve for the deghost path: low is the normalized blend, high is the winner's
+// detail used directly (already single-source, not a weighted sum).
+kernel void band_resolve_deghost(texture2d<float, access::read>  lowAcc   [[texture(0)]],
+                                 texture2d<float, access::read>  highBest [[texture(1)]],
+                                 texture2d<float, access::write> dst      [[texture(2)]],
+                                 uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    float4 lo = lowAcc.read(gid), hi = highBest.read(gid);
+    if (lo.a > 0.0001) {
+        float3 low = lo.rgb / lo.a;
+        float3 high = hi.a > 0.0 ? hi.rgb : float3(0);
+        dst.write(float4(low + high, 1.0), gid);
+    } else {
+        dst.write(float4(0), gid);
+    }
+}
+
 // Recombine the two normalized bands into a straight-alpha output.
 kernel void band_resolve(texture2d<float, access::read>  lowAcc  [[texture(0)]],
                          texture2d<float, access::read>  highAcc [[texture(1)]],

@@ -251,7 +251,7 @@ public struct Stitcher: Sendable {
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
-                                              textureBudget: texBudget, mapBudget: 0, multiBand: multiBand, loadTexture: loadTexture,
+                                              textureBudget: texBudget, mapBudget: 0, multiBand: multiBand, deghost: deghost, loadTexture: loadTexture,
                                               loadMap: nil, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
                                               to: outURL)
         return (canvasW, canvasH)
@@ -342,7 +342,7 @@ public struct Stitcher: Sendable {
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
-                                              textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, loadTexture: loadTexture,
+                                              textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost, loadTexture: loadTexture,
                                               loadMap: loadMap, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
                                               to: outURL)
         let sphere = projection == .spherical

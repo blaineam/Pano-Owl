@@ -58,7 +58,7 @@ struct OutOfCoreCompositor {
     /// touches disk. Peak RAM ≈ one tile + a few cached sources, independent of the
     /// panorama's size; no per-source footprint scratch (which spilled gigabytes).
     func compositeStreaming(jobs: [WarpJob], canvasW: Int, canvasH: Int, bitDepth: BitDepth,
-                            textureBudget: Int, mapBudget: Int, multiBand: Bool = false,
+                            textureBudget: Int, mapBudget: Int, multiBand: Bool = false, deghost: Bool = false,
                             loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)?,
                             loadMap: ((Int) -> (x: [Float], y: [Float])?)?,
                             report: (Double) -> Void,
@@ -81,8 +81,8 @@ struct OutOfCoreCompositor {
         let warpColorH = multiBand ? try ctx.pipeline("warp_color_homography") : nil
         let warpColorM = multiBand ? try ctx.pipeline("warp_color_maps") : nil
         let downsample = multiBand ? try ctx.pipeline("downsample_box") : nil
-        let bandAcc = multiBand ? try ctx.pipeline("band_accumulate") : nil
-        let bandRes = multiBand ? try ctx.pipeline("band_resolve") : nil
+        let bandAcc = multiBand ? try ctx.pipeline(deghost ? "band_accumulate_deghost" : "band_accumulate") : nil
+        let bandRes = multiBand ? try ctx.pipeline(deghost ? "band_resolve_deghost" : "band_resolve") : nil
         let bandFactor = 8, halo = 96
 
         // LRU caches keyed by source index.

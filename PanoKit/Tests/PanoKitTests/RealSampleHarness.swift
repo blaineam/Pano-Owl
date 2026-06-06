@@ -62,14 +62,16 @@ struct RealSampleHarness {
         print("VIDEOPLANAR: \(frames.count) keyframes")
 
         let engine = PanoEngine()
-        for proj in [PanoProjection.planar, .spherical] as [PanoProjection] {
-            let out = dir.appendingPathComponent("out-\(proj)")
+        for (tag, proj, deghost) in [("spherical", PanoProjection.spherical, false),
+                                     ("deghost", PanoProjection.spherical, true)] {
+            let out = dir.appendingPathComponent("out-\(tag)")
+            var opts = StitchOptions(projection: proj, geometry: .rotational, bitDepth: .eight)
+            opts.deghost = deghost
             let req = StitchRequest(images: frames.map { PanoSourceImage(url: $0) },
-                                    options: StitchOptions(projection: proj, geometry: .rotational, bitDepth: .eight),
-                                    outputDirectory: out)
-            guard let r = (try? await engine.stitch(req) { _ in })?.first else { print("  \(proj): FAILED"); continue }
-            print("  \(proj): \(r.pixelWidth)×\(r.pixelHeight) from \(r.sourceImageIndices.count) frames")
-            let dest = URL(fileURLWithPath: "/tmp/video-\(proj).png")
+                                    options: opts, outputDirectory: out)
+            guard let r = (try? await engine.stitch(req) { _ in })?.first else { print("  \(tag): FAILED"); continue }
+            print("  \(tag): \(r.pixelWidth)×\(r.pixelHeight) from \(r.sourceImageIndices.count) frames")
+            let dest = URL(fileURLWithPath: "/tmp/video-\(tag).png")
             try? fm.removeItem(at: dest); try? fm.copyItem(at: r.outputURL, to: dest)
         }
     }
