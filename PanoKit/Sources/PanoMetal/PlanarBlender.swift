@@ -19,6 +19,13 @@ public struct WarpHomographyParams {
     }
 }
 
+/// Matches `BandParams` in Shaders.metal — controls the two-band blend split.
+public struct BandParams {
+    public var factor: Int32
+    public var exponent: Float
+    public init(factor: Int32, exponent: Float) { self.factor = factor; self.exponent = exponent }
+}
+
 /// Warps a set of registered source textures into one canvas with feathered
 /// linear blending — the Apple-native planar stitch. (Multi-band blending is a
 /// later quality upgrade; feathering already hides seams well for typical sets.)

@@ -3,6 +3,7 @@ import Foundation
 import CoreGraphics
 import ImageIO
 import PanoCore
+import PanoCapture
 @testable import PanoStitch
 
 /// Local debugging harness — runs the real stitcher against the sample files on
@@ -10,6 +11,41 @@ import PanoCore
 /// samples aren't present (CI / other machines).
 struct RealSampleHarness {
     static let poppyDir = "/Users/blainemiller/Desktop/poppy samples"
+    static let videoPath = "/Users/blainemiller/Downloads/IMG_3894.MOV"
+
+    @Test("Stitch the sample video (real data)")
+    func video() async throws {
+        let fm = FileManager.default
+        guard ProcessInfo.processInfo.environment["POPPY_HARNESS"] == "1",
+              fm.fileExists(atPath: Self.videoPath), Stitcher.isOnline else {
+            print("VIDEO: set POPPY_HARNESS=1 + provide video — skipping"); return
+        }
+        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let frames = try await VideoFrameExtractor().extractFrames(
+            from: URL(fileURLWithPath: Self.videoPath), into: dir.appendingPathComponent("frames"))
+        print("VIDEO: extracted \(frames.count) keyframes")
+
+        let engine = PanoEngine()
+        let req = StitchRequest(images: frames.map { PanoSourceImage(url: $0) },
+                                options: StitchOptions(projection: .cylindrical, geometry: .rotational, bitDepth: .eight),
+                                outputDirectory: dir.appendingPathComponent("out"))
+        let t0 = Date()
+        let results = try await engine.stitch(req) { p in
+            if Int(p.fraction * 10) != Int((p.fraction - 0.01) * 10) { print("  [\(Int(p.fraction * 100))%] \(p.detail ?? p.stage.rawValue)") }
+        }
+        let dt = Date().timeIntervalSince(t0)
+        print("VIDEO: \(results.count) panorama(s) in \(String(format: "%.1f", dt))s")
+        if let r = results.first {
+            print("  \(r.pixelWidth)×\(r.pixelHeight) (\(String(format: "%.1f", Double(r.pixelWidth * r.pixelHeight) / 1e6)) MP) from \(r.sourceImageIndices.count) frames")
+            let dest = URL(fileURLWithPath: "/tmp/video-result.png")
+            try? fm.removeItem(at: dest); try? fm.copyItem(at: r.outputURL, to: dest)
+            print("  -> /tmp/video-result.png")
+        }
+        #expect(!results.isEmpty)
+    }
 
     @Test("Stitch the poppy sample photos (real data)")
     func poppy() async throws {

@@ -221,6 +221,94 @@ kernel void warp_maps_accumulate(texture2d<float, access::sample>     src   [[te
     accum.write(a + float4(c.rgb * w, w), acc);
 }
 
+// MARK: - Two-band (multi-band-style) blending
+
+// Warp a source into a per-source TILE buffer as straight (rgb, featherWeight) —
+// not premultiplied, not accumulated — so its low/high frequency bands can be split.
+kernel void warp_color_homography(texture2d<float, access::sample> src [[texture(0)]],
+                                  texture2d<float, access::write>  dst [[texture(1)]],
+                                  constant WarpHomoParams          &p   [[buffer(0)]],
+                                  uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    float3 ref = float3(float(gid.x) + float(p.canvasOrigin.x), float(gid.y) + float(p.canvasOrigin.y), 1.0);
+    float3 s = p.Hinv * ref;
+    float2 uv = s.xy / s.z;
+    if (s.z == 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > float(p.srcW - 1) || uv.y > float(p.srcH - 1)) { dst.write(float4(0), gid); return; }
+    float dEdge = min(min(uv.x, float(p.srcW - 1) - uv.x), min(uv.y, float(p.srcH - 1) - uv.y));
+    float w = clamp(dEdge / max(p.featherMargin, 1.0), 0.0, 1.0);
+    constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
+    dst.write(float4(src.sample(smp, uv).rgb, w), gid);
+}
+
+kernel void warp_color_maps(texture2d<float, access::sample> src  [[texture(0)]],
+                            texture2d<float, access::read>   xmap [[texture(1)]],
+                            texture2d<float, access::read>   ymap [[texture(2)]],
+                            texture2d<float, access::write>  dst  [[texture(3)]],
+                            constant WarpMapParams           &p    [[buffer(0)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    float sx = xmap.read(gid).r, sy = ymap.read(gid).r;
+    if (sx < 0.0 || sy < 0.0 || sx > float(p.srcW - 1) || sy > float(p.srcH - 1)) { dst.write(float4(0), gid); return; }
+    float dEdge = min(min(sx, float(p.srcW - 1) - sx), min(sy, float(p.srcH - 1) - sy));
+    float w = clamp(dEdge / max(p.featherMargin, 1.0), 0.0, 1.0);
+    constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
+    dst.write(float4(src.sample(smp, float2(sx, sy)).rgb, w), gid);
+}
+
+struct BandParams { int factor; float exponent; };
+
+// Box-downsample the color (rgb in .rgb) by `factor` → the low-frequency band.
+kernel void downsample_box(texture2d<float, access::read>  src [[texture(0)]],
+                           texture2d<float, access::write> dst [[texture(1)]],
+                           constant BandParams             &p   [[buffer(0)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    int f = max(p.factor, 1);
+    float3 sum = 0; float n = 0;
+    for (int dy = 0; dy < f; ++dy) for (int dx = 0; dx < f; ++dx) {
+        uint sx = gid.x * uint(f) + uint(dx), sy = gid.y * uint(f) + uint(dy);
+        if (sx < src.get_width() && sy < src.get_height()) { sum += src.read(uint2(sx, sy)).rgb; n += 1; }
+    }
+    dst.write(float4(n > 0 ? sum / n : float3(0), 1), gid);
+}
+
+// Split each source into low (smooth, wide feather) + high (sharp, narrow feather)
+// bands and accumulate. low = bilinear-upsampled `lowSmall`; high = color − low.
+kernel void band_accumulate(texture2d<float, access::read>       color    [[texture(0)]],
+                            texture2d<float, access::sample>     lowSmall [[texture(1)]],
+                            texture2d<float, access::read_write> lowAcc   [[texture(2)]],
+                            texture2d<float, access::read_write> highAcc  [[texture(3)]],
+                            constant BandParams                  &p        [[buffer(0)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= color.get_width() || gid.y >= color.get_height()) return;
+    float4 c = color.read(gid);
+    float w = c.a;
+    if (w <= 0.0) return;
+    constexpr sampler smp(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 uv = (float2(gid) + 0.5) / float2(color.get_width(), color.get_height());
+    float3 low = lowSmall.sample(smp, uv).rgb;
+    float3 high = c.rgb - low;
+    float wHigh = pow(w, max(p.exponent, 1.0));   // sharp band ⇒ little cross-blur
+    lowAcc.write(lowAcc.read(gid) + float4(low * w, w), gid);
+    highAcc.write(highAcc.read(gid) + float4(high * wHigh, wHigh), gid);
+}
+
+// Recombine the two normalized bands into a straight-alpha output.
+kernel void band_resolve(texture2d<float, access::read>  lowAcc  [[texture(0)]],
+                         texture2d<float, access::read>  highAcc [[texture(1)]],
+                         texture2d<float, access::write> dst     [[texture(2)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    float4 lo = lowAcc.read(gid), hi = highAcc.read(gid);
+    if (lo.a > 0.0001) {
+        float3 low = lo.rgb / lo.a;
+        float3 high = hi.a > 0.0001 ? hi.rgb / hi.a : float3(0);
+        dst.write(float4(low + high, 1.0), gid);
+    } else {
+        dst.write(float4(0), gid);
+    }
+}
+
 // MARK: - Multi-band blend helpers (Laplacian pyramid)
 
 kernel void gaussian_blur_h(texture2d<float, access::sample> src [[texture(0)]],

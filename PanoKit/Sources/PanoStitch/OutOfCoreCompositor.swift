@@ -58,7 +58,7 @@ struct OutOfCoreCompositor {
     /// touches disk. Peak RAM ≈ one tile + a few cached sources, independent of the
     /// panorama's size; no per-source footprint scratch (which spilled gigabytes).
     func compositeStreaming(jobs: [WarpJob], canvasW: Int, canvasH: Int, bitDepth: BitDepth,
-                            textureBudget: Int, mapBudget: Int,
+                            textureBudget: Int, mapBudget: Int, multiBand: Bool = false,
                             loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)?,
                             loadMap: ((Int) -> (x: [Float], y: [Float])?)?,
                             report: (Double) -> Void,
@@ -77,6 +77,13 @@ struct OutOfCoreCompositor {
         let warpH = try ctx.pipeline("warp_accumulate_homography")
         let warpM = try ctx.pipeline("warp_maps_accumulate")
         let normalize = try ctx.pipeline("normalize_accum")
+        // Two-band (multi-band-style) blend pipelines — only when requested.
+        let warpColorH = multiBand ? try ctx.pipeline("warp_color_homography") : nil
+        let warpColorM = multiBand ? try ctx.pipeline("warp_color_maps") : nil
+        let downsample = multiBand ? try ctx.pipeline("downsample_box") : nil
+        let bandAcc = multiBand ? try ctx.pipeline("band_accumulate") : nil
+        let bandRes = multiBand ? try ctx.pipeline("band_resolve") : nil
+        let bandFactor = 8, halo = 96
 
         // LRU caches keyed by source index.
         var texCache: [Int: (tex: MTLTexture, w: Int, h: Int, bytes: Int)] = [:]
@@ -115,6 +122,78 @@ struct OutOfCoreCompositor {
                 try autoreleasepool {
                     let hits = jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), (tx, ty, tw, th)) }
                     if hits.isEmpty { return }
+
+                    if multiBand, let warpColorH, let warpColorM, let downsample, let bandAcc, let bandRes {
+                        // Process the tile + a halo so the low-frequency band is
+                        // continuous across tile boundaries; write only the tile back.
+                        let px0 = max(0, tx - halo), py0 = max(0, ty - halo)
+                        let px1 = min(canvasW, tx + tw + halo), py1 = min(canvasH, ty + th + halo)
+                        let pw = px1 - px0, ph = py1 - py0
+                        let lw = (pw + bandFactor - 1) / bandFactor, lh = (ph + bandFactor - 1) / bandFactor
+                        guard let color = ctx.makeWorkingTexture(width: pw, height: ph),
+                              let lowSmall = ctx.makeWorkingTexture(width: lw, height: lh),
+                              let lowAcc = ctx.makeWorkingTexture(width: pw, height: ph),
+                              let highAcc = ctx.makeWorkingTexture(width: pw, height: ph),
+                              let outTex = ctx.makeWorkingTexture(width: pw, height: ph, cpuReadable: true),
+                              let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
+                        for acc in [lowAcc, highAcc] {
+                            if let enc = cmd.makeComputeCommandEncoder() {
+                                enc.setTexture(acc, index: 0); ctx.dispatch2D(enc, pipeline: clear, width: pw, height: ph); enc.endEncoding()
+                            }
+                        }
+                        // High band is blended near-winner-take-all (sharp detail, no
+                        // cross-blur ghosting); the low band stays smooth (exposure).
+                        var band = BandParams(factor: Int32(bandFactor), exponent: 8)
+                        for job in hits {
+                            guard let (src, _, _) = texture(job.index) else { continue }
+                            if let hInv = job.hInv {
+                                guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                var p = WarpHomographyParams(hInv: hInv,
+                                    canvasOrigin: SIMD2(job.canvasRefOrigin.x + Int32(px0), job.canvasRefOrigin.y + Int32(py0)),
+                                    srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather, weightExponent: 1)
+                                enc.setTexture(src, index: 0); enc.setTexture(color, index: 1)
+                                enc.setBytes(&p, length: MemoryLayout<WarpHomographyParams>.stride, index: 0)
+                                ctx.dispatch2D(enc, pipeline: warpColorH, width: pw, height: ph); enc.endEncoding()
+                            } else {
+                                guard let (mx, my) = map(job.index) else { continue }
+                                let fp = job.footprint
+                                var xs = [Float](repeating: -1, count: pw * ph), ys = [Float](repeating: -1, count: pw * ph)
+                                for ry in 0..<ph { let fy = (py0 + ry) - fp.y
+                                    if fy >= 0, fy < fp.h { let srow = fy * fp.w, drow = ry * pw
+                                        for rx in 0..<pw { let fx = (px0 + rx) - fp.x
+                                            if fx >= 0, fx < fp.w { xs[drow + rx] = mx[srow + fx]; ys[drow + rx] = my[srow + fx] } } } }
+                                guard let xt = floatTexture(xs, width: pw, height: ph),
+                                      let yt = floatTexture(ys, width: pw, height: ph),
+                                      let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                var p = WarpMapParams(tileOrigin: SIMD2(0, 0), tileW: Int32(pw), tileH: Int32(ph),
+                                                      srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather, weightExponent: 1)
+                                enc.setTexture(src, index: 0); enc.setTexture(xt, index: 1); enc.setTexture(yt, index: 2); enc.setTexture(color, index: 3)
+                                enc.setBytes(&p, length: MemoryLayout<WarpMapParams>.stride, index: 0)
+                                ctx.dispatch2D(enc, pipeline: warpColorM, width: pw, height: ph); enc.endEncoding()
+                            }
+                            if let enc = cmd.makeComputeCommandEncoder() {
+                                enc.setTexture(color, index: 0); enc.setTexture(lowSmall, index: 1)
+                                enc.setBytes(&band, length: MemoryLayout<BandParams>.stride, index: 0)
+                                ctx.dispatch2D(enc, pipeline: downsample, width: lw, height: lh); enc.endEncoding()
+                            }
+                            if let enc = cmd.makeComputeCommandEncoder() {
+                                enc.setTexture(color, index: 0); enc.setTexture(lowSmall, index: 1)
+                                enc.setTexture(lowAcc, index: 2); enc.setTexture(highAcc, index: 3)
+                                enc.setBytes(&band, length: MemoryLayout<BandParams>.stride, index: 0)
+                                ctx.dispatch2D(enc, pipeline: bandAcc, width: pw, height: ph); enc.endEncoding()
+                            }
+                        }
+                        if let enc = cmd.makeComputeCommandEncoder() {
+                            enc.setTexture(lowAcc, index: 0); enc.setTexture(highAcc, index: 1); enc.setTexture(outTex, index: 2)
+                            ctx.dispatch2D(enc, pipeline: bandRes, width: pw, height: ph); enc.endEncoding()
+                        }
+                        cmd.commit(); cmd.waitUntilCompleted()
+                        if let e = cmd.error { throw CompError.io("band \(e.localizedDescription)") }
+                        try writeTile(outTex, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
+                                      outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                        return
+                    }
+
                     guard let accum = ctx.makeWorkingTexture(width: tw, height: th),
                           let outTex = ctx.makeWorkingTexture(width: tw, height: th, cpuReadable: true),
                           let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
@@ -412,13 +491,13 @@ struct OutOfCoreCompositor {
 
     /// Read a normalized tile (rgba16Float) and convert half→uint16 into the output
     /// (RAM buffer or raw file).
-    private func writeTile(_ tex: MTLTexture, tx: Int, ty: Int, tw: Int, th: Int,
+    private func writeTile(_ tex: MTLTexture, srcX: Int = 0, srcY: Int = 0, tx: Int, ty: Int, tw: Int, th: Int,
                            outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
                            file outFH: FileHandle?) throws {
         var halfBytes = [UInt16](repeating: 0, count: tw * th * 4)
         halfBytes.withUnsafeMutableBytes { raw in
             tex.getBytes(raw.baseAddress!, bytesPerRow: tw * 8,
-                         from: MTLRegionMake2D(0, 0, tw, th), mipmapLevel: 0)
+                         from: MTLRegionMake2D(srcX, srcY, tw, th), mipmapLevel: 0)
         }
         var u16 = [UInt16](repeating: 0, count: tw * 4)
         for ry in 0..<th {

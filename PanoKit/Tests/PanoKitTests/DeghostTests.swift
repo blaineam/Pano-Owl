@@ -27,7 +27,9 @@ struct DeghostTests {
         try SyntheticStitchTests.writePNG(left, to: lURL); try SyntheticStitchTests.writePNG(right, to: rURL)
 
         func stitch(deghost: Bool, tag: String) async throws -> URL {
-            let s = Stitcher()
+            var s = Stitcher()
+            s.multiBand = false   // exercise the single-band feather where the deghost
+                                  // exponent applies (multi-band always blends sharp).
             let req = StitchRequest(images: [PanoSourceImage(url: lURL), PanoSourceImage(url: rURL)],
                                     options: StitchOptions(projection: .planar, geometry: .planar,
                                                            bitDepth: .eight, deghost: deghost),

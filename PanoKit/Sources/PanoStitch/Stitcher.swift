@@ -44,6 +44,10 @@ public struct Stitcher: Sendable {
     /// allocate/dispatch/readback round-trips, which dominated compose time.
     public var compositorTileSize: Int = 2048
     public var warpChunkSize: Int = 2048
+    /// Two-band blending: low frequencies (exposure/colour) cross-fade smoothly while
+    /// high-frequency detail is blended near-winner-take-all — crisp seams without the
+    /// ghosting/softness of a single wide feather.
+    public var multiBand: Bool = true
 
     public init() {}
 
@@ -232,7 +236,7 @@ public struct Stitcher: Sendable {
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
-                                              textureBudget: texBudget, mapBudget: 0, loadTexture: loadTexture,
+                                              textureBudget: texBudget, mapBudget: 0, multiBand: multiBand, loadTexture: loadTexture,
                                               loadMap: nil, report: { f in report(.compose, 0.8 + 0.2 * f, nil) },
                                               to: outURL)
         return (canvasW, canvasH)
@@ -319,7 +323,7 @@ public struct Stitcher: Sendable {
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
-                                              textureBudget: texBudget, mapBudget: mapBudget, loadTexture: loadTexture,
+                                              textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, loadTexture: loadTexture,
                                               loadMap: loadMap, report: { f in report(.compose, 0.8 + 0.2 * f, nil) },
                                               to: outURL)
         let sphere = projection == .spherical
