@@ -10,20 +10,24 @@ import PanoCore
 final class CorrectionModel {
     let fullImage: PlatformImage
     private let previewCG: CGImage?
+    private let liveCG: CGImage?          // tiny preview for smooth live dragging
     var correction = PanoCorrection() { didSet { render() } }
     var rendered: PlatformImage?
+    /// While a slider is being dragged, render the tiny preview; on release, the full
+    /// preview. Keeps the CPU 360-reorient resample feeling instant.
+    var live = false { didSet { if oldValue != live { render() } } }
 
     private let context = CIContext(options: [.useSoftwareRenderer: false])
 
     init(image: PlatformImage) {
         fullImage = image
-        // Smaller preview keeps the CPU 360-reorient resample responsive while dragging.
-        previewCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 1000) }
+        previewCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 1100) }
+        liveCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 520) }
         render()
     }
 
     func render() {
-        guard let cg = previewCG else { return }
+        guard let cg = (live ? (liveCG ?? previewCG) : previewCG) else { return }
         rendered = apply(to: cg)
     }
 
@@ -66,7 +70,8 @@ final class CorrectionModel {
     }
 
     private func apply(to cg: CGImage) -> PlatformImage? {
-        let oriented = correction.reorient(cg)   // 360 sphere reorientation (no-op if 2D)
+        let rotated = correction.rotate(cg)       // whole-image 90° steps (fix upside-down)
+        let oriented = correction.reorient(rotated)   // 360 sphere reorientation (no-op if 2D)
         let bent = correction.bend(oriented)     // CoreGraphics horizon-arch warp, before the CI chain
         let out = correction.apply(to: CIImage(cgImage: bent))
         guard let result = context.createCGImage(out, from: out.extent) else { return nil }

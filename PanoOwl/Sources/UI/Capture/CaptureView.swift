@@ -8,6 +8,7 @@ struct CaptureView: View {
     @Environment(\.panoEngine) private var engine
     @State private var cam = CameraController()
     @State private var stitching = false
+    @State private var showSettings = false
     @State private var resultImage: UIImage?
     @State private var resultProjection: PanoProjection = .spherical
     @State private var show360 = false
@@ -166,63 +167,65 @@ struct CaptureView: View {
         .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
     }
 
+    /// Lean capture bar: Reset · Settings · big Shutter · Stitch(count). Everything
+    /// else lives in the settings sheet so the viewfinder isn't crowded. Stop and
+    /// stitch whenever you like — a full sphere is never required.
     private var controls: some View {
-        VStack(spacing: 14) {
-            if cam.availableLenses.count > 1 {
-                Picker("Lens", selection: Binding(get: { cam.currentLens },
-                                                  set: { cam.selectLens($0) })) {
-                    ForEach(cam.availableLenses) { Text($0.rawValue).tag($0) }
+        HStack(spacing: 18) {
+            Button(role: .destructive) { cam.reset() } label: {
+                Image(systemName: "arrow.counterclockwise").font(.title3).frame(width: 30)
+            }.buttonStyle(.bordered).tint(.white)
+
+            Button { showSettings = true } label: {
+                Image(systemName: "slider.horizontal.3").font(.title3).frame(width: 30)
+            }.buttonStyle(.bordered).tint(.white)
+
+            Spacer()
+
+            // Manual shutter — always works, so you're never stuck on the reticle.
+            Button { cam.captureManually() } label: {
+                ZStack {
+                    Circle().stroke(.white, lineWidth: 4).frame(width: 72, height: 72)
+                    Circle().fill(cam.onTargetNow ? Color.green : .white).frame(width: 58, height: 58)
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 260)
             }
+            .disabled(stitching)
+            .accessibilityLabel("Capture frame")
 
-            Picker("Shape", selection: Binding(get: { cam.shape }, set: { cam.setShape($0) })) {
-                ForEach(CameraController.Shape.allCases) { Text($0.rawValue).tag($0) }
+            Spacer()
+
+            Button { Task { await stitch() } } label: {
+                Label("\(cam.capturedURLs.count)", systemImage: "square.grid.3x3.square")
+                    .font(.headline)
             }
-            .pickerStyle(.segmented).frame(maxWidth: 260)
-
-            Toggle("Auto-capture when steady", isOn: $cam.autoCapture)
-                .tint(.green).frame(maxWidth: 260).foregroundStyle(.white)
-            Toggle("Lock exposure & focus", isOn: Binding(get: { cam.settingsLocked },
-                                                          set: { cam.setSettingsLocked($0) }))
-                .tint(.green).frame(maxWidth: 260).foregroundStyle(.white)
-            if cam.supportsBracketing {
-                Toggle("HDR (bracketed exposures)", isOn: $cam.hdrCapture)
-                    .tint(.green).frame(maxWidth: 260).foregroundStyle(.white)
-            }
-
-            HStack {
-                Button(role: .destructive) { cam.reset() } label: {
-                    Label("Reset", systemImage: "arrow.counterclockwise")
-                }
-                .buttonStyle(.bordered).tint(.white)
-
-                Spacer()
-
-                // Manual shutter — always works, so you're never stuck on the reticle.
-                Button { cam.captureManually() } label: {
-                    ZStack {
-                        Circle().stroke(.white, lineWidth: 4).frame(width: 70, height: 70)
-                        Circle().fill(cam.onTargetNow ? Color.green : .white).frame(width: 56, height: 56)
-                    }
-                }
-                .disabled(stitching)
-                .accessibilityLabel("Capture frame")
-
-                Spacer()
-
-                Button {
-                    Task { await stitch() }
-                } label: {
-                    Label("Stitch \(cam.capturedURLs.count)", systemImage: "square.grid.3x3.square")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(cam.capturedURLs.count < 2 || stitching)
-            }
+            .buttonStyle(.borderedProminent)
+            .disabled(cam.capturedURLs.count < 2 || stitching)
         }
-        .padding(12)
-        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+        .padding(14)
+        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
+        .sheet(isPresented: $showSettings) { settingsSheet }
+    }
+
+    private var settingsSheet: some View {
+        NavigationStack {
+            Form {
+                if cam.availableLenses.count > 1 {
+                    Picker("Lens", selection: Binding(get: { cam.currentLens }, set: { cam.selectLens($0) })) {
+                        ForEach(cam.availableLenses) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                }
+                Toggle("Auto-capture when steady", isOn: $cam.autoCapture)
+                Toggle("Lock exposure & focus", isOn: Binding(get: { cam.settingsLocked },
+                                                              set: { cam.setSettingsLocked($0) }))
+                if cam.supportsBracketing {
+                    Toggle("HDR (bracketed exposures)", isOn: $cam.hdrCapture)
+                }
+            }
+            .navigationTitle("Capture Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSettings = false } } }
+        }
+        .presentationDetents([.medium])
     }
 
     private var stitchingOverlay: some View {

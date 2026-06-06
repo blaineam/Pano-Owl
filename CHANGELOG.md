@@ -144,6 +144,19 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Editor rotate + camera declutter (round 12)
+- **Rotate the whole panorama** (90° left/right, 180°) right in Adjust — fixes an
+  upside-down or sideways result. Plus **every edit mode now has its own Reset**
+  (Straighten gained one).
+- **Reorient is responsive**: it renders a tiny preview while you drag a slider and
+  the full-res preview on release, so it no longer chugs.
+- **Capture screen decluttered**: the viewfinder now shows only the essentials —
+  Reset · Settings · big Shutter · Stitch (with count). Lens, auto-capture, exposure
+  lock, and HDR moved into a **Settings sheet** (gear). Exposure/focus stay locked
+  from the first frame.
+- **Dropped the Level Row / Sphere requirement** — just capture and tap Stitch
+  whenever you want; a full 360 is never required.
+
 ### Reorient flip, 360 viewer, video crash & freeze (round 11)
 - **360 Reorient no longer flips the image upside down.** The resampled buffer was
   filled top-down but read back bottom-up (`CGContext.makeImage`), vertically

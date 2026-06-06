@@ -8,6 +8,10 @@ import CoreGraphics
 /// runs the same on iOS/macOS and is unit-testable.
 public struct PanoCorrection: Sendable, Equatable {
 
+    /// Whole-image rotation in 90° clockwise steps (0–3) — fixes an upside-down or
+    /// sideways panorama. Applied before everything else.
+    public var rotationQuarters: Int = 0
+
     /// Straighten/level angle in radians.
     public var straightenRadians: Float = 0
 
@@ -41,9 +45,27 @@ public struct PanoCorrection: Sendable, Equatable {
     public init() {}
 
     public var isIdentity: Bool {
-        straightenRadians == 0 && horizonBend == 0 && cornerOffsets.allSatisfy { $0 == .zero }
+        rotationQuarters % 4 == 0 && straightenRadians == 0 && horizonBend == 0
+            && cornerOffsets.allSatisfy { $0 == .zero }
             && cropLeft == 0 && cropTop == 0 && cropRight == 0 && cropBottom == 0
             && reorientYaw == 0 && reorientPitch == 0 && reorientRoll == 0
+    }
+
+    /// Rotate the image by `rotationQuarters` × 90° clockwise (CoreGraphics
+    /// draw+makeImage keeps orientation consistent). No-op at 0.
+    public func rotate(_ cg: CGImage) -> CGImage {
+        let q = ((rotationQuarters % 4) + 4) % 4
+        guard q != 0 else { return cg }
+        let w = cg.width, h = cg.height
+        let (nw, nh) = (q % 2 == 0) ? (w, h) : (h, w)
+        guard let ctx = CGContext(data: nil, width: nw, height: nh, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return cg }
+        ctx.translateBy(x: CGFloat(nw) / 2, y: CGFloat(nh) / 2)
+        ctx.rotate(by: -Double(q) * .pi / 2)   // clockwise
+        ctx.translateBy(x: -CGFloat(w) / 2, y: -CGFloat(h) / 2)
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage() ?? cg
     }
 
     /// Apply the equirectangular reorientation to a CGImage (360 panos only). No-op

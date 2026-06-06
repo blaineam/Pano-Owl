@@ -137,6 +137,13 @@ struct CorrectionView: View {
 
     private var controls: some View {
         VStack(spacing: 14) {
+            // Always-available whole-image rotation (fixes upside-down / sideways).
+            HStack(spacing: 18) {
+                Button { model.correction.rotationQuarters -= 1 } label: { Image(systemName: "rotate.left") }
+                Button { model.correction.rotationQuarters += 2 } label: { Text("180°").font(.callout.bold()) }
+                Button { model.correction.rotationQuarters += 1 } label: { Image(systemName: "rotate.right") }
+            }.buttonStyle(.bordered).tint(.white)
+
             Picker("Mode", selection: $mode) {
                 ForEach(modes) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
@@ -147,13 +154,16 @@ struct CorrectionView: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 labeledSlider("Spin", value: Binding(
                     get: { model.correction.reorientYaw },
-                    set: { model.correction.reorientYaw = $0 }), range: -180...180)
+                    set: { model.correction.reorientYaw = $0 }), range: -180...180,
+                    onEditing: { model.live = $0 })
                 labeledSlider("Horizon", value: Binding(
                     get: { model.correction.reorientPitch },
-                    set: { model.correction.reorientPitch = $0 }), range: -45...45)
+                    set: { model.correction.reorientPitch = $0 }), range: -45...45,
+                    onEditing: { model.live = $0 })
                 labeledSlider("Level", value: Binding(
                     get: { model.correction.reorientRoll },
-                    set: { model.correction.reorientRoll = $0 }), range: -45...45)
+                    set: { model.correction.reorientRoll = $0 }), range: -45...45,
+                    onEditing: { model.live = $0 })
                 Button("Reset reorientation") {
                     model.correction.reorientYaw = 0; model.correction.reorientPitch = 0; model.correction.reorientRoll = 0
                 }.buttonStyle(.bordered)
@@ -161,6 +171,7 @@ struct CorrectionView: View {
                 labeledSlider("Angle", value: Binding(
                     get: { Double(model.correction.straightenRadians) },
                     set: { model.correction.straightenRadians = Float($0) }), range: -0.26...0.26)
+                Button("Reset") { model.correction.straightenRadians = 0 }.buttonStyle(.bordered)
             case .distort:
                 Text("Bend the horizon up or down along a curve.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -200,8 +211,12 @@ struct CorrectionView: View {
         .background(.ultraThinMaterial)
     }
 
-    private func labeledSlider(_ label: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
-        HStack { Text(label).frame(width: 70, alignment: .leading); Slider(value: value, in: range) }
+    private func labeledSlider(_ label: String, value: Binding<Double>, range: ClosedRange<Double>,
+                               onEditing: ((Bool) -> Void)? = nil) -> some View {
+        HStack {
+            Text(label).frame(width: 70, alignment: .leading)
+            Slider(value: value, in: range, onEditingChanged: { onEditing?($0) })
+        }
     }
 
     private func cropSlider(_ label: String, _ key: WritableKeyPath<PanoCorrection, Double>) -> some View {
