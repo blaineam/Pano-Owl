@@ -277,42 +277,56 @@ public struct Stitcher: Sendable {
         }
         let proj: pano_projection_t = projection == .spherical ? PANO_PROJECTION_SPHERICAL
                                                                : PANO_PROJECTION_CYLINDRICAL
-        // Build warp maps; if the resulting canvas blows past the long-side cap,
-        // rebuild once at a proportionally reduced scale so compose stays bounded.
         var scale = rawScale * fScale
-        var maps = try CVBackend.buildWarpMaps(cameras: fullCameras, sizes: fullSizes, projection: proj, scale: scale)
-        var valid = (0..<urls.count).filter { maps[$0].valid }
-        guard !valid.isEmpty else { return nil }
-        var minX = valid.map { maps[$0].cornerX }.min()!, minY = valid.map { maps[$0].cornerY }.min()!
-        var maxX = valid.map { maps[$0].cornerX + maps[$0].mapW }.max()!
-        var maxY = valid.map { maps[$0].cornerY + maps[$0].mapH }.max()!
 
-        let longest = max(maxX - minX, maxY - minY)
-        if longest > maxCanvasLongSide {
-            scale *= Double(maxCanvasLongSide) / Double(longest)
-            maps = try CVBackend.buildWarpMaps(cameras: fullCameras, sizes: fullSizes, projection: proj, scale: scale)
-            valid = (0..<urls.count).filter { maps[$0].valid }
-            guard !valid.isEmpty else { return nil }
-            minX = valid.map { maps[$0].cornerX }.min()!; minY = valid.map { maps[$0].cornerY }.min()!
-            maxX = valid.map { maps[$0].cornerX + maps[$0].mapW }.max()!; maxY = valid.map { maps[$0].cornerY + maps[$0].mapH }.max()!
+        // Build warp maps ONE SOURCE AT A TIME — holding all sources' xmap/ymap at
+        // once is gigabytes for high-res photos (an instant jetsam on device).
+        // Pass 1: per-source bounding boxes only (discard the maps immediately).
+        func boundsPass(_ s: Double) -> (valid: [Int], corners: [(x: Int, y: Int, w: Int, h: Int)])? {
+            var valid: [Int] = [], corners: [(x: Int, y: Int, w: Int, h: Int)] = []
+            for i in 0..<urls.count {
+                let bb: (Int, Int, Int, Int)? = {
+                    guard let m = try? CVBackend.buildWarpMaps(cameras: [fullCameras[i]], sizes: [fullSizes[i]],
+                                                               projection: proj, scale: s).first, m.valid else { return nil }
+                    return (m.cornerX, m.cornerY, m.mapW, m.mapH)
+                }()
+                if let bb { valid.append(i); corners.append((bb.0, bb.1, bb.2, bb.3)) }
+            }
+            return valid.isEmpty ? nil : (valid, corners)
         }
-        let canvasW = maxX - minX, canvasH = maxY - minY
+        func canvas(_ corners: [(x: Int, y: Int, w: Int, h: Int)]) -> (minX: Int, minY: Int, w: Int, h: Int) {
+            let minX = corners.map(\.x).min()!, minY = corners.map(\.y).min()!
+            let maxX = corners.map { $0.x + $0.w }.max()!, maxY = corners.map { $0.y + $0.h }.max()!
+            return (minX, minY, maxX - minX, maxY - minY)
+        }
 
-        let rects = valid.map { (x: maps[$0].cornerX - minX, y: maps[$0].cornerY - minY,
-                                 w: maps[$0].mapW, h: maps[$0].mapH) }
+        guard var b = boundsPass(scale) else { return nil }
+        var cv = canvas(b.corners)
+        if max(cv.w, cv.h) > maxCanvasLongSide {
+            scale *= Double(maxCanvasLongSide) / Double(max(cv.w, cv.h))
+            guard let b2 = boundsPass(scale) else { return nil }
+            b = b2; cv = canvas(b.corners)
+        }
+        let minX = cv.minX, minY = cv.minY, canvasW = cv.w, canvasH = cv.h
+
+        let rects = b.corners.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
         var c = compositor
         c.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
 
+        // Pass 2: warp each source (rebuild its map, warp, free) — peak map RAM = 1 source.
         var footprints: [OutOfCoreCompositor.Footprint] = []
-        for (n, i) in valid.enumerated() {
-            report(.warp, 0.4 + 0.35 * Double(n) / Double(valid.count), "Warping frame \(n + 1)/\(valid.count)")
-            let m = maps[i]
-            let full = try ingest.loadFullTexture(url: urls[i], cap: fullFrameCap)
-            let fp = (x: m.cornerX - minX, y: m.cornerY - minY, w: m.mapW, h: m.mapH)
-            let tmp = workDir.appendingPathComponent("fp\(i).raw16")
-            footprints.append(try c.warpMaps(
-                source: full.texture, xmap: m.xmap, ymap: m.ymap, footprint: fp,
-                srcW: full.width, srcH: full.height, feather: feather, weightExponent: exponent, to: tmp))
+        for (n, i) in b.valid.enumerated() {
+            report(.warp, 0.4 + 0.35 * Double(n) / Double(b.valid.count), "Warping frame \(n + 1)/\(b.valid.count)")
+            try autoreleasepool {
+                guard let m = try CVBackend.buildWarpMaps(cameras: [fullCameras[i]], sizes: [fullSizes[i]],
+                                                          projection: proj, scale: scale).first, m.valid else { return }
+                let full = try ingest.loadFullTexture(url: urls[i], cap: fullFrameCap)
+                let fp = (x: m.cornerX - minX, y: m.cornerY - minY, w: m.mapW, h: m.mapH)
+                let tmp = workDir.appendingPathComponent("fp\(i).raw16")
+                footprints.append(try c.warpMaps(
+                    source: full.texture, xmap: m.xmap, ymap: m.ymap, footprint: fp,
+                    srcW: full.width, srcH: full.height, feather: feather, weightExponent: exponent, to: tmp))
+            }
         }
         let sphere = projection == .spherical
             ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil
