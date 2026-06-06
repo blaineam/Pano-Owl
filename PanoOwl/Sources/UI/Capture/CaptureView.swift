@@ -58,13 +58,13 @@ struct CaptureView: View {
     private var overlay: some View {
         GeometryReader { geo in
             ZStack {
-                // The whole capture grid, pinned in space (each uncaptured cell is a dot
-                // fixed at its world direction), then the active target ring on top.
-                gridDots(in: geo.size)
-                // Guidance reticle: center crosshair + the next target ring.
-                reticle(in: geo.size)
+                // No guide until the user taps the shutter to anchor the start position;
+                // then a SINGLE guide ring snaps to the next grid cell + captured frames.
+                if cam.started {
+                    reticle(in: geo.size)
+                    capturedFramesOverlay(in: geo.size)
+                }
                 levelIndicator(in: geo.size)
-                capturedFramesOverlay(in: geo.size)
 
                 VStack {
                     statusBar
@@ -74,25 +74,6 @@ struct CaptureView: View {
                 .padding()
 
                 if stitching { stitchingOverlay }
-            }
-        }
-    }
-
-    /// Every not-yet-captured grid cell as a small dot fixed at its world direction —
-    /// so the capture grid is visibly anchored in space and the guide "snaps" between
-    /// these points instead of floating freely. The active target gets the big ring.
-    private func gridDots(in size: CGSize) -> some View {
-        let targets = cam.guidance.plan.targets.filter {
-            !cam.guidance.isCaptured($0.id) && $0.id != cam.aimTargetID
-        }
-        return ForEach(targets, id: \.id) { t in
-            let p = screenOffset(cam.targetWorldDir(yawDegrees: t.yawDegrees, pitchDegrees: t.pitchDegrees), in: size)
-            if p.front, abs(p.offset.width) < size.width * 0.55, abs(p.offset.height) < size.height * 0.55 {
-                Circle()
-                    .fill(PanoTheme.accent.opacity(0.30))
-                    .frame(width: 16, height: 16)
-                    .overlay(Circle().stroke(.white.opacity(0.55), lineWidth: 1.5))
-                    .position(x: size.width / 2 + p.offset.width, y: size.height / 2 + p.offset.height)
             }
         }
     }
@@ -214,35 +195,41 @@ struct CaptureView: View {
     /// else lives in the settings sheet so the viewfinder isn't crowded. Stop and
     /// stitch whenever you like — a full sphere is never required.
     private var controls: some View {
-        HStack(spacing: 18) {
-            Button(role: .destructive) { cam.reset() } label: {
-                Image(systemName: "arrow.counterclockwise").font(.title3).frame(width: 30)
-            }.buttonStyle(.bordered).tint(.white)
-
-            Button { showSettings = true } label: {
-                Image(systemName: "slider.horizontal.3").font(.title3).frame(width: 30)
-            }.buttonStyle(.bordered).tint(.white)
-
-            Spacer()
-
-            // Manual shutter — always works, so you're never stuck on the reticle.
-            Button { cam.captureManually() } label: {
+        // ZStack so the shutter is centered on screen regardless of the side controls'
+        // widths (it was visibly shoved right before).
+        ZStack {
+            // Centered shutter — first tap STARTS the capture (anchors here), then it
+            // takes manual frames; auto-capture handles the rest once started.
+            Button { cam.shutterTapped() } label: {
                 ZStack {
                     Circle().stroke(.white, lineWidth: 4).frame(width: 72, height: 72)
                     Circle().fill(cam.onTargetNow ? Color.green : .white).frame(width: 58, height: 58)
+                    if !cam.started {
+                        Image(systemName: "play.fill").foregroundStyle(.black).font(.title3)
+                    }
                 }
             }
             .disabled(stitching)
-            .accessibilityLabel("Capture frame")
+            .accessibilityLabel(cam.started ? "Capture frame" : "Start capture")
 
-            Spacer()
+            HStack {
+                Button(role: .destructive) { cam.reset() } label: {
+                    Image(systemName: "arrow.counterclockwise").font(.title3).frame(width: 30)
+                }.buttonStyle(.bordered).tint(.white)
 
-            Button { Task { await stitch() } } label: {
-                Label("\(cam.capturedURLs.count)", systemImage: "square.grid.3x3.square")
-                    .font(.headline)
+                Button { showSettings = true } label: {
+                    Image(systemName: "slider.horizontal.3").font(.title3).frame(width: 30)
+                }.buttonStyle(.bordered).tint(.white)
+
+                Spacer()
+
+                Button { Task { await stitch() } } label: {
+                    Label("\(cam.capturedURLs.count)", systemImage: "square.grid.3x3.square")
+                        .font(.headline)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(cam.capturedURLs.count < 2 || stitching)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(cam.capturedURLs.count < 2 || stitching)
         }
         .padding(14)
         .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))

@@ -201,6 +201,10 @@ final class CameraController: NSObject {
 
     var authorized = false
     var running = false
+    /// The user hasn't tapped the shutter yet. Before this: continuous autofocus, no
+    /// guide shown. On first tap: lock focus/exposure, drop the first frame here, and
+    /// the guide + auto-capture begin (anchored around that start position).
+    var started = false
     var yaw = 0.0
     var pitch = 0.0
     var roll = 0.0                       // device roll (deg) — drives the level indicator
@@ -293,8 +297,23 @@ final class CameraController: NSObject {
         availableLenses = lenses.isEmpty ? [.wide] : lenses
         running = true
         rebuildPlan(fov: fov)
-        if settingsLocked { cam.lockForPanorama() }   // match every frame's AE/AWB/focus
+        // Keep continuous autofocus/exposure BEFORE the user starts — lock only on the
+        // first shutter tap (in `startCapture`). Locking at startup left focus stuck.
+        statusText = "Autofocusing — tap the shutter to start"
     }
+
+    /// First shutter tap: anchor here, lock AE/AWB/focus so every frame matches, drop
+    /// the first frame, and begin the guided/auto-capture flow.
+    func startCapture() {
+        guard running, !started else { return }
+        started = true
+        startYaw = nil; smoothedYaw = nil   // re-anchor the grid to where capture begins
+        if settingsLocked { cam.lockForPanorama() }
+        captureManually()
+    }
+
+    /// Shutter button: starts the capture on the first tap, then takes manual frames.
+    func shutterTapped() { started ? captureManually() : startCapture() }
 
     func selectLens(_ lens: Lens) {
         currentLens = lens
@@ -328,8 +347,9 @@ final class CameraController: NSObject {
 
     // MARK: - Spatial (gimbal-free) overlay placement
 
-    /// CoreMotion's rotation matrix as a column-major simd matrix. With this, `R * v`
-    /// maps a vector from the device frame into the world (reference) frame.
+    /// CoreMotion's rotation matrix as a column-major simd matrix. CMAttitude's matrix
+    /// maps reference→device (`v_device = R · v_world`), so `R · v_world` gives the
+    /// vector in the device frame and `Rᵀ · v_device` recovers the world vector.
     static func simdMatrix(from m: CMRotationMatrix) -> simd_double3x3 {
         simd_double3x3(columns: (SIMD3(m.m11, m.m21, m.m31),
                                  SIMD3(m.m12, m.m22, m.m32),
@@ -337,7 +357,8 @@ final class CameraController: NSObject {
     }
 
     /// World look-direction of the camera right now (used to stamp a captured frame).
-    func currentWorldDir() -> SIMD3<Double> { currentRotation * SIMD3<Double>(0, 0, -1) }
+    /// Camera forward is −z in the device frame → Rᵀ · (0,0,−1) in world coords.
+    func currentWorldDir() -> SIMD3<Double> { currentRotation.transpose * SIMD3<Double>(0, 0, -1) }
 
     /// World direction of a grid target at (yaw, pitch) relative to the start heading —
     /// azimuth/elevation around the world vertical, so it's correct at any device tilt.
@@ -348,8 +369,9 @@ final class CameraController: NSObject {
     }
 
     /// Re-express a world direction in the CURRENT device frame (camera looks down −z).
+    /// Reference→device is `R · v_world`.
     func deviceDirection(forWorld w: SIMD3<Double>) -> SIMD3<Double> {
-        currentRotation.transpose * w
+        currentRotation * w
     }
 
     /// Approx. vertical field of view (deg) of the active lens, for projection scaling.
@@ -376,7 +398,7 @@ final class CameraController: NSObject {
             // held upright and level; ± when rolled. Raw attitude.roll spins in this pose.
             let g = m.gravity
             let rollDeg = atan2(g.x, -g.y) * 180 / .pi
-            let R = Self.simdMatrix(from: a.rotationMatrix)   // device → world (reference)
+            let R = Self.simdMatrix(from: a.rotationMatrix)   // reference → device
             MainActor.assumeIsolated {   // CoreMotion delivers on the main thread
                 self.roll = rollDeg
                 self.currentRotation = R
@@ -384,7 +406,7 @@ final class CameraController: NSObject {
                     self.startYaw = yawDeg; self.smoothedYaw = nil
                     // Heading azimuth of the initial aim — the yaw=0 reference for the
                     // target grid, so it grows relative to where capture started.
-                    let f0 = R * SIMD3<Double>(0, 0, -1)
+                    let f0 = R.transpose * SIMD3<Double>(0, 0, -1)   // world forward
                     self.startAzimuth = atan2(f0.y, f0.x)
                 }
                 let rel = self.guidance.wrapDegrees(yawDeg - (self.startYaw ?? 0))
@@ -410,6 +432,8 @@ final class CameraController: NSObject {
 
     private func evaluate() {
         if cooldownFrames > 0 { cooldownFrames -= 1 }
+        // No guide and no auto-capture until the user starts (tap shutter to anchor).
+        guard started else { onTargetNow = false; aimTargetID = nil; return }
         updateAimTarget()
         guard running, !capturing, let target = aimTarget else {
             onTargetNow = false
@@ -531,6 +555,9 @@ final class CameraController: NSObject {
     func reset() {
         captures.removeAll()
         guidance = CaptureGuidance(plan: guidance.plan)
+        started = false
+        if settingsLocked { cam.unlockSettings() }   // back to continuous AF for re-aim
+        statusText = "Autofocusing — tap the shutter to start"
         startYaw = nil
         smoothedYaw = nil
         prevYaw = nil
