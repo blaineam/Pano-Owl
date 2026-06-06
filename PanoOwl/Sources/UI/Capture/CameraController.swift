@@ -212,6 +212,15 @@ final class CameraController: NSObject {
     /// end whenever, no full 360 required) or a full multi-row sphere.
     enum Shape: String, CaseIterable, Identifiable { case levelRow = "Level Row", sphere = "Sphere"; var id: String { rawValue } }
 
+    /// How the camera moves: PIVOT in place (rotational → spherical pano, the snapping
+    /// FOV grid guide) or SLIDE along a flat surface (translational → planar pano, e.g.
+    /// a wall/overhead/ground; keep the phone parallel and pan steadily).
+    enum CaptureMode: String, CaseIterable, Identifiable {
+        case pivot = "Pivot", slide = "Slide"
+        var id: String { rawValue }
+    }
+    var captureMode: CaptureMode = .pivot
+
     var authorized = false
     var running = false
     /// The user hasn't tapped the shutter yet. Before this: continuous autofocus, no
@@ -345,6 +354,7 @@ final class CameraController: NSObject {
     }
 
     func setShape(_ s: Shape) { shape = s; rebuildPlan(fov: lastFOV); reset() }
+    func setCaptureMode(_ m: CaptureMode) { captureMode = m; reset() }
     private var lastFOV = 65.0
 
     private func rebuildPlan(fov: Double) {
@@ -447,6 +457,7 @@ final class CameraController: NSObject {
         if cooldownFrames > 0 { cooldownFrames -= 1 }
         // No guide and no auto-capture until the user starts (tap shutter to anchor).
         guard started else { onTargetNow = false; aimTargetID = nil; return }
+        if captureMode == .slide { evaluateSlide(); return }
         updateAimTarget()
         guard running, !capturing, let target = aimTarget else {
             onTargetNow = false
@@ -461,9 +472,26 @@ final class CameraController: NSObject {
         if onTargetNow && steady && autoCapture && cooldownFrames == 0 { capture(for: target.id) }
     }
 
+    /// Slide (planar) capture: there's no fixed direction grid (the phone translates,
+    /// which device motion can't measure), so auto-capture frames at a steady cadence
+    /// while sliding — overlap comes from a comfortable pace; the stitcher aligns by
+    /// features. Manual shutter also works. `cooldownFrames` (set after each shot) sets
+    /// the spacing (~0.6 s), and the blur gate drops smeared frames.
+    private func evaluateSlide() {
+        onTargetNow = false
+        statusText = "Slide steadily across the surface — \(captures.count) captured"
+        guard running, !capturing, autoCapture, cooldownFrames == 0 else { return }
+        capture(for: captures.count)
+    }
+
     /// Manual shutter — always captures the current frame against the nearest
     /// target, so the user is never stuck waiting on auto-capture.
     func captureManually() {
+        if captureMode == .slide {   // no grid target in slide mode
+            guard running, !capturing else { return }
+            capture(for: captures.count)
+            return
+        }
         guard running, !capturing,
               let t = aimTarget ?? guidance.nextTarget(yaw: yaw, pitch: pitch, contiguous: true) else { return }
         capture(for: t.id)

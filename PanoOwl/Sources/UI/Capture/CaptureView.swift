@@ -58,9 +58,9 @@ struct CaptureView: View {
     private var overlay: some View {
         GeometryReader { geo in
             ZStack {
-                // No guide until the user taps the shutter to anchor the start position;
-                // then a SINGLE guide ring snaps to the next grid cell + captured frames.
-                if cam.started {
+                // Pivot mode: no guide until the user taps to anchor; then a SINGLE ring
+                // snaps to the next grid cell, with captured frames pinned in space.
+                if cam.started && cam.captureMode == .pivot {
                     reticle(in: geo.size)
                     capturedFramesOverlay(in: geo.size)
                 }
@@ -239,6 +239,16 @@ struct CaptureView: View {
     private var settingsSheet: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("Mode", selection: Binding(get: { cam.captureMode },
+                                                      set: { cam.setCaptureMode($0) })) {
+                        ForEach(CameraController.CaptureMode.allCases) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                } footer: {
+                    Text(cam.captureMode == .pivot
+                         ? "Pivot in place — rotate the phone around you for a spherical/360 panorama."
+                         : "Slide along a flat surface (wall, ground, overhead), keeping the phone parallel, for a flat planar mosaic.")
+                }
                 if cam.availableLenses.count > 1 {
                     Picker("Lens", selection: Binding(get: { cam.currentLens }, set: { cam.selectLens($0) })) {
                         ForEach(cam.availableLenses) { Text($0.rawValue).tag($0) }
@@ -275,9 +285,13 @@ struct CaptureView: View {
         defer { stitching = false }
         cam.stop()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("CaptureOut-\(UUID().uuidString)")
+        // Pivot → spherical/rotational; Slide → planar mosaic of a flat surface.
+        let options = cam.captureMode == .slide
+            ? StitchOptions(projection: .planar, geometry: .planar)
+            : StitchOptions(projection: .spherical, geometry: .rotational)
         let request = StitchRequest(
             images: cam.capturedURLs.map { PanoSourceImage(url: $0) },
-            options: StitchOptions(projection: .spherical, geometry: .rotational),
+            options: options,
             outputDirectory: dir,
             geoTag: PanoGeoTag(latitude: cam.coordinate?.latitude,
                                longitude: cam.coordinate?.longitude,
