@@ -134,7 +134,14 @@ struct ARCaptureView: View {
         .sheet(isPresented: $showSettings) {
             NavigationStack {
                 Form {
+                    if cam.availableLenses.count > 1 {
+                        Picker("Lens", selection: Binding(get: { cam.currentLens },
+                                                          set: { cam.selectLens($0) })) {
+                            ForEach(cam.availableLenses) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented)
+                    }
                     Toggle("Auto-capture on target", isOn: $cam.autoCapture)
+                    Toggle("Lock focus & exposure", isOn: $cam.settingsLocked)
                     if !cam.captures.isEmpty {
                         Section("Captured frames (\(cam.captures.count))") {
                             Button {

@@ -103,6 +103,16 @@ final class CameraSession: NSObject, @unchecked Sendable {
 
     func stop() { queue.async { [self] in if session.isRunning { session.stopRunning() } } }
 
+    /// Restart an already-configured session (for the ARKit hybrid: AVCapture is
+    /// started only for the brief moment of each still, then stopped).
+    func resume(_ done: @escaping @Sendable () -> Void) {
+        queue.async { [self] in
+            if !session.isRunning { session.startRunning() }
+            done()
+        }
+    }
+    var isConfigured: Bool { !session.inputs.isEmpty }
+
     /// Lock exposure, white balance, and focus at their current (auto-metered)
     /// values so every frame of the pano matches — the single biggest win for
     /// reliable stitching. Call once the preview has settled.

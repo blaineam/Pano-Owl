@@ -41,6 +41,17 @@ final class ARCaptureController: NSObject {
     /// Brief white flash when a frame is grabbed (masks the high-res capture hitch).
     var flash = false
 
+    // MARK: Hybrid AVCapture (full-res / lens / locked settings per still)
+    /// Each still is taken by AVCapture: ARKit pauses, AVCapture grabs a full-resolution
+    /// (up to 48MP) frame on the chosen lens with locked focus/exposure, then ARKit
+    /// resumes — all under the flash so the swap is invisible. ARKit only tracks/guides.
+    private let avcam = CameraSession()
+    var currentLens: CameraController.Lens = .wide
+    var availableLenses: [CameraController.Lens] = [.wide]
+    var settingsLocked = true
+    private var avConfigured = false
+    private var arConfig: ARWorldTrackingConfiguration?
+
     /// Grid topology (frontier growth, captured set). Direction math is done here in 3D.
     var guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
                                                      horizontalFOV: 50, verticalFOV: 64,
@@ -102,12 +113,20 @@ final class ARCaptureController: NSObject {
         // Capture tab) run without reset so the existing anchors keep their place instead
         // of shifting to a new tracking origin.
         session.run(config, options: hasRunOnce ? [] : [.resetTracking, .removeExistingAnchors])
+        arConfig = config
         hasRunOnce = true
         running = true
     }
     private var hasRunOnce = false
 
-    func stop() { session.pause(); running = false }
+    /// Resume world tracking after a hybrid AVCapture still (no reset → anchors persist).
+    private func resumeAR() {
+        guard let config = arConfig else { start(); return }
+        session.run(config, options: [])
+        running = true
+    }
+
+    func stop() { session.pause(); avcam.stop(); running = false }
 
     static var isSupported: Bool { ARWorldTrackingConfiguration.isSupported }
 
@@ -281,29 +300,58 @@ final class ARCaptureController: NSObject {
 
     // MARK: - Capture
 
+    func selectLens(_ lens: CameraController.Lens) {
+        guard lens != currentLens else { return }
+        currentLens = lens
+        avConfigured = false   // reconfigure AVCapture with the new lens on the next still
+        avcam.stop()
+    }
+
+    // MARK: - Capture (ARKit pauses → AVCapture full-res still → ARKit resumes)
+
     private func capture(cell: CapturePlan.Target) {
         guard !capturing else { return }
         capturing = true
-        flash = true
+        flash = true                       // flash stays up until ARKit is back (masks the swap)
         let cellID = cell.id, yaw = cell.yawDegrees, pitch = cell.pitchDegrees
-        // Grab a high-resolution still on demand (off the render path). The flash masks
-        // the brief grab; the high-res buffer is released as soon as we've encoded it.
-        if #available(iOS 16.0, *) {
-            session.captureHighResolutionFrame { [weak self] frame, _ in
-                Task { @MainActor in self?.finishCapture(frame: frame, cellID: cellID, yaw: yaw, pitch: pitch) }
+        session.pause()                    // free the camera for AVCapture
+        let settle = avConfigured ? 0.30 : 0.85   // first still waits for AF/AE to converge
+        if avConfigured {
+            avcam.resume { [weak self] in
+                Task { @MainActor in self?.hybridGrab(cellID: cellID, yaw: yaw, pitch: pitch, settle: settle) }
             }
-        } else if let frame = session.currentFrame {
-            finishCapture(frame: frame, cellID: cellID, yaw: yaw, pitch: pitch)
-        } else { capturing = false; flash = false }
+        } else {
+            avcam.configure(preferred: currentLens.deviceType,
+                            candidates: CameraController.Lens.allCases.map(\.deviceType)) { [weak self] present, _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.avConfigured = true
+                    let lenses = CameraController.Lens.allCases.filter { present.contains($0.deviceType) }
+                    self.availableLenses = lenses.isEmpty ? [.wide] : lenses
+                    self.hybridGrab(cellID: cellID, yaw: yaw, pitch: pitch, settle: settle)
+                }
+            }
+        }
     }
 
-    private func finishCapture(frame: ARFrame?, cellID: Int, yaw: Double, pitch: Double) {
-        defer { capturing = false; flash = false }
-        guard let frame else { statusText = "Capture failed — try again."; return }
-        // Portrait-orient the sensor buffer, then a CGImage for blur scoring + save.
-        let ci = CIImage(cvPixelBuffer: frame.capturedImage).oriented(.right)
-        guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
+    private func hybridGrab(cellID: Int, yaw: Double, pitch: Double, settle: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
+            guard let self else { return }
+            if self.settingsLocked { self.avcam.lockForPanorama() }   // lock focus/exposure/WB
+            self.avcam.capture(targetID: cellID) { [weak self] data, _ in
+                Task { @MainActor in self?.finishHybridCapture(data: data, cellID: cellID, yaw: yaw, pitch: pitch) }
+            }
+        }
+    }
 
+    private func finishHybridCapture(data: Data?, cellID: Int, yaw: Double, pitch: Double) {
+        avcam.stop()        // release the camera
+        resumeAR()          // world tracking back on (anchors persist)
+        defer { capturing = false; flash = false }
+        guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            statusText = "Capture failed — try again."; return
+        }
         let sharp = BlurDetector.sharpness(of: cg)
         sceneBaseline = sceneBaseline == 0 ? sharp : sceneBaseline * 0.7 + sharp * 0.3
         let ok = FrameQuality.confidence(sharpness: sharp, baseline: sceneBaseline).isAcceptable
@@ -315,12 +363,9 @@ final class ARCaptureController: NSObject {
         blurAttempts[cellID] = nil
         lastWasBlurry = !ok
         cooldown = 14
-
-        let url = captureDir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).jpg")
-        guard let dst = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return }
-        CGImageDestinationAddImage(dst, cg, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
-        guard CGImageDestinationFinalize(dst) else { statusText = "Couldn't save the frame."; return }
-
+        // The AVCapture HEIC already carries correct EXIF orientation — save the bytes.
+        let url = captureDir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).heic")
+        do { try data.write(to: url) } catch { statusText = "Couldn't save the frame."; return }
         let thumb = PlatformImage.downsampled(contentsOf: url, maxPixel: 240)
         captures.append(ARCapturedFrame(cellID: cellID, url: url, yaw: yaw, pitch: pitch, thumbnail: thumb))
         guidance.markCaptured(cellID)
