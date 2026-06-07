@@ -6,6 +6,7 @@ import CoreImage
 import ImageIO
 import UniformTypeIdentifiers
 import Photos
+import CoreMotion
 import PanoCore
 import PanoCapture
 
@@ -58,6 +59,14 @@ final class ARCaptureController: NSObject {
                                                      horizontalSweep: 360, verticalSweep: 140))
     var aimTargetID: Int?
     var onTargetNow = false
+    /// Device roll (deg) from CoreMotion — drives the "hold still" level during the
+    /// black capture pause (ARKit is paused then, so it can't provide it).
+    var roll = 0.0
+    /// True when auto-capture should be firing but isn't (on-target but not steady), so
+    /// the UI can nudge the user to tap the shutter manually.
+    var suggestManualShutter = false
+    private var onTargetFrames = 0
+    private let motion = CMMotionManager()
 
     // Projected overlay (view coords), recomputed every frame.
     var activeRing: CGPoint?
@@ -116,6 +125,13 @@ final class ARCaptureController: NSObject {
         arConfig = config
         hasRunOnce = true
         running = true
+        if motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive {
+            motion.deviceMotionUpdateInterval = 1.0 / 30.0
+            motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
+                guard let self, let g = m?.gravity else { return }
+                self.roll = atan2(g.x, -g.y) * 180 / .pi
+            }
+        }
     }
     private var hasRunOnce = false
 
@@ -126,7 +142,7 @@ final class ARCaptureController: NSObject {
         running = true
     }
 
-    func stop() { session.pause(); avcam.stop(); running = false }
+    func stop() { session.pause(); avcam.stop(); motion.stopDeviceMotionUpdates(); running = false }
 
     static var isSupported: Bool { ARWorldTrackingConfiguration.isSupported }
 
@@ -264,10 +280,15 @@ final class ARCaptureController: NSObject {
             onTargetNow = ang < toleranceRad
             activeRing = project(centerPos + dir * radius, frame: frame)
             let steady = angularSpeed < 0.02   // ~1.1°/frame
-            statusText = onTargetNow ? (steady ? "Hold steady…" : "Slow down to lock") : "Aim at a purple dot"
+            // On a dot but not firing for a while (never settling) → nudge to shoot manually.
+            onTargetFrames = onTargetNow ? onTargetFrames + 1 : 0
+            suggestManualShutter = onTargetNow && !steady && cooldown == 0 && onTargetFrames > 45
+            statusText = onTargetNow
+                ? (steady ? "Hold steady…" : (suggestManualShutter ? "Hold still, or tap the shutter" : "Slow down to lock"))
+                : "Aim at a purple dot"
             if onTargetNow, steady, autoCapture, cooldown == 0, !capturing { capture(cell: cell) }
         } else {
-            onTargetNow = false; activeRing = nil
+            onTargetNow = false; activeRing = nil; suggestManualShutter = false; onTargetFrames = 0
             statusText = guidance.frontierTargets().isEmpty ? "Tap Stitch when done" : "Aim at a purple dot"
         }
     }

@@ -22,6 +22,13 @@ struct ARCaptureView: View {
                     Color.black.opacity(cam.flash ? 1 : 0).ignoresSafeArea()
                         .allowsHitTesting(false)
                         .animation(.easeInOut(duration: 0.28), value: cam.flash)
+                    // While it's black, ask the user to hold still (the still is taken a
+                    // beat after the swap, so any drift here lands the frame off its cell)
+                    // and show a live level so they keep the same framing.
+                    holdStillOverlay
+                        .opacity(cam.flash ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.28), value: cam.flash)
+                        .allowsHitTesting(false)
                 } else {
                     PanoTheme.backgroundGradient.opacity(0.2).ignoresSafeArea()
                     ContentUnavailableView("AR Not Supported",
@@ -34,6 +41,27 @@ struct ARCaptureView: View {
             .keepAwake(cam.running)
             .task { cam.start() }
             .onDisappear { cam.stop() }
+        }
+    }
+
+    /// Shown over the black capture pause: "hold still" + a level so the framing doesn't
+    /// drift while the high-resolution photo is grabbed.
+    private var holdStillOverlay: some View {
+        VStack(spacing: 22) {
+            ProgressView().controlSize(.large).tint(.white)
+            Text("Hold still")
+                .font(.title2.bold()).foregroundStyle(.white)
+            Text("Capturing the high-resolution photo — keep the phone steady until the view returns.")
+                .font(.callout).foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center).padding(.horizontal, 40)
+            // A simple roll level: align the bar flat (green) and don't move.
+            ZStack {
+                Capsule().fill(.white.opacity(0.3)).frame(width: 150, height: 3)
+                Capsule().fill(abs(cam.roll) < 1.5 ? Color.green : Color.yellow)
+                    .frame(width: 150, height: 3)
+                    .rotationEffect(.degrees(-cam.roll))
+            }
+            .animation(.easeOut(duration: 0.1), value: cam.roll)
         }
     }
 
