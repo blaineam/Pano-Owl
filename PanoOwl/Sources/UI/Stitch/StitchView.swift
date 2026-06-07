@@ -35,11 +35,10 @@ struct StitchView: View {
             }
             .navigationTitle("Stitch")
             .keepAwake(model.isBusy)
-            .onChange(of: handoff.pendingURLs) { _, urls in
-                guard let urls else { return }
-                handoff.pendingURLs = nil
-                model.stitchTask = Task { await model.stitchFromCaptured(urls, using: engine) }
-            }
+            // Consume a capture hand-off both on change AND on appear — the change can
+            // land while the Stitch tab is offscreen (so its onChange never fires).
+            .onChange(of: handoff.pendingURLs) { _, _ in consumeHandoff() }
+            .onAppear { consumeHandoff() }
             .toolbar {
                 if model.resultImage != nil || !model.pickerItems.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
@@ -48,6 +47,13 @@ struct StitchView: View {
                 }
             }
         }
+    }
+
+    /// Start stitching frames handed over from the Capture tab (once).
+    private func consumeHandoff() {
+        guard let urls = handoff.pendingURLs, !model.isBusy else { return }
+        handoff.pendingURLs = nil
+        model.stitchTask = Task { await model.stitchFromCaptured(urls, using: engine) }
     }
 
     @ViewBuilder

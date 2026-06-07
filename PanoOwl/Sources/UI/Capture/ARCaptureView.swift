@@ -135,11 +135,23 @@ struct ARCaptureView: View {
             NavigationStack {
                 Form {
                     Toggle("Auto-capture on target", isOn: $cam.autoCapture)
+                    if !cam.captures.isEmpty {
+                        Section("Captured frames (\(cam.captures.count))") {
+                            Button {
+                                Task { await cam.saveFramesToPhotos() }
+                            } label: { Label("Save frames to Photos", systemImage: "photo.on.rectangle.angled") }
+                            // Export the raw frames to Files (iCloud Drive, a folder, etc.)
+                            // to stitch or use later.
+                            ShareLink(items: cam.capturedURLs) {
+                                Label("Save frames to Files…", systemImage: "folder.badge.plus")
+                            }
+                        }
+                    }
                 }
                 .navigationTitle("Capture Settings")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSettings = false } } }
-            }.presentationDetents([.height(160)])
+            }.presentationDetents([.medium])
         }
     }
 
