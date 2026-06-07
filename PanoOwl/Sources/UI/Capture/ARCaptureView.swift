@@ -104,11 +104,13 @@ struct ARCaptureView: View {
             ForEach(cam.capturedPoints, id: \.frame.id) { c in
                 capturedThumb(c.frame).position(c.point)
             }
-            Circle().stroke(.white.opacity(0.5), lineWidth: 2).frame(width: 80, height: 80)   // centre
+            // White guide ring; auto-capture fires only once the purple ring is fully
+            // inside it (the on-target window matches: ~18pt ⇒ the small purple ⊂ white).
+            Circle().stroke(.white.opacity(0.6), lineWidth: 2.5).frame(width: 96, height: 96)   // centre
             if let ring = cam.activeRing {
                 Circle()
                     .stroke(cam.onTargetNow ? Color.green : PanoTheme.accent, lineWidth: 4)
-                    .frame(width: cam.onTargetNow ? 92 : 66, height: cam.onTargetNow ? 92 : 66)
+                    .frame(width: cam.onTargetNow ? 80 : 52, height: cam.onTargetNow ? 80 : 52)
                     .position(ring)
                     .animation(.easeOut(duration: 0.12), value: ring)
             }

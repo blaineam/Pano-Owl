@@ -439,7 +439,7 @@ final class ARCaptureController: NSObject {
             // intuitive "engulf" alignment), gated by the angle so it can't fire behind.
             let centre = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
             let nearCentre = activeRing.map {
-                hypot($0.x - centre.x, $0.y - centre.y) < min(viewportSize.width, viewportSize.height) * 0.07
+                hypot($0.x - centre.x, $0.y - centre.y) < 18   // purple ring fully inside the white guide ("engulf")
             } ?? false
             onTargetNow = nearCentre && ang < toleranceRad
             let steady = angularSpeed < 0.02   // ~1.1°/frame
@@ -488,7 +488,7 @@ final class ARCaptureController: NSObject {
         if let id = activeID, let cell = frontier.first(where: { $0.id == id }) {
             activeRing = project(cellWorldPos(cell), frame: frame)
             let nearCentre = activeRing.map {
-                hypot($0.x - centre.x, $0.y - centre.y) < min(viewportSize.width, viewportSize.height) * 0.07
+                hypot($0.x - centre.x, $0.y - centre.y) < 18   // purple ring fully inside the white guide ("engulf")
             } ?? false
             onTargetNow = nearCentre && !tooClose
             let steady = angularSpeed < 0.02
