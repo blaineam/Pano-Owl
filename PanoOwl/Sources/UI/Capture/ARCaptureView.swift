@@ -106,11 +106,11 @@ struct ARCaptureView: View {
             }
             // White guide ring; auto-capture fires only once the purple ring is fully
             // inside it (the on-target window matches: ~18pt ⇒ the small purple ⊂ white).
-            Circle().stroke(.white.opacity(0.6), lineWidth: 2.5).frame(width: 96, height: 96)   // centre
+            Circle().stroke(.white.opacity(0.6), lineWidth: 2.5).frame(width: 120, height: 120)   // centre
             if let ring = cam.activeRing {
                 Circle()
                     .stroke(cam.onTargetNow ? Color.green : PanoTheme.accent, lineWidth: 4)
-                    .frame(width: cam.onTargetNow ? 80 : 52, height: cam.onTargetNow ? 80 : 52)
+                    .frame(width: cam.onTargetNow ? 84 : 44, height: cam.onTargetNow ? 84 : 44)
                     .position(ring)
                     .animation(.easeOut(duration: 0.12), value: ring)
             }
