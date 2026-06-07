@@ -1,0 +1,310 @@
+#if os(iOS)
+import SwiftUI
+import ARKit
+import simd
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
+import PanoCore
+import PanoCapture
+
+/// A captured panorama frame + the grid cell + look direction it was shot at.
+struct ARCapturedFrame: Identifiable {
+    let id = UUID()
+    let cellID: Int
+    let url: URL
+    let yaw: Double
+    let pitch: Double
+    let thumbnail: PlatformImage?
+}
+
+/// ARKit-based panorama capture. World tracking gives a rock-solid, drift-free frame
+/// of reference, so the guide grid is anchored in space (placed with the camera's own
+/// `projectPoint`, not hand-rolled attitude math) and continuous autofocus keeps frames
+/// sharp. Full-resolution stills are grabbed with `captureHighResolutionFrame` *while*
+/// tracking continues. All UI state is on the main actor.
+@MainActor
+@Observable
+final class ARCaptureController: NSObject {
+
+    let session = ARSession()
+    var running = false
+    var trackingNormal = false
+    /// Tap the shutter to anchor the start cell; the guide + auto-capture begin after.
+    var started = false
+    var statusText = "Move the phone slowly to start tracking"
+    var captures: [ARCapturedFrame] = []
+    var capturedURLs: [URL] { captures.map(\.url) }
+    var autoCapture = true
+    var lastWasBlurry = false
+    /// Brief white flash when a frame is grabbed (masks the high-res capture hitch).
+    var flash = false
+
+    /// Grid topology (frontier growth, captured set). Direction math is done here in 3D.
+    var guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
+                                                     horizontalFOV: 50, verticalFOV: 64,
+                                                     horizontalSweep: 360, verticalSweep: 140))
+    var aimTargetID: Int?
+    var onTargetNow = false
+
+    // Projected overlay (view coords), recomputed every frame.
+    var activeRing: CGPoint?
+    var frontierPoints: [(id: Int, point: CGPoint)] = []
+    var capturedPoints: [(frame: ARCapturedFrame, point: CGPoint)] = []
+    var viewportSize: CGSize = UIScreen.main.bounds.size
+
+    // World frame anchored at the start.
+    private var centerPos = simd_float3(0, 0, 0)
+    private var hFwd0 = simd_float3(0, 0, -1)   // horizontal start forward (azimuth 0)
+    private var hRight0 = simd_float3(1, 0, 0)
+    private let worldUp = simd_float3(0, 1, 0)
+    private let radius: Float = 4
+    private var planBuilt = false
+
+    private var capturing = false
+    private var cooldown = 0
+    private var prevForward = simd_float3(0, 0, -1)
+    private var angularSpeed: Float = 0          // radians/frame of the camera axis
+    private var blurAttempts: [Int: Int] = [:]
+    private let maxBlurAttempts = 3
+    private var sceneBaseline = 0.0
+    private let toleranceRad = Float(8 * Double.pi / 180)   // ~8° on-target window
+
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let captureDir: URL = {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("ARCapture-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+
+    // MARK: - Lifecycle
+
+    func start() {
+        let config = ARWorldTrackingConfiguration()
+        config.worldAlignment = .gravity            // +Y = up, so pitch is gravity-referenced
+        config.isAutoFocusEnabled = true            // continuous AF — never gets stuck
+        config.planeDetection = []
+        if #available(iOS 16.0, *),
+           let hi = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+            config.videoFormat = hi                 // enables full-res captureHighResolutionFrame
+        }
+        session.delegate = self
+        session.delegateQueue = .main
+        session.run(config, options: [.resetTracking, .removeExistingAnchors])
+        running = true
+    }
+
+    func stop() { session.pause(); running = false }
+
+    static var isSupported: Bool { ARWorldTrackingConfiguration.isSupported }
+
+    // MARK: - Shutter
+
+    func shutterTapped() { started ? captureManually() : startCapture() }
+
+    /// First tap: anchor the world frame here and capture the start cell.
+    func startCapture() {
+        guard let frame = session.currentFrame, !started, trackingNormal else { return }
+        started = true
+        anchorWorld(to: frame)
+        let elevation = startElevationDegrees(frame)
+        if let c = guidance.nextTarget(yaw: 0, pitch: elevation, contiguous: false) {
+            capture(cell: c)
+        }
+    }
+
+    /// Manual shutter — capture the currently-aimed frontier cell (or the start cell).
+    func captureManually() {
+        guard let frame = session.currentFrame, !capturing else { return }
+        if !started { startCapture(); return }
+        let fwd = forward(of: frame)
+        if let c = nearestFrontier(to: fwd)?.cell ?? guidance.nextTarget(yaw: 0, pitch: 0, contiguous: true) {
+            capture(cell: c)
+        }
+    }
+
+    func redo(_ frameID: UUID) {
+        guard let i = captures.firstIndex(where: { $0.id == frameID }) else { return }
+        let f = captures.remove(at: i)
+        try? FileManager.default.removeItem(at: f.url)
+        guidance.unmarkCaptured(f.cellID)
+        statusText = "Removed — re-aim to recapture."
+    }
+
+    func reset() {
+        captures.removeAll()
+        guidance = CaptureGuidance(plan: guidance.plan)
+        started = false
+        blurAttempts.removeAll()
+        aimTargetID = nil; onTargetNow = false
+        activeRing = nil; frontierPoints = []; capturedPoints = []
+        statusText = "Move the phone slowly to start tracking"
+    }
+
+    // MARK: - World frame helpers
+
+    private func anchorWorld(to frame: ARFrame) {
+        let t = frame.camera.transform
+        centerPos = simd_make_float3(t.columns.3)
+        let f = forward(of: frame)
+        let horiz = f - simd_dot(f, worldUp) * worldUp
+        hFwd0 = simd_length(horiz) > 1e-4 ? simd_normalize(horiz) : simd_float3(0, 0, -1)
+        hRight0 = simd_normalize(simd_cross(hFwd0, worldUp))
+    }
+
+    /// Camera look direction (−Z of the transform) in world space.
+    private func forward(of frame: ARFrame) -> simd_float3 {
+        simd_normalize(-simd_make_float3(frame.camera.transform.columns.2))
+    }
+
+    private func startElevationDegrees(_ frame: ARFrame) -> Double {
+        Double(asin(max(-1, min(1, simd_dot(forward(of: frame), worldUp)))) * 180 / .pi)
+    }
+
+    /// World direction of a grid cell: azimuth = yaw (from start), elevation = pitch.
+    private func worldDir(yaw: Double, pitch: Double) -> simd_float3 {
+        let y = Float(yaw * .pi / 180), p = Float(pitch * .pi / 180)
+        let horiz = cos(y) * hFwd0 + sin(y) * hRight0          // yaw around gravity
+        return cos(p) * horiz + sin(p) * worldUp               // pitch toward up
+    }
+
+    private func nearestFrontier(to fwd: simd_float3) -> (cell: CapturePlan.Target, angle: Float)? {
+        guidance.frontierTargets()
+            .map { ($0, acos(max(-1, min(1, simd_dot(fwd, worldDir(yaw: $0.yawDegrees, pitch: $0.pitchDegrees)))))) }
+            .min { $0.1 < $1.1 }
+            .map { (cell: $0.0, angle: $0.1) }
+    }
+
+    // MARK: - Per-frame update (ARSessionDelegate, on main)
+
+    private func handle(_ frame: ARFrame) {
+        if !planBuilt { buildPlan(from: frame); planBuilt = true }
+        trackingNormal = { if case .normal = frame.camera.trackingState { return true } else { return false } }()
+
+        let fwd = forward(of: frame)
+        angularSpeed = acos(max(-1, min(1, simd_dot(fwd, prevForward))))
+        prevForward = fwd
+        if cooldown > 0 { cooldown -= 1 }
+
+        guard started else {
+            statusText = trackingNormal ? "Tap the shutter to start" : "Move the phone slowly to start tracking"
+            activeRing = nil; frontierPoints = []; capturedPoints = []
+            return
+        }
+
+        // Project captured frames + frontier dots; pick the active (nearest) frontier.
+        capturedPoints = captures.compactMap { f in
+            project(centerPos + worldDir(yaw: f.yaw, pitch: f.pitch) * radius, frame: frame).map { (f, $0) }
+        }
+        let active = nearestFrontier(to: fwd)   // hysteresis below
+        var activeID = aimTargetID
+        if let a = active {
+            if let cur = aimTargetID,
+               let curCell = guidance.frontierTargets().first(where: { $0.id == cur }) {
+                let curAng = acos(max(-1, min(1, simd_dot(fwd, worldDir(yaw: curCell.yawDegrees, pitch: curCell.pitchDegrees)))))
+                activeID = (a.cell.id != cur && a.angle < curAng * 0.85) ? a.cell.id : cur
+            } else { activeID = a.cell.id }
+        } else { activeID = nil }
+        aimTargetID = activeID
+
+        var fronts: [(id: Int, point: CGPoint)] = []
+        for t in guidance.frontierTargets() where t.id != activeID {
+            if let p = project(centerPos + worldDir(yaw: t.yawDegrees, pitch: t.pitchDegrees) * radius, frame: frame) {
+                fronts.append((t.id, p))
+            }
+        }
+        frontierPoints = fronts
+
+        if let id = activeID, let cell = guidance.frontierTargets().first(where: { $0.id == id }) {
+            let dir = worldDir(yaw: cell.yawDegrees, pitch: cell.pitchDegrees)
+            let ang = acos(max(-1, min(1, simd_dot(fwd, dir))))
+            onTargetNow = ang < toleranceRad
+            activeRing = project(centerPos + dir * radius, frame: frame)
+            let steady = angularSpeed < 0.02   // ~1.1°/frame
+            statusText = onTargetNow ? (steady ? "Hold steady…" : "Slow down to lock") : "Aim at a purple dot"
+            if onTargetNow, steady, autoCapture, cooldown == 0, !capturing { capture(cell: cell) }
+        } else {
+            onTargetNow = false; activeRing = nil
+            statusText = guidance.frontierTargets().isEmpty ? "Tap Stitch when done" : "Aim at a purple dot"
+        }
+    }
+
+    private func buildPlan(from frame: ARFrame) {
+        let intr = frame.camera.intrinsics
+        let res = frame.camera.imageResolution
+        let fx = intr.columns.0.x, fy = intr.columns.1.y
+        let hfov = Double(2 * atan(Float(res.width) / (2 * fx)) * 180 / .pi)    // sensor landscape H
+        let vfov = Double(2 * atan(Float(res.height) / (2 * fy)) * 180 / .pi)   // sensor landscape V
+        // In portrait the screen-horizontal spans the sensor vertical fov, and vice-versa.
+        guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
+                                                     horizontalFOV: max(20, vfov), verticalFOV: max(20, hfov),
+                                                     horizontalSweep: 360, verticalSweep: 140))
+    }
+
+    /// World point → view-space screen point, or nil if it's behind the camera/off-screen.
+    private func project(_ p: simd_float3, frame: ARFrame) -> CGPoint? {
+        let view = frame.camera.viewMatrix(for: .portrait)
+        let cs = view * simd_float4(p, 1)
+        guard cs.z < 0 else { return nil }   // ARKit camera looks down −Z → in front
+        let pt = frame.camera.projectPoint(p, orientation: .portrait, viewportSize: viewportSize)
+        guard pt.x.isFinite, pt.y.isFinite,
+              pt.x > -viewportSize.width, pt.x < viewportSize.width * 2,
+              pt.y > -viewportSize.height, pt.y < viewportSize.height * 2 else { return nil }
+        return pt
+    }
+
+    // MARK: - Capture
+
+    private func capture(cell: CapturePlan.Target) {
+        guard !capturing else { return }
+        capturing = true
+        flash = true
+        let cellID = cell.id, yaw = cell.yawDegrees, pitch = cell.pitchDegrees
+        let grab: (@escaping @Sendable (ARFrame?, Error?) -> Void) -> Void
+        if #available(iOS 16.0, *) {
+            grab = { self.session.captureHighResolutionFrame(completion: $0) }
+        } else {
+            grab = { $0(self.session.currentFrame, nil) }
+        }
+        grab { [weak self] frame, _ in
+            Task { @MainActor in self?.finishCapture(frame: frame, cellID: cellID, yaw: yaw, pitch: pitch) }
+        }
+    }
+
+    private func finishCapture(frame: ARFrame?, cellID: Int, yaw: Double, pitch: Double) {
+        defer { capturing = false; flash = false }
+        guard let frame else { statusText = "Capture failed — try again."; return }
+        // Portrait-orient the sensor buffer, then a CGImage for blur scoring + save.
+        let ci = CIImage(cvPixelBuffer: frame.capturedImage).oriented(.right)
+        guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
+
+        let sharp = BlurDetector.sharpness(of: cg)
+        sceneBaseline = sceneBaseline == 0 ? sharp : sceneBaseline * 0.7 + sharp * 0.3
+        let ok = FrameQuality.confidence(sharpness: sharp, baseline: sceneBaseline).isAcceptable
+        if !ok {
+            let n = (blurAttempts[cellID] ?? 0) + 1
+            if n < maxBlurAttempts { blurAttempts[cellID] = n; lastWasBlurry = true; cooldown = 12
+                statusText = "Soft — re-aiming (\(n)/\(maxBlurAttempts))…"; return }
+        }
+        blurAttempts[cellID] = nil
+        lastWasBlurry = !ok
+        cooldown = 14
+
+        let url = captureDir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).jpg")
+        guard let dst = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dst, cg, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        guard CGImageDestinationFinalize(dst) else { statusText = "Couldn't save the frame."; return }
+
+        let thumb = PlatformImage.downsampled(contentsOf: url, maxPixel: 240)
+        captures.append(ARCapturedFrame(cellID: cellID, url: url, yaw: yaw, pitch: pitch, thumbnail: thumb))
+        guidance.markCaptured(cellID)
+        statusText = "Captured \(captures.count) — keep going, or tap Stitch."
+    }
+}
+
+extension ARCaptureController: ARSessionDelegate {
+    nonisolated func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        MainActor.assumeIsolated { self.handle(frame) }
+    }
+}
+#endif

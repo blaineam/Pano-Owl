@@ -32,7 +32,7 @@ struct RootView: View {
                 .tag(Tab.library)
 
             #if os(iOS)
-            CaptureView()
+            ARCaptureView()
                 .tabItem { Label("Capture", systemImage: "camera.viewfinder") }
                 .tag(Tab.capture)
             #endif
