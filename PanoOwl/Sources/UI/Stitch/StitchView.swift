@@ -202,6 +202,12 @@ struct StitchView: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
+    /// Human-readable pixel count: megapixels, or gigapixels past 1000 MP.
+    static func megapixels(_ size: CGSize) -> String {
+        let mp = size.width * size.height / 1_000_000
+        return mp >= 1000 ? String(format: "%.2f GP", mp / 1000) : String(format: "%.1f MP", mp)
+    }
+
     // MARK: - Progress / result / failure
 
     private func progressView(stage: String, fraction: Double) -> some View {
@@ -225,7 +231,7 @@ struct StitchView: View {
                 ZoomableImageView(image: image)
             }
             VStack(spacing: 12) {
-                Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px"
+                Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px · \(Self.megapixels(model.resultSize))"
                      + (model.extraResultURLs.isEmpty ? "" : " · +\(model.extraResultURLs.count) more panoramas"))
                     .font(.footnote).foregroundStyle(.secondary)
 

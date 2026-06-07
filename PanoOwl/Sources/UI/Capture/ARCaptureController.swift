@@ -85,9 +85,16 @@ final class ARCaptureController: NSObject {
         config.worldAlignment = .gravity            // +Y = up, so pitch is gravity-referenced
         config.isAutoFocusEnabled = true            // continuous AF — never gets stuck
         config.planeDetection = []
-        if #available(iOS 16.0, *),
-           let hi = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
-            config.videoFormat = hi                 // enables full-res captureHighResolutionFrame
+        // Use the highest-resolution STANDARD video format (≈4K) rather than the
+        // high-resolution-frame-capturing format: the latter streams ~48MP buffers
+        // continuously and ballooned the camera daemon to 2.4 GB, jetsam-killing the app
+        // during the stitch. ~4K (≈8 MP) frames keep memory sane and still make a
+        // high-megapixel panorama across many overlapping captures.
+        if let best = ARWorldTrackingConfiguration.supportedVideoFormats
+            .filter({ Int($0.imageResolution.width * $0.imageResolution.height) <= 9_000_000 })
+            .max(by: { $0.imageResolution.width * $0.imageResolution.height
+                     < $1.imageResolution.width * $1.imageResolution.height }) {
+            config.videoFormat = best
         }
         session.delegate = self
         session.delegateQueue = .main
@@ -275,24 +282,17 @@ final class ARCaptureController: NSObject {
     // MARK: - Capture
 
     private func capture(cell: CapturePlan.Target) {
-        guard !capturing else { return }
+        guard !capturing, let frame = session.currentFrame else { return }
         capturing = true
         flash = true
-        let cellID = cell.id, yaw = cell.yawDegrees, pitch = cell.pitchDegrees
-        let grab: (@escaping @Sendable (ARFrame?, Error?) -> Void) -> Void
-        if #available(iOS 16.0, *) {
-            grab = { self.session.captureHighResolutionFrame(completion: $0) }
-        } else {
-            grab = { $0(self.session.currentFrame, nil) }
-        }
-        grab { [weak self] frame, _ in
-            Task { @MainActor in self?.finishCapture(frame: frame, cellID: cellID, yaw: yaw, pitch: pitch) }
-        }
+        // Grab the live (~4K) frame — no high-res-still pipeline, so no memory balloon.
+        // Process promptly (don't retain the ARFrame past this call → no pool stall).
+        finishCapture(frame: frame, cellID: cell.id, yaw: cell.yawDegrees, pitch: cell.pitchDegrees)
+        Task { try? await Task.sleep(nanoseconds: 160_000_000); flash = false }
     }
 
-    private func finishCapture(frame: ARFrame?, cellID: Int, yaw: Double, pitch: Double) {
-        defer { capturing = false; flash = false }
-        guard let frame else { statusText = "Capture failed — try again."; return }
+    private func finishCapture(frame: ARFrame, cellID: Int, yaw: Double, pitch: Double) {
+        defer { capturing = false }
         // Portrait-orient the sensor buffer, then a CGImage for blur scoring + save.
         let ci = CIImage(cvPixelBuffer: frame.capturedImage).oriented(.right)
         guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return }

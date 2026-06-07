@@ -133,14 +133,41 @@ extension PlatformImage {
     }
 }
 
+#if os(iOS)
+/// Reference-counted screen-awake so overlapping requests (e.g. Capture handing off to a
+/// Stitch that's keeping awake) don't clobber each other — the idle timer stays disabled
+/// while ANY view wants it. (A bare onDisappear→false re-enabled sleep mid-stitch.)
+@MainActor enum WakeLock {
+    private static var count = 0
+    static func adjust(_ delta: Int) {
+        count = max(0, count + delta)
+        UIApplication.shared.isIdleTimerDisabled = count > 0
+    }
+}
+
+private struct KeepAwakeModifier: ViewModifier {
+    let active: Bool
+    @State private var applied = false
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: active, initial: true) { _, on in apply(on) }
+            .onDisappear { apply(false) }
+    }
+    private func apply(_ on: Bool) {
+        guard on != applied else { return }
+        applied = on
+        WakeLock.adjust(on ? 1 : -1)
+    }
+}
+#endif
+
 extension View {
     /// Keep the screen awake while `active` (e.g. during a long stitch or capture).
     /// No-op on macOS.
     @ViewBuilder
     func keepAwake(_ active: Bool) -> some View {
         #if os(iOS)
-        self.onChange(of: active, initial: true) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
-            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        self.modifier(KeepAwakeModifier(active: active))
         #else
         self
         #endif

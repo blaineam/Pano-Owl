@@ -250,7 +250,7 @@ public struct Stitcher: Sendable {
             guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
             return (f.texture, f.width, f.height)
         }
-        report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
+        report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                               textureBudget: texBudget, mapBudget: 0, multiBand: multiBand, deghost: deghost, loadTexture: loadTexture,
                                               loadMap: nil, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
@@ -341,7 +341,7 @@ public struct Stitcher: Sendable {
                                                        projection: proj, scale: finalScale).first, m.valid else { return nil }
             return (m.xmap, m.ymap)
         }
-        report(.compose, 0.8, "Composing \(canvasW)×\(canvasH)")
+        report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                               textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost, loadTexture: loadTexture,
                                               loadMap: loadMap, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
