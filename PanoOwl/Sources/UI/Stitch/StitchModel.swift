@@ -130,6 +130,9 @@ final class StitchModel {
         guard urls.count >= 2 else { phase = .failed("Capture at least two frames."); return }
         options = StitchOptions(projection: .spherical, geometry: .rotational)
         phase = .preparing; didSave = false; resultImage = nil
+        // Let the just-paused AR capture session release its (large) camera buffers
+        // before the stitch starts allocating, so the two don't peak together.
+        try? await Task.sleep(nanoseconds: 700_000_000)
         await runStitch(urls: urls, using: engine, fallback: true)
     }
 

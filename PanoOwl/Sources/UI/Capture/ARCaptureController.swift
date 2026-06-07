@@ -85,11 +85,11 @@ final class ARCaptureController: NSObject {
         config.worldAlignment = .gravity            // +Y = up, so pitch is gravity-referenced
         config.isAutoFocusEnabled = true            // continuous AF — never gets stuck
         config.planeDetection = []
-        // Use the highest-resolution STANDARD video format (≈4K) rather than the
-        // high-resolution-frame-capturing format: the latter streams ~48MP buffers
-        // continuously and ballooned the camera daemon to 2.4 GB, jetsam-killing the app
-        // during the stitch. ~4K (≈8 MP) frames keep memory sane and still make a
-        // high-megapixel panorama across many overlapping captures.
+        // Keep the LIVE video stream at a standard (≈4K) format so the camera daemon's
+        // continuous buffers stay small — the recommended high-res VIDEO format streamed
+        // ~48MP buffers and jetsam-killed the app. High resolution comes instead from
+        // captureHighResolutionFrame at the moment of capture (a one-shot high-res still,
+        // released right after encoding). Plus the session is paused when the tab leaves.
         if let best = ARWorldTrackingConfiguration.supportedVideoFormats
             .filter({ Int($0.imageResolution.width * $0.imageResolution.height) <= 9_000_000 })
             .max(by: { $0.imageResolution.width * $0.imageResolution.height
@@ -282,17 +282,24 @@ final class ARCaptureController: NSObject {
     // MARK: - Capture
 
     private func capture(cell: CapturePlan.Target) {
-        guard !capturing, let frame = session.currentFrame else { return }
+        guard !capturing else { return }
         capturing = true
         flash = true
-        // Grab the live (~4K) frame — no high-res-still pipeline, so no memory balloon.
-        // Process promptly (don't retain the ARFrame past this call → no pool stall).
-        finishCapture(frame: frame, cellID: cell.id, yaw: cell.yawDegrees, pitch: cell.pitchDegrees)
-        Task { try? await Task.sleep(nanoseconds: 160_000_000); flash = false }
+        let cellID = cell.id, yaw = cell.yawDegrees, pitch = cell.pitchDegrees
+        // Grab a high-resolution still on demand (off the render path). The flash masks
+        // the brief grab; the high-res buffer is released as soon as we've encoded it.
+        if #available(iOS 16.0, *) {
+            session.captureHighResolutionFrame { [weak self] frame, _ in
+                Task { @MainActor in self?.finishCapture(frame: frame, cellID: cellID, yaw: yaw, pitch: pitch) }
+            }
+        } else if let frame = session.currentFrame {
+            finishCapture(frame: frame, cellID: cellID, yaw: yaw, pitch: pitch)
+        } else { capturing = false; flash = false }
     }
 
-    private func finishCapture(frame: ARFrame, cellID: Int, yaw: Double, pitch: Double) {
-        defer { capturing = false }
+    private func finishCapture(frame: ARFrame?, cellID: Int, yaw: Double, pitch: Double) {
+        defer { capturing = false; flash = false }
+        guard let frame else { statusText = "Capture failed — try again."; return }
         // Portrait-orient the sensor buffer, then a CGImage for blur scoring + save.
         let ci = CIImage(cvPixelBuffer: frame.capturedImage).oriented(.right)
         guard let cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
