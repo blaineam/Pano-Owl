@@ -16,10 +16,12 @@ struct ARCaptureView: View {
                 if ARCaptureController.isSupported {
                     ARSceneContainer(controller: cam).ignoresSafeArea()
                     overlay
-                    // Capture flash — a quick white wash to mark each grabbed frame.
-                    Color.white.opacity(cam.flash ? 0.85 : 0).ignoresSafeArea()
+                    // Capture transition — fade to black while ARKit pauses, AVCapture
+                    // grabs the full-res still, and ARKit resumes; then fade back from
+                    // black to the live view, so the camera swap is invisible.
+                    Color.black.opacity(cam.flash ? 1 : 0).ignoresSafeArea()
                         .allowsHitTesting(false)
-                        .animation(.easeOut(duration: 0.18), value: cam.flash)
+                        .animation(.easeInOut(duration: 0.28), value: cam.flash)
                 } else {
                     PanoTheme.backgroundGradient.opacity(0.2).ignoresSafeArea()
                     ContentUnavailableView("AR Not Supported",

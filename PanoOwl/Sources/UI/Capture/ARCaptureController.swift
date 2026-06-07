@@ -347,7 +347,9 @@ final class ARCaptureController: NSObject {
     private func finishHybridCapture(data: Data?, cellID: Int, yaw: Double, pitch: Double) {
         avcam.stop()        // release the camera
         resumeAR()          // world tracking back on (anchors persist)
-        defer { capturing = false; flash = false }
+        // Fade back from black only once the AR feed is live again (not a frozen frame).
+        Task { try? await Task.sleep(nanoseconds: 220_000_000); flash = false }
+        defer { capturing = false }
         guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil),
               let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
             statusText = "Capture failed — try again."; return
