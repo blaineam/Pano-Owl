@@ -342,15 +342,15 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
     float2 uv = (float2(gid) + 0.5) / float2(color.get_width(), color.get_height());
     float3 low = lowSmall.sample(smp, uv).rgb;
     float3 high = c.rgb - low;
-    // True single-source: the single most-central frame owns this pixel's BOTH bands, so a
-    // parallax-shifted / moving object can never blend into a double (no ghost of any kind).
-    // The exposure/tone seam this would otherwise leave is removed up-front by the spatial
-    // (per-block) gain map applied to each source, so single-source costs no visible seam.
+    // HIGH (detail) band: single winner → sharp edges never doubled (no detail ghost).
+    // LOW (smooth colour) band: blended with a STEEP centrality weight, so it's single-
+    // source across the interior but feathers over a thin band right at the seam. Spatial
+    // gain already matches tone, so that thin feather only has to smooth a small residual
+    // step into an invisible gradient — too narrow to make near-object parallax ghost.
+    float wl = pow(w, 8.0);
+    lowAcc.write(lowAcc.read(gid) + float4(low * wl, wl), gid);
     float4 best = highBest.read(gid);
-    if (w > best.a) {
-        highBest.write(float4(high, w), gid);
-        lowAcc.write(float4(low, w), gid);   // winner's low (overwrite, not summed)
-    }
+    if (w > best.a) highBest.write(float4(high, w), gid);   // detail = single winner
 }
 
 // Resolve for the deghost path: low is the normalized blend, high is the winner's
@@ -362,9 +362,11 @@ kernel void band_resolve_deghost(texture2d<float, access::read>  lowAcc   [[text
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
     float4 lo = lowAcc.read(gid), hi = highBest.read(gid);
     if (hi.a > 0.0) {
-        // Single winning frame's full colour (low + high). No normalization: low is the
-        // winner's own low (overwritten), not a weighted sum — so nothing can ghost.
-        dst.write(float4(lo.rgb + hi.rgb, 1.0), gid);
+        // Winner's single-source detail + the steeply-feathered low band (normalized).
+        // Gate on the high band's coverage (always > 0 where covered) so thin-feather
+        // underflow at the very frame edge can't punch a hole.
+        float3 low = lo.rgb / max(lo.a, 1e-20);
+        dst.write(float4(low + hi.rgb, 1.0), gid);
     } else {
         dst.write(float4(0), gid);
     }

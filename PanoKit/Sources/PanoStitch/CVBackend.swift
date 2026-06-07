@@ -231,6 +231,11 @@ enum CVBackend {
                                          Int32(grid), Int32(grid), &flat) == PANO_OK else { return result }
         let per = grid * grid * 3
         for i in 0..<n { result[i] = Array(flat[i * per ..< (i + 1) * per]) }
+        if ProcessInfo.processInfo.environment["POPPY_DEBUG"] == "1" {
+            let lo = flat.min() ?? 1, hi = flat.max() ?? 1
+            let nontrivial = result.filter { $0.contains { abs($0 - 1) > 1e-4 } }.count
+            print("DEBUG gainMaps: \(nontrivial)/\(n) non-trivial, range [\(String(format: "%.3f", lo)), \(String(format: "%.3f", hi))]")
+        }
         return result
     }
 
