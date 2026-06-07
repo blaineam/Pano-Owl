@@ -34,6 +34,36 @@ enum PendingCaptureStore {
 
     static func urls() -> [URL] { entries().map { dir.appendingPathComponent($0.file) } }
 
+    // MARK: - Resumable AR session (world map + capture frame-of-reference)
+
+    /// The capture session's frame-of-reference, saved alongside the ARWorldMap so a
+    /// relaunch can drop straight back into the live overlay with anchors in place.
+    struct SessionState: Codable, Sendable {
+        var mode: String                 // "pivot" / "planar"
+        var center: [Float]              // pivot sphere centre
+        var hFwd0: [Float]; var hRight0: [Float]
+        var planeOrigin: [Float]; var planeNormal: [Float]
+        var planeU: [Float]; var planeV: [Float]
+        var planeSpacing: Float; var planeDistance: Float
+    }
+
+    static var worldMapURL: URL { dir.appendingPathComponent("worldmap.arwm") }
+    private static var stateURL: URL { dir.appendingPathComponent("session.json") }
+
+    static func saveState(_ s: SessionState) {
+        if let data = try? JSONEncoder().encode(s) { try? data.write(to: stateURL) }
+    }
+    static func loadState() -> SessionState? {
+        guard let data = try? Data(contentsOf: stateURL) else { return nil }
+        return try? JSONDecoder().decode(SessionState.self, from: data)
+    }
+
+    /// A live capture can be resumed (anchors + frames) when all three pieces are present.
+    static var hasResumableSession: Bool {
+        let fm = FileManager.default
+        return hasPending && fm.fileExists(atPath: worldMapURL.path) && fm.fileExists(atPath: stateURL.path)
+    }
+
     /// Unit world direction for a grid cell (consistent reference — only relative angles
     /// matter for the registration match mask).
     static func direction(yaw: Double, pitch: Double) -> SIMD3<Float> {

@@ -119,7 +119,7 @@ final class ARCaptureController: NSObject {
 
     // MARK: - Lifecycle
 
-    func start() {
+    private func makeConfig() -> ARWorldTrackingConfiguration {
         let config = ARWorldTrackingConfiguration()
         config.worldAlignment = .gravity            // +Y = up, so pitch is gravity-referenced
         config.isAutoFocusEnabled = true            // continuous AF — never gets stuck
@@ -135,6 +135,11 @@ final class ARCaptureController: NSObject {
                      < $1.imageResolution.width * $1.imageResolution.height }) {
             config.videoFormat = best
         }
+        return config
+    }
+
+    func start() {
+        let config = makeConfig()
         session.delegate = self
         session.delegateQueue = .main
         // Only reset the world the FIRST time. On a later resume (e.g. coming back to the
@@ -153,6 +158,8 @@ final class ARCaptureController: NSObject {
         }
     }
     private var hasRunOnce = false
+    private var pendingRestoreIDs: [Int]?    // captured cells to re-mark after the plan rebuilds
+    private var worldSaveCounter = 0
 
     /// Resume world tracking after a hybrid AVCapture still (no reset → anchors persist).
     private func resumeAR() {
@@ -160,6 +167,64 @@ final class ARCaptureController: NSObject {
         session.run(config, options: [])
         running = true
     }
+
+    // MARK: - Resumable session (ARWorldMap + frame-of-reference)
+
+    /// True when a previous live session can be re-entered (anchors + frames + world map).
+    var canResume: Bool { !started && PendingCaptureStore.hasResumableSession }
+
+    private func arr(_ v: simd_float3) -> [Float] { [v.x, v.y, v.z] }
+    private func vec(_ a: [Float]) -> simd_float3 { a.count == 3 ? simd_float3(a[0], a[1], a[2]) : .zero }
+
+    /// Snapshot the world map + frame-of-reference so the session can be re-entered later.
+    /// Must run while tracking (called periodically during capture + on backgrounding).
+    func persistSession() {
+        guard started, !captures.isEmpty else { return }
+        PendingCaptureStore.saveState(.init(
+            mode: captureMode == .planar ? "planar" : "pivot",
+            center: arr(centerPos), hFwd0: arr(hFwd0), hRight0: arr(hRight0),
+            planeOrigin: arr(planeOrigin), planeNormal: arr(planeNormal),
+            planeU: arr(planeU), planeV: arr(planeV),
+            planeSpacing: planeSpacing, planeDistance: planeDistance))
+        session.getCurrentWorldMap { map, _ in
+            guard let map,
+                  let data = try? NSKeyedArchiver.archivedData(withRootObject: map, requiringSecureCoding: true)
+            else { return }
+            try? data.write(to: PendingCaptureStore.worldMapURL)
+        }
+    }
+
+    /// Re-enter the saved session: relocalize into the saved world map and restore the
+    /// frame-of-reference + captured frames so the overlay lines up and you can continue.
+    func resumeSession() {
+        guard let state = PendingCaptureStore.loadState(),
+              let data = try? Data(contentsOf: PendingCaptureStore.worldMapURL),
+              let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: data) else { return }
+        captureMode = state.mode == "planar" ? .planar : .pivot
+        centerPos = vec(state.center); hFwd0 = vec(state.hFwd0); hRight0 = vec(state.hRight0)
+        planeOrigin = vec(state.planeOrigin); planeNormal = vec(state.planeNormal)
+        planeU = vec(state.planeU); planeV = vec(state.planeV)
+        planeSpacing = state.planeSpacing; planeDistance = state.planeDistance
+        planeReady = (captureMode == .planar)
+        let d = PendingCaptureStore.dir
+        captures = PendingCaptureStore.entries().map { e in
+            let url = d.appendingPathComponent(e.file)
+            return ARCapturedFrame(cellID: e.cellID, url: url, yaw: e.yaw, pitch: e.pitch,
+                                   thumbnail: PlatformImage.downsampled(contentsOf: url, maxPixel: 240))
+        }
+        pendingRestoreIDs = captures.map(\.cellID)
+        planBuilt = false   // buildPlan rebuilds the matching plan; the IDs re-mark after it
+        started = true
+        let config = makeConfig()
+        config.initialWorldMap = map
+        session.delegate = self; session.delegateQueue = .main
+        session.run(config, options: [.resetTracking, .removeExistingAnchors])
+        arConfig = config; hasRunOnce = true; running = true
+        statusText = "Relocalizing — pan around your space so it lines up…"
+    }
+
+    /// Discard a resumable session and start clean.
+    func discardSession() { PendingCaptureStore.clear(); reset() }
 
     func stop() { session.pause(); avcam.stop(); motion.stopDeviceMotionUpdates(); running = false }
 
@@ -315,7 +380,11 @@ final class ARCaptureController: NSObject {
     // MARK: - Per-frame update (ARSessionDelegate, on main)
 
     private func handle(_ frame: ARFrame) {
-        if !planBuilt { buildPlan(from: frame); planBuilt = true }
+        if !planBuilt {
+            buildPlan(from: frame); planBuilt = true
+            // Re-mark restored captures once the (deterministic) plan exists.
+            if let ids = pendingRestoreIDs { ids.forEach { guidance.markCaptured($0) }; pendingRestoreIDs = nil }
+        }
         trackingNormal = { if case .normal = frame.camera.trackingState { return true } else { return false } }()
 
         let fwd = forward(of: frame)
@@ -333,6 +402,10 @@ final class ARCaptureController: NSObject {
             activeRing = nil; frontierPoints = []; capturedPoints = []
             return
         }
+        // Periodically snapshot the world map + state so a relaunch can resume here.
+        worldSaveCounter += 1
+        if !captures.isEmpty, worldSaveCounter % 180 == 0 { persistSession() }
+
         if captureMode == .planar { handlePlanar(frame); return }
 
         // Project captured frames + frontier dots; pick the active (nearest) frontier.

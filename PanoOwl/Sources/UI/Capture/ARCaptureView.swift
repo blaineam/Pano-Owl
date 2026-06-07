@@ -7,6 +7,7 @@ import PanoCore
 /// stays anchored in space, snap-to-grid guidance, and full-resolution still capture.
 struct ARCaptureView: View {
     @Environment(CaptureHandoff.self) private var handoff
+    @Environment(\.scenePhase) private var scenePhase
     @State private var cam = ARCaptureController()
     @State private var showSettings = false
 
@@ -29,6 +30,7 @@ struct ARCaptureView: View {
                         .opacity(cam.flash ? 1 : 0)
                         .animation(.easeInOut(duration: 0.28), value: cam.flash)
                         .allowsHitTesting(false)
+                    if cam.canResume { resumePrompt }
                 } else {
                     PanoTheme.backgroundGradient.opacity(0.2).ignoresSafeArea()
                     ContentUnavailableView("AR Not Supported",
@@ -40,8 +42,30 @@ struct ARCaptureView: View {
             .navigationBarTitleDisplayMode(.inline)
             .keepAwake(cam.running)
             .task { cam.start() }
-            .onDisappear { cam.stop() }
+            .onDisappear { cam.persistSession(); cam.stop() }
+            .onChange(of: scenePhase) { _, p in if p == .background { cam.persistSession() } }
         }
+    }
+
+    /// Offered on return/relaunch when a live session can be re-entered (world map + frames).
+    private var resumePrompt: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "arrow.uturn.backward.circle.fill")
+                .font(.system(size: 44)).foregroundStyle(PanoTheme.accent)
+            Text("Resume last capture?").font(.headline).foregroundStyle(.white)
+            Text("\(PendingCaptureStore.count) frames saved. Stand roughly where you were and tap Resume so it lines up.")
+                .font(.footnote).foregroundStyle(.white.opacity(0.85))
+                .multilineTextAlignment(.center).padding(.horizontal, 36)
+            HStack(spacing: 14) {
+                Button("Start Fresh", role: .destructive) { cam.discardSession() }
+                    .buttonStyle(.bordered).tint(.white)
+                Button("Resume") { cam.resumeSession() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(26)
+        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 20))
+        .padding(30)
     }
 
     /// Shown over the black capture pause: "hold still" + a level so the framing doesn't
