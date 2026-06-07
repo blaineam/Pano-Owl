@@ -121,6 +121,13 @@ struct ARCaptureView: View {
             ForEach(cam.capturedPoints, id: \.frame.id) { c in
                 capturedThumb(c.frame).position(c.point)
             }
+            // Rig Guide: green check dots for cells the operator already shot.
+            ForEach(cam.guideCapturedPoints, id: \.id) { c in
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 22)).symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, .green)
+                    .position(c.point)
+            }
             // White guide ring at the viewport centre (= where the camera is pointing);
             // auto-capture fires once the purple ring is engulfed by it.
             Circle().stroke(.white.opacity(0.6), lineWidth: 2.5).frame(width: 120, height: 120)
@@ -196,10 +203,11 @@ struct ARCaptureView: View {
                         ? cam.captures.map { PendingCaptureStore.direction(yaw: $0.yaw, pitch: $0.pitch) } : nil
                     handoff.pendingURLs = cam.capturedURLs
                 } label: {
-                    Label("\(cam.captures.count)", systemImage: "square.grid.3x3.square").font(.headline)
+                    Label("\(cam.isGuide ? cam.guideCount : cam.captures.count)",
+                          systemImage: cam.isGuide ? "checkmark.circle.fill" : "square.grid.3x3.square").font(.headline)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(cam.captures.count < 2)
+                .disabled(cam.isGuide || cam.captures.count < 2)   // Guide takes no phone frames to stitch
             }
         }
         .padding(14)
@@ -213,18 +221,27 @@ struct ARCaptureView: View {
                             ForEach(ARCaptureController.Mode.allCases) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented)
                     } footer: {
-                        Text(cam.captureMode == .pivot
-                             ? "Pivot in place to build a spherical/360 panorama."
-                             : "Point at a flat surface (wall, floor, ceiling) and slide the phone across it to build a flat mosaic.")
+                        Text(modeFooter)
                     }
-                    if cam.availableLenses.count > 1 {
-                        Picker("Lens", selection: Binding(get: { cam.currentLens },
-                                                          set: { cam.selectLens($0) })) {
-                            ForEach(cam.availableLenses) { Text($0.rawValue).tag($0) }
-                        }.pickerStyle(.segmented)
+                    if cam.isGuide {
+                        guideConfigSection
+                    } else {
+                        if !cam.photoResolutions.isEmpty {
+                            Picker("Resolution", selection: Binding(
+                                get: { cam.selectedResolution ?? cam.photoResolutions[0] },
+                                set: { cam.selectResolution($0) })) {
+                                ForEach(cam.photoResolutions) { Text($0.label).tag($0) }
+                            }
+                        }
+                        if cam.availableLenses.count > 1 {
+                            Picker("Lens", selection: Binding(get: { cam.currentLens },
+                                                              set: { cam.selectLens($0) })) {
+                                ForEach(cam.availableLenses) { Text($0.rawValue).tag($0) }
+                            }.pickerStyle(.segmented)
+                        }
+                        Toggle("Auto-capture on target", isOn: $cam.autoCapture)
+                        Toggle("Lock focus & exposure", isOn: $cam.settingsLocked)
                     }
-                    Toggle("Auto-capture on target", isOn: $cam.autoCapture)
-                    Toggle("Lock focus & exposure", isOn: $cam.settingsLocked)
                     if !cam.captures.isEmpty {
                         Section("Captured frames (\(cam.captures.count))") {
                             Button {
@@ -241,7 +258,60 @@ struct ARCaptureView: View {
                 .navigationTitle("Capture Settings")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSettings = false } } }
-            }.presentationDetents([.medium])
+            }.presentationDetents([.medium, .large])
+        }
+    }
+
+    private var modeFooter: String {
+        switch cam.captureMode {
+        case .pivot:  return "Pivot in place to build a spherical / 360 panorama."
+        case .planar: return "Point at a flat surface (wall, floor, ceiling) and slide the phone across it to build a flat mosaic."
+        case .guide:  return "Mount the phone on your camera rig. Set your lens and sensor below — the grid spaces itself to that field of view. Pan/tilt to each dot, fire your camera, then tap the shutter to check it off. The phone takes no photos in this mode."
+        }
+    }
+
+    /// Pro Rig Guide config: external lens focal length + sensor format → grid spacing.
+    @ViewBuilder private var guideConfigSection: some View {
+        Section("Lens") {
+            Stepper(value: Binding(get: { cam.guideFocalMM },
+                                   set: { cam.guideFocalMM = $0; cam.rebuildGuidePlan() }),
+                    in: 8...800, step: 1) {
+                Text("Focal length: \(Int(cam.guideFocalMM)) mm")
+            }
+            Picker("Sensor", selection: Binding(get: { cam.guideSensor },
+                                                set: { cam.guideSensor = $0; cam.rebuildGuidePlan() })) {
+                ForEach(SensorFormat.allCases) { Text($0.rawValue).tag($0) }
+            }
+            if cam.guideSensor == .custom {
+                sensorField("Sensor width", get: { cam.guideSensorCustomW }, set: { cam.guideSensorCustomW = $0 })
+                sensorField("Sensor height", get: { cam.guideSensorCustomH }, set: { cam.guideSensorCustomH = $0 })
+            }
+            Toggle("Shooting landscape", isOn: Binding(get: { cam.guideLandscape },
+                                                       set: { cam.guideLandscape = $0; cam.rebuildGuidePlan() }))
+        }
+        Section {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Frame overlap: \(Int(cam.guideOverlap * 100))%")
+                Slider(value: Binding(get: { cam.guideOverlap },
+                                      set: { cam.guideOverlap = $0; cam.rebuildGuidePlan() }),
+                       in: 0.1...0.6, step: 0.05)
+            }
+        } footer: {
+            let fov = cam.guideFOV
+            let h = cam.guideLandscape ? fov.h : fov.v
+            let v = cam.guideLandscape ? fov.v : fov.h
+            Text(String(format: "Each shot covers ≈ %.0f° × %.0f°. Checked off: %d cells.", h, v, cam.guideCount))
+        }
+    }
+
+    private func sensorField(_ label: String, get: @escaping () -> Double,
+                             set: @escaping (Double) -> Void) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            TextField("mm", value: Binding(get: get, set: { set($0); cam.rebuildGuidePlan() }), format: .number)
+                .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 70)
+            Text("mm").foregroundStyle(.secondary)
         }
     }
 

@@ -1,6 +1,7 @@
 #if os(iOS)
 import SwiftUI
 import ARKit
+import AVFoundation
 import simd
 import CoreImage
 import ImageIO
@@ -60,10 +61,33 @@ final class ARCaptureController: NSObject {
     var aimTargetID: Int?
     var onTargetNow = false
 
-    /// Capture geometry: PIVOT (rotate in place → spherical) or PLANAR (slide the camera
-    /// along a flat surface it's pointed at — wall / floor / ceiling → flat mosaic).
-    enum Mode: String, CaseIterable, Identifiable { case pivot = "Pivot", planar = "Planar"; var id: String { rawValue } }
+    /// Capture geometry: PIVOT (rotate in place → spherical), PLANAR (slide the camera
+    /// along a flat surface → flat mosaic), or GUIDE (pro rig-aid: the phone is mounted on
+    /// a DSLR/mirrorless rig and only draws an angular grid sized to the operator's chosen
+    /// lens — they pan/tilt, fire their own camera, and tap to check off each cell; no
+    /// frames are captured from the phone).
+    enum Mode: String, CaseIterable, Identifiable {
+        case pivot = "Pivot", planar = "Planar", guide = "Rig Guide"
+        var id: String { rawValue }
+    }
     var captureMode: Mode = .pivot
+    var isGuide: Bool { captureMode == .guide }
+
+    // MARK: Still resolution (12 / 24 / 48 MP …) — operator-selectable, default = max.
+    var photoResolutions: [PhotoResolutionOption] = []
+    var selectedResolution: PhotoResolutionOption?
+
+    // MARK: Rig Guide config (pro mode) — custom lens FOV drives the grid spacing.
+    var guideFocalMM: Double = 35
+    var guideSensor: SensorFormat = .fullFrame
+    var guideSensorCustomW: Double = 36
+    var guideSensorCustomH: Double = 24
+    var guideOverlap: Double = 0.3            // 30% frame overlap between adjacent cells
+    var guideLandscape = true                 // rig shooting landscape vs portrait
+    var guideCount = 0                        // cells checked off
+    /// Checked-off guide cells (id + look direction) for rendering green confirm dots.
+    private var guideCells: [(id: Int, yaw: Double, pitch: Double)] = []
+    var guideCapturedPoints: [(id: Int, point: CGPoint)] = []
     /// Planar: true when too close to the surface for a reliable capture.
     var tooClose = false
     /// Planar plane frame (set on the first capture from a raycast against the surface).
@@ -145,6 +169,7 @@ final class ARCaptureController: NSObject {
     }
 
     func start() {
+        loadPhotoResolutions()
         let config = makeConfig()
         session.delegate = self
         session.delegateQueue = .main
@@ -310,7 +335,10 @@ final class ARCaptureController: NSObject {
         blurAttempts.removeAll()
         aimTargetID = nil; onTargetNow = false
         activeRing = nil; frontierPoints = []; capturedPoints = []
-        statusText = captureMode == .planar ? "Point at the surface to detect it" : "Move the phone slowly to start tracking"
+        guideCells.removeAll(); guideCount = 0; guideCapturedPoints = []
+        statusText = captureMode == .planar ? "Point at the surface to detect it"
+            : (isGuide ? "Pan slowly to start tracking, then anchor your start point"
+                       : "Move the phone slowly to start tracking")
     }
 
     // MARK: - World frame helpers
@@ -348,6 +376,21 @@ final class ARCaptureController: NSObject {
     }
 
     func setCaptureMode(_ m: Mode) { captureMode = m; reset() }
+
+    /// Re-space the Rig Guide grid after a focal / sensor / overlap / orientation change —
+    /// rebuilds on the next frame (clears any in-progress check-offs since the grid moves).
+    func rebuildGuidePlan() {
+        guard isGuide else { return }
+        guideCells.removeAll(); guideCount = 0; guideCapturedPoints = []
+        guidance = CaptureGuidance(plan: guidance.plan)
+        planBuilt = false
+    }
+
+    /// Field of view (deg) implied by the current Rig Guide lens + sensor — for the UI.
+    var guideFOV: (h: Double, v: Double) {
+        let (w, h) = guideSensor == .custom ? (guideSensorCustomW, guideSensorCustomH) : guideSensor.dimensionsMM
+        return fieldOfView(focalMM: guideFocalMM, sensorWMM: w, sensorHMM: h)
+    }
 
     /// Camera world position.
     private func position(of frame: ARFrame) -> simd_float3 { simd_make_float3(frame.camera.transform.columns.3) }
@@ -435,6 +478,10 @@ final class ARCaptureController: NSObject {
         capturedPoints = captures.compactMap { f in
             project(centerPos + worldDir(yaw: f.yaw, pitch: f.pitch) * radius, frame: frame).map { (f, $0) }
         }
+        // Guide mode keeps no frames — project its checked-off cells for green confirm dots.
+        guideCapturedPoints = isGuide ? guideCells.compactMap { g in
+            project(centerPos + worldDir(yaw: g.yaw, pitch: g.pitch) * radius, frame: frame).map { (g.id, $0) }
+        } : []
         let active = nearestFrontier(to: fwd)   // hysteresis below
         var activeID = aimTargetID
         if let a = active {
@@ -470,9 +517,11 @@ final class ARCaptureController: NSObject {
             onTargetFrames = onTargetNow ? onTargetFrames + 1 : 0
             suggestManualShutter = onTargetNow && !steady && cooldown == 0 && onTargetFrames > 45
             statusText = onTargetNow
-                ? (steady ? "Hold steady…" : (suggestManualShutter ? "Hold still, or tap the shutter" : "Slow down to lock"))
-                : "Aim at a purple dot"
-            if onTargetNow, steady, autoCapture, cooldown == 0, !capturing { capture(cell: cell) }
+                ? (isGuide ? "On target — shoot your camera, then tap ✓"
+                           : (steady ? "Hold steady…" : (suggestManualShutter ? "Hold still, or tap the shutter" : "Slow down to lock")))
+                : (isGuide ? "Pan / tilt to a purple dot" : "Aim at a purple dot")
+            // Guide mode never auto-fires — the operator confirms each shot manually.
+            if onTargetNow, steady, autoCapture, cooldown == 0, !capturing, !isGuide { capture(cell: cell) }
         } else {
             onTargetNow = false; activeRing = nil; suggestManualShutter = false; onTargetFrames = 0
             statusText = guidance.frontierTargets().isEmpty ? "Tap Stitch when done" : "Aim at a purple dot"
@@ -533,6 +582,20 @@ final class ARCaptureController: NSObject {
             guidance = CaptureGuidance(plan: CapturePlan(planarGrid: planarCols, rows: planarCols))
             return
         }
+        if captureMode == .guide {
+            // Pro mode: the grid is sized to the operator's *external* lens, not the phone.
+            let (w, h) = guideSensor == .custom ? (guideSensorCustomW, guideSensorCustomH)
+                                                : guideSensor.dimensionsMM
+            let (hf, vf) = fieldOfView(focalMM: guideFocalMM, sensorWMM: w, sensorHMM: h)
+            // Landscape: horizontal step = wide (sensor W) FOV; portrait swaps the axes.
+            let screenH = guideLandscape ? hf : vf
+            let screenV = guideLandscape ? vf : hf
+            guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
+                                                         horizontalFOV: max(3, screenH), verticalFOV: max(3, screenV),
+                                                         horizontalSweep: 360, verticalSweep: 140,
+                                                         overlap: guideOverlap))
+            return
+        }
         let intr = frame.camera.intrinsics
         let res = frame.camera.imageResolution
         let fx = intr.columns.0.x, fy = intr.columns.1.y
@@ -573,10 +636,52 @@ final class ARCaptureController: NSObject {
         avcam.stop()
     }
 
+    /// Populate the still-resolution choices (12 / 24 / 48 MP …) from the back wide camera;
+    /// default to the maximum. Safe to call repeatedly.
+    func loadPhotoResolutions() {
+        guard photoResolutions.isEmpty else { return }
+        guard #available(iOS 16.0, *),
+              let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else { return }
+        func maxArea(_ f: AVCaptureDevice.Format) -> Int {
+            f.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }.max() ?? 0
+        }
+        let fmt = dev.formats.max(by: { maxArea($0) < maxArea($1) }) ?? dev.activeFormat
+        var seen = Set<Int>(); var opts: [PhotoResolutionOption] = []
+        for d in fmt.supportedMaxPhotoDimensions.sorted(by: { Int($0.width) * Int($0.height) > Int($1.width) * Int($1.height) }) {
+            let o = PhotoResolutionOption(width: Int(d.width), height: Int(d.height))
+            if seen.insert(Int(o.megapixels.rounded())).inserted { opts.append(o) }
+        }
+        photoResolutions = opts
+        if selectedResolution == nil { selectedResolution = opts.first }   // max by default
+    }
+
+    /// Choose the still resolution for subsequent captures.
+    func selectResolution(_ r: PhotoResolutionOption) {
+        selectedResolution = r
+        avcam.setPreferredDimension((w: r.width, h: r.height))
+        avConfigured = false   // re-apply on the next still
+        avcam.stop()
+    }
+
+    /// Rig Guide: mark a grid cell as shot (operator fired their own camera), grow the
+    /// frontier and drop a green confirm dot. No phone capture; cooldown debounces taps.
+    private func checkOffGuideCell(_ cell: CapturePlan.Target) {
+        guard !guideCells.contains(where: { $0.id == cell.id }) else { return }
+        guidance.markCaptured(cell.id)
+        guideCells.append((cell.id, cell.yawDegrees, cell.pitchDegrees))
+        guideCount = guideCells.count
+        cooldown = 18
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        statusText = guidance.frontierTargets().isEmpty ? "All cells captured ✓" : "Checked off — aim at the next dot"
+    }
+
     // MARK: - Capture (ARKit pauses → AVCapture full-res still → ARKit resumes)
 
     private func capture(cell: CapturePlan.Target) {
         guard !capturing else { return }
+        // Rig Guide mode: no phone capture — just check the cell off (the operator shoots
+        // their own rig) and advance the frontier. No ARKit pause / flash / blur gate.
+        if isGuide { checkOffGuideCell(cell); return }
         capturing = true
         flash = true                       // flash stays up until ARKit is back (masks the swap)
         let cellID = cell.id, yaw = cell.yawDegrees, pitch = cell.pitchDegrees
