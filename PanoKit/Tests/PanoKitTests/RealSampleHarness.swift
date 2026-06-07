@@ -29,13 +29,24 @@ struct RealSampleHarness {
             .map { URL(fileURLWithPath: Self.kitchenDir).appendingPathComponent($0) }
         print("KITCHEN: \(urls.count) frames")
 
+        // Reconstruct approximate look directions for the 5×3 capture grid (raster order:
+        // top row = ceiling … bottom row = floor) so registration matches only neighbours
+        // and the camera solve stays well-conditioned (mirrors the in-app AR directions).
+        let cols = 5
+        let dirs: [SIMD3<Float>] = (0..<urls.count).map { i in
+            let r = i / cols, c = i % cols
+            let yaw = Double(c) * 30.0 * .pi / 180
+            let pitch = Double(1 - r) * 35.0 * .pi / 180
+            return SIMD3(Float(cos(pitch) * cos(yaw)), Float(sin(pitch)), Float(cos(pitch) * sin(yaw)))
+        }
+
         let engine = PanoEngine()
         for (tag, deghost) in [("deghost", true), ("blend", false)] {
             let out = fm.temporaryDirectory.appendingPathComponent("kitchen-\(tag)-\(UUID().uuidString)")
             var opts = StitchOptions(projection: .spherical, geometry: .rotational, bitDepth: .eight)
             opts.deghost = deghost
             let req = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
-                                    options: opts, outputDirectory: out)
+                                    options: opts, outputDirectory: out, sourceDirections: dirs)
             let t0 = Date()
             guard let r = (try? await engine.stitch(req) { p in
                 if p.fraction == 0 || Int(p.fraction * 10) != Int((p.fraction - 0.01) * 10) {

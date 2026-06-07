@@ -87,7 +87,7 @@ enum CVBackend {
         // overlapping frames + margin). Skipped (all-pairs) when no directions or few frames.
         let n = cgImages.count
         var mask: [UInt8]?
-        if let dirs = directions, dirs.count == n, n > 20 {
+        if let dirs = directions, dirs.count == n, n >= 8 {
             let cosThresh = Float(cos(70 * Double.pi / 180))
             var m = [UInt8](repeating: 0, count: n * n)
             for i in 0..<n {
