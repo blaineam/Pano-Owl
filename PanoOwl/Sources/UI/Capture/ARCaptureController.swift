@@ -90,6 +90,12 @@ final class ARCaptureController: NSObject {
     var frontierPoints: [(id: Int, point: CGPoint)] = []
     var capturedPoints: [(frame: ARCapturedFrame, point: CGPoint)] = []
     var viewportSize: CGSize = UIScreen.main.bounds.size
+    /// Live interface orientation (kept in sync by the hosting view). Before capture starts
+    /// the grid/projection follow this so the preview is correct in any orientation.
+    var interfaceOrientation: UIInterfaceOrientation = .portrait
+    /// The orientation the capture is locked to — frozen the moment the user starts so the
+    /// world grid keeps a consistent cell spacing (landscape needs more rows than portrait).
+    private var captureOrientation: UIInterfaceOrientation = .portrait
 
     // World frame anchored at the start.
     private var centerPos = simd_float3(0, 0, 0)
@@ -153,8 +159,18 @@ final class ARCaptureController: NSObject {
             motion.deviceMotionUpdateInterval = 1.0 / 30.0
             motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
                 guard let self, let g = m?.gravity else { return }
-                self.roll = atan2(g.x, -g.y) * 180 / .pi
+                self.roll = self.rollDegrees(g, self.captureOrientation)
             }
+        }
+    }
+    /// Screen-space roll (deg) of gravity for the capture orientation, so the "hold still"
+    /// level reads 0 when the phone is held flat in whichever way it's being used.
+    private func rollDegrees(_ g: CMAcceleration, _ o: UIInterfaceOrientation) -> Double {
+        switch o {
+        case .landscapeLeft:      return atan2(-g.y, -g.x) * 180 / .pi
+        case .landscapeRight:     return atan2(g.y, g.x) * 180 / .pi
+        case .portraitUpsideDown: return atan2(-g.x, g.y) * 180 / .pi
+        default:                  return atan2(g.x, -g.y) * 180 / .pi   // portrait
         }
     }
     private var hasRunOnce = false
@@ -380,6 +396,13 @@ final class ARCaptureController: NSObject {
     // MARK: - Per-frame update (ARSessionDelegate, on main)
 
     private func handle(_ frame: ARFrame) {
+        // Until the user starts, track the live orientation so the grid (and projected dots)
+        // match how they're holding the phone; rebuild the plan when it flips. Once started,
+        // captureOrientation is frozen so the cell spacing doesn't shift mid-capture.
+        if !started, captureOrientation != interfaceOrientation {
+            captureOrientation = interfaceOrientation
+            planBuilt = false
+        }
         if !planBuilt {
             buildPlan(from: frame); planBuilt = true
             // Re-mark restored captures once the (deterministic) plan exists.
@@ -515,20 +538,26 @@ final class ARCaptureController: NSObject {
         let fx = intr.columns.0.x, fy = intr.columns.1.y
         let hfov = Double(2 * atan(Float(res.width) / (2 * fx)) * 180 / .pi)    // sensor landscape H
         let vfov = Double(2 * atan(Float(res.height) / (2 * fy)) * 180 / .pi)   // sensor landscape V
-        // In portrait the screen-horizontal spans the sensor vertical fov, and vice-versa.
-        // 0.5 overlap → adjacent cells only half a frame apart, so there's plenty of
-        // overlap for registration (the previous spacing dropped frames).
+        // The sensor FOV is fixed; which axis maps to screen-horizontal vs -vertical depends
+        // on how the phone is held. Portrait: screen-horizontal spans the sensor's *vertical*
+        // FOV (narrow) and screen-vertical spans the *horizontal* FOV (wide). Landscape is the
+        // reverse — a wider horizontal step but a narrower vertical step, so the grid grows
+        // extra rows. 0.5 overlap → adjacent cells half a frame apart (plenty for registration).
+        let portrait = captureOrientation.isPortrait
+        let screenHFOV = portrait ? vfov : hfov
+        let screenVFOV = portrait ? hfov : vfov
         guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
-                                                     horizontalFOV: max(20, vfov), verticalFOV: max(20, hfov),
+                                                     horizontalFOV: max(20, screenHFOV), verticalFOV: max(20, screenVFOV),
                                                      horizontalSweep: 360, verticalSweep: 140, overlap: 0.5))
     }
 
     /// World point → view-space screen point, or nil if it's behind the camera/off-screen.
     private func project(_ p: simd_float3, frame: ARFrame) -> CGPoint? {
-        let view = frame.camera.viewMatrix(for: .portrait)
+        let o = captureOrientation
+        let view = frame.camera.viewMatrix(for: o)
         let cs = view * simd_float4(p, 1)
         guard cs.z < 0 else { return nil }   // ARKit camera looks down −Z → in front
-        let pt = frame.camera.projectPoint(p, orientation: .portrait, viewportSize: viewportSize)
+        let pt = frame.camera.projectPoint(p, orientation: o, viewportSize: viewportSize)
         guard pt.x.isFinite, pt.y.isFinite,
               pt.x > -viewportSize.width, pt.x < viewportSize.width * 2,
               pt.y > -viewportSize.height, pt.y < viewportSize.height * 2 else { return nil }

@@ -20,7 +20,8 @@ struct ARCaptureView: View {
                     // Capture transition — fade to black while ARKit pauses, AVCapture
                     // grabs the full-res still, and ARKit resumes; then fade back from
                     // black to the live view, so the camera swap is invisible.
-                    Color.black.opacity(cam.flash ? 1 : 0).ignoresSafeArea()
+                    CaptureBackdrop()
+                        .opacity(cam.flash ? 1 : 0)
                         .allowsHitTesting(false)
                         .animation(.easeInOut(duration: 0.28), value: cam.flash)
                     // While it's black, ask the user to hold still (the still is taken a
@@ -246,6 +247,29 @@ struct ARCaptureView: View {
 
 }
 
+/// A deep-navy → blue gradient that slowly drifts, masking the AVCapture lens swap during
+/// the capture pause while looking nicer than a flat black hold while it processes.
+private struct CaptureBackdrop: View {
+    @State private var shift = false
+    var body: some View {
+        LinearGradient(colors: [Color(red: 0.02, green: 0.04, blue: 0.16),
+                                Color(red: 0.04, green: 0.10, blue: 0.30),
+                                Color(red: 0.02, green: 0.18, blue: 0.42)],
+                       startPoint: shift ? .topLeading : .bottomTrailing,
+                       endPoint: shift ? .bottomTrailing : .topLeading)
+            .overlay(
+                // A soft moving highlight so the wait feels alive, not frozen.
+                RadialGradient(colors: [Color(red: 0.10, green: 0.30, blue: 0.60).opacity(0.55), .clear],
+                               center: shift ? .topTrailing : .bottomLeading,
+                               startRadius: 4, endRadius: 520)
+            )
+            .ignoresSafeArea()
+            .onAppear {
+                withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { shift = true }
+            }
+    }
+}
+
 /// Hosts the world-tracking session in an `ARSCNView` (which renders the camera feed)
 /// and keeps the controller's viewport size in sync for accurate projection.
 private struct ARSceneContainer: UIViewRepresentable {
@@ -261,6 +285,11 @@ private struct ARSceneContainer: UIViewRepresentable {
 
     func updateUIView(_ view: ARSCNView, context: Context) {
         if view.bounds.size != .zero { controller.viewportSize = view.bounds.size }
+        // Keep the controller's orientation in sync so the grid spacing + dot projection
+        // match how the phone is held (landscape needs more rows than portrait).
+        if let o = view.window?.windowScene?.interfaceOrientation {
+            controller.interfaceOrientation = o
+        }
     }
 }
 #endif
