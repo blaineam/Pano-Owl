@@ -271,6 +271,20 @@ kernel void scale_rgb(texture2d<float, access::read_write> tex [[texture(0)]],
     tex.write(float4(clamp(c.rgb * gain, 0.0, 1.0), c.a), gid);
 }
 
+// Like scale_rgb but the gain varies spatially: sample a small per-source gain map
+// (BlocksChannelsCompensator, source space) bilinearly. Matches local tone/vignette so a
+// single-source blend shows no seam.
+kernel void scale_rgb_map(texture2d<float, access::read_write> tex     [[texture(0)]],
+                          texture2d<float, access::sample>     gainMap [[texture(1)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= tex.get_width() || gid.y >= tex.get_height()) return;
+    constexpr sampler smp(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 uv = (float2(gid) + 0.5) / float2(tex.get_width(), tex.get_height());
+    float3 gain = gainMap.sample(smp, uv).rgb;
+    float4 c = tex.read(gid);
+    tex.write(float4(clamp(c.rgb * gain, 0.0, 1.0), c.a), gid);
+}
+
 struct BandParams { int factor; float exponent; };
 
 // Box-downsample the color (rgb in .rgb) by `factor` → the low-frequency band.
@@ -328,18 +342,15 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
     float2 uv = (float2(gid) + 0.5) / float2(color.get_width(), color.get_height());
     float3 low = lowSmall.sample(smp, uv).rgb;
     float3 high = c.rgb - low;
-    // The HIGH (detail) band is winner-take-all: only the single most-central frame's
-    // sharp detail survives, so edges are never doubled — this is the deghost.
-    // The LOW (smooth colour) band is blended with the centrality weight: on flat regions
-    // (floor, walls) this can't ghost (same content both sides) and it hides residual
-    // exposure/tone steps that single-source would leave as visible seam lines; on objects
-    // the blurred low band stays dominated by the most-central frame, so any soft colour
-    // haze is minor while the crisp single-source edges come from the high band.
-    // The centrality ramp (non-saturating) is what makes this blend localise to the seam
-    // instead of smearing 50/50 across the whole overlap.
-    lowAcc.write(lowAcc.read(gid) + float4(low * w, w), gid);
+    // True single-source: the single most-central frame owns this pixel's BOTH bands, so a
+    // parallax-shifted / moving object can never blend into a double (no ghost of any kind).
+    // The exposure/tone seam this would otherwise leave is removed up-front by the spatial
+    // (per-block) gain map applied to each source, so single-source costs no visible seam.
     float4 best = highBest.read(gid);
-    if (w > best.a) highBest.write(float4(high, w), gid);   // keep only the winner's detail
+    if (w > best.a) {
+        highBest.write(float4(high, w), gid);
+        lowAcc.write(float4(low, w), gid);   // winner's low (overwrite, not summed)
+    }
 }
 
 // Resolve for the deghost path: low is the normalized blend, high is the winner's
@@ -350,10 +361,10 @@ kernel void band_resolve_deghost(texture2d<float, access::read>  lowAcc   [[text
                                  uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
     float4 lo = lowAcc.read(gid), hi = highBest.read(gid);
-    if (lo.a > 0.0001) {
-        float3 low = lo.rgb / lo.a;                          // centrality-weighted colour blend
-        float3 high = hi.a > 0.0 ? hi.rgb : float3(0);       // single winner's detail (no ghost)
-        dst.write(float4(low + high, 1.0), gid);
+    if (hi.a > 0.0) {
+        // Single winning frame's full colour (low + high). No normalization: low is the
+        // winner's own low (overwritten), not a weighted sum — so nothing can ghost.
+        dst.write(float4(lo.rgb + hi.rgb, 1.0), gid);
     } else {
         dst.write(float4(0), gid);
     }

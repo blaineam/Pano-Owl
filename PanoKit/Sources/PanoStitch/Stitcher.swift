@@ -160,7 +160,10 @@ public struct Stitcher: Sendable {
         // Per-channel exposure/white-balance gains to match frames in their overlaps
         // (removes auto-WB seam lines). Computed at registration resolution; (1,1,1) when
         // unavailable, so it's a no-op for sets that don't need it.
+        let gainGrid = 16
         var gains = [SIMD3<Float>](repeating: SIMD3(1, 1, 1), count: usedIdx.count)
+        var gainMaps = [[Float]](repeating: [Float](repeating: 1, count: gainGrid * gainGrid * 3),
+                                 count: usedIdx.count)
         if let reg = registration, reg.hasCameraGeometry {
             let projT: pano_projection_t
             switch request.options.projection {
@@ -171,6 +174,13 @@ public struct Stitcher: Sendable {
             gains = CVBackend.exposureGains(cgImages: usedIdx.map { regCGs[$0] },
                                             cameras: usedIdx.map { reg.cameras[$0] },
                                             projection: projT, scale: reg.warpedImageScale)
+            // Spatial (per-block) gain map per source — flattens local tone/vignette so the
+            // single-source blend leaves no seam. Falls back to the scalar gain per source
+            // where the map couldn't be estimated (stays all-1).
+            gainMaps = CVBackend.exposureGainMaps(cgImages: usedIdx.map { regCGs[$0] },
+                                                  cameras: usedIdx.map { reg.cameras[$0] },
+                                                  projection: projT, scale: reg.warpedImageScale,
+                                                  grid: gainGrid)
         }
 
         if wantsProjection, let reg = registration, reg.hasCameraGeometry,
@@ -180,7 +190,7 @@ public struct Stitcher: Sendable {
                                           fullSizes: fullSizes, fScale: fScales.first ?? 1,
                                           projection: request.options.projection,
                                           rawScale: reg.warpedImageScale, deghost: request.options.deghost,
-                                          gains: gains,
+                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
                                           bitDepth: request.options.bitDepth, texBudget: budget, mapBudget: budget,
                                           outURL: outURL, report: report) {
             canvasW = r.w; canvasH = r.h; sphere = r.sphere
@@ -189,7 +199,7 @@ public struct Stitcher: Sendable {
                                       urls: usedIdx.map { urls[$0] },
                                       homographies: usedIdx.map { planarHomographies[$0] },
                                       fullSizes: fullSizes, fScales: fScales,
-                                      deghost: request.options.deghost, gains: gains,
+                                      deghost: request.options.deghost, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
                                       bitDepth: request.options.bitDepth, texBudget: budget, outURL: outURL, report: report)
             canvasW = r.w; canvasH = r.h
         }
@@ -239,7 +249,8 @@ public struct Stitcher: Sendable {
 
     private func composePlanar(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
                                urls: [URL], homographies: [simd_float3x3], fullSizes: [(w: Int, h: Int)],
-                               fScales: [Double], deghost: Bool, gains: [SIMD3<Float>], bitDepth: BitDepth, texBudget: Int, outURL: URL,
+                               fScales: [Double], deghost: Bool, gains: [SIMD3<Float>],
+                               gainMaps: [[Float]], gainGrid: Int, bitDepth: BitDepth, texBudget: Int, outURL: URL,
                                report: (StitchProgress.Stage, Double, String?) -> Void) throws -> (w: Int, h: Int) {
         let exponent: Float = deghost ? 6 : 1
         let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
@@ -271,7 +282,7 @@ public struct Stitcher: Sendable {
         let cap = fullFrameCap
         let loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
             guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
-            if idx < gains.count { self.applyGain(f.texture, gain: gains[idx], ctx: ctx) }
+            self.applyExposure(f.texture, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, ctx: ctx)
             return (f.texture, f.width, f.height)
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
@@ -303,7 +314,8 @@ public struct Stitcher: Sendable {
     private func composeProjection(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
                                    urls: [URL], cameras: [CVBackend.CVCamera], fullSizes: [(w: Int, h: Int)],
                                    fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
-                                   gains: [SIMD3<Float>], bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
+                                   gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
+                                   bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
                                    report: (StitchProgress.Stage, Double, String?) -> Void)
         throws -> (w: Int, h: Int, sphere: PanoExporter.SphereInfo?)? {
         let exponent: Float = deghost ? 6 : 1
@@ -365,7 +377,7 @@ public struct Stitcher: Sendable {
         let finalScale = scale
         let loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
             guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
-            if idx < gains.count { self.applyGain(f.texture, gain: gains[idx], ctx: ctx) }
+            self.applyExposure(f.texture, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, ctx: ctx)
             return (f.texture, f.width, f.height)
         }
         let loadMap: (Int) -> (x: [Float], y: [Float])? = { idx in
@@ -398,6 +410,46 @@ public struct Stitcher: Sendable {
         var g = gain
         enc.setTexture(tex, index: 0)
         enc.setBytes(&g, length: MemoryLayout<SIMD3<Float>>.stride, index: 0)
+        ctx.dispatch2D(enc, pipeline: pipe, width: tex.width, height: tex.height)
+        enc.endEncoding()
+        cmd.commit(); cmd.waitUntilCompleted()
+    }
+
+    /// Apply exposure compensation to a source texture before warping: a spatial gain MAP
+    /// where one was estimated (flattens local tone/vignette so single-source seams vanish),
+    /// else the scalar per-frame gain as a fallback.
+    private func applyExposure(_ tex: MTLTexture, idx: Int, gains: [SIMD3<Float>],
+                               gainMaps: [[Float]], gainGrid: Int, ctx: MetalContext) {
+        if idx < gainMaps.count, gainMaps[idx].contains(where: { abs($0 - 1) > 1e-4 }) {
+            applyGainMap(tex, map: gainMaps[idx], grid: gainGrid, ctx: ctx)
+        } else if idx < gains.count {
+            applyGain(tex, gain: gains[idx], ctx: ctx)
+        }
+    }
+
+    /// Multiply a source texture by a small `grid`×`grid` RGB gain map (bilinear), in place.
+    private func applyGainMap(_ tex: MTLTexture, map: [Float], grid: Int, ctx: MetalContext) {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float,
+                                                            width: grid, height: grid, mipmapped: false)
+        desc.usage = .shaderRead
+        guard map.count >= grid * grid * 3,
+              let gainTex = ctx.device.makeTexture(descriptor: desc),
+              let pipe = try? ctx.pipeline("scale_rgb_map"),
+              let cmd = ctx.commandQueue.makeCommandBuffer(),
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+        // Pack RGB map → RGBA32F (alpha unused) and upload.
+        var rgba = [Float](repeating: 1, count: grid * grid * 4)
+        for c in 0..<(grid * grid) {
+            rgba[c * 4 + 0] = map[c * 3 + 0]
+            rgba[c * 4 + 1] = map[c * 3 + 1]
+            rgba[c * 4 + 2] = map[c * 3 + 2]
+        }
+        rgba.withUnsafeBytes { buf in
+            gainTex.replace(region: MTLRegionMake2D(0, 0, grid, grid), mipmapLevel: 0,
+                            withBytes: buf.baseAddress!, bytesPerRow: grid * 4 * MemoryLayout<Float>.size)
+        }
+        enc.setTexture(tex, index: 0)
+        enc.setTexture(gainTex, index: 1)
         ctx.dispatch2D(enc, pipeline: pipe, width: tex.width, height: tex.height)
         enc.endEncoding()
         cmd.commit(); cmd.waitUntilCompleted()

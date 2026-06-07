@@ -164,6 +164,17 @@ pano_status_t pano_cv_exposure_gains(const pano_image_t *images, int32_t count,
                                      pano_projection_t projection, double scale,
                                      pano_gain_t *out_gains);
 
+/// Like pano_cv_exposure_gains, but computes a SPATIALLY-VARYING gain (OpenCV
+/// BlocksChannelsCompensator) — a `grid_w`×`grid_h` RGB gain map per image — and resamples
+/// it from warped space back to SOURCE space. This matches local tone/vignette differences,
+/// not just one gain per frame, so a single-source (winner-take-all) blend leaves no seam.
+/// `out_maps` is caller-allocated and holds count*grid_w*grid_h*3 floats (per image: row-
+/// major cells, RGB each); cells default to 1.0 where not estimated.
+pano_status_t pano_cv_exposure_gain_maps(const pano_image_t *images, int32_t count,
+                                         const pano_camera_t *cameras,
+                                         pano_projection_t projection, double scale,
+                                         int32_t grid_w, int32_t grid_h, float *out_maps);
+
 /// Free any buffer returned by the bridge.
 void pano_cv_free(void *ptr);
 

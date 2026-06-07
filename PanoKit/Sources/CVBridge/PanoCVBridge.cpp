@@ -480,6 +480,104 @@ pano_status_t pano_cv_exposure_gains(const pano_image_t *images, int32_t count,
     }
 }
 
+pano_status_t pano_cv_exposure_gain_maps(const pano_image_t *images, int32_t count,
+                                         const pano_camera_t *cameras,
+                                         pano_projection_t projection, double scale,
+                                         int32_t grid_w, int32_t grid_h, float *out_maps) {
+    using namespace cv::detail;
+    if (!images || !cameras || !out_maps || count <= 0 || scale <= 0 || grid_w < 2 || grid_h < 2)
+        return PANO_ERR_INVALID_INPUT;
+    const int GW = grid_w, GH = grid_h, cells = GW * GH;
+    for (int i = 0; i < count * cells * 3; ++i) out_maps[i] = 1.f;   // identity by default
+    cv::ocl::setUseOpenCL(false);
+    try {
+        const float s = (float)scale;
+        Ptr<RotationWarper> warper;
+        switch (projection) {
+            case PANO_PROJECTION_CYLINDRICAL: warper = makePtr<CylindricalWarper>(s); break;
+            case PANO_PROJECTION_PLANAR:      warper = makePtr<PlaneWarper>(s);       break;
+            case PANO_PROJECTION_SPHERICAL:
+            default:                          warper = makePtr<SphericalWarper>(s);   break;
+        }
+        std::vector<Point> corners;
+        std::vector<UMat> warpedImgs;
+        std::vector<std::pair<UMat, uchar>> warpedMasks;
+        std::vector<int> origIdx;
+        std::vector<Size> srcSizes;
+        std::vector<Mat> Ks, Rs;
+        for (int i = 0; i < count; ++i) {
+            const pano_camera_t &c = cameras[i];
+            if (!c.valid) continue;
+            Mat bgr = toBGR(images[i]);
+            if (bgr.empty()) continue;
+            Mat K = Mat::eye(3, 3, CV_32F);
+            K.at<float>(0, 0) = (float)c.focal;
+            K.at<float>(1, 1) = (float)(c.focal * (c.aspect > 0 ? c.aspect : 1.0));
+            K.at<float>(0, 2) = (float)c.ppx;
+            K.at<float>(1, 2) = (float)c.ppy;
+            Mat R(3, 3, CV_32F);
+            for (int r = 0; r < 3; ++r)
+                for (int col = 0; col < 3; ++col) R.at<float>(r, col) = (float)c.R[r * 3 + col];
+            Mat warped, warpedMask;
+            Mat full(bgr.size(), CV_8U, Scalar::all(255));
+            Point corner = warper->warp(bgr, K, R, INTER_LINEAR, BORDER_REFLECT, warped);
+            warper->warp(full, K, R, INTER_NEAREST, BORDER_CONSTANT, warpedMask);
+            if (warped.empty()) continue;
+            corners.push_back(corner);
+            warpedImgs.push_back(warped.getUMat(ACCESS_READ));
+            warpedMasks.push_back(std::make_pair(warpedMask.getUMat(ACCESS_READ), (uchar)255));
+            origIdx.push_back(i);
+            srcSizes.push_back(bgr.size());
+            Ks.push_back(K); Rs.push_back(R);
+        }
+        if (warpedImgs.size() < 2) return PANO_OK;
+
+        // Per-BLOCK gains (spatially varying) → matches local tone/vignette, not just a
+        // global per-frame gain. getMatGains returns one small 3-channel map per image, in
+        // WARPED space; we resample it back to a SOURCE-space grid so it can be applied to
+        // the source texture before warping (where the compositor already scales gains).
+        Ptr<BlocksChannelsCompensator> comp = makePtr<BlocksChannelsCompensator>(32, 32, 1);
+        comp->feed(corners, warpedImgs, warpedMasks);
+        std::vector<Mat> gmaps;
+        comp->getMatGains(gmaps);
+        if (gmaps.size() != origIdx.size()) return PANO_OK;
+
+        for (size_t k = 0; k < origIdx.size(); ++k) {
+            Mat gmap = gmaps[k];                       // CV_32FC3 (BGR), block grid
+            if (gmap.empty() || gmap.channels() != 3) continue;
+            const Size wsz = warpedImgs[k].size();
+            const Point cn = corners[k];
+            const Size ssz = srcSizes[k];
+            float *base = out_maps + (size_t)origIdx[k] * cells * 3;
+            for (int gy = 0; gy < GH; ++gy) {
+                for (int gx = 0; gx < GW; ++gx) {
+                    // Source grid point → warped point → block-grid coord → bilinear gain.
+                    float sx = (float)gx / (GW - 1) * (ssz.width  - 1);
+                    float sy = (float)gy / (GH - 1) * (ssz.height - 1);
+                    Point2f wp = warper->warpPoint(Point2f(sx, sy), Ks[k], Rs[k]);
+                    float u = (wsz.width  > 1) ? (wp.x - cn.x) / (float)(wsz.width  - 1) * (gmap.cols - 1) : 0;
+                    float v = (wsz.height > 1) ? (wp.y - cn.y) / (float)(wsz.height - 1) * (gmap.rows - 1) : 0;
+                    u = std::min(std::max(u, 0.f), (float)(gmap.cols - 1));
+                    v = std::min(std::max(v, 0.f), (float)(gmap.rows - 1));
+                    int x0 = (int)u, y0 = (int)v, x1 = std::min(x0 + 1, gmap.cols - 1), y1 = std::min(y0 + 1, gmap.rows - 1);
+                    float fx = u - x0, fy = v - y0;
+                    Vec3f g00 = gmap.at<Vec3f>(y0, x0), g10 = gmap.at<Vec3f>(y0, x1);
+                    Vec3f g01 = gmap.at<Vec3f>(y1, x0), g11 = gmap.at<Vec3f>(y1, x1);
+                    Vec3f g = g00 * ((1 - fx) * (1 - fy)) + g10 * (fx * (1 - fy))
+                            + g01 * ((1 - fx) * fy)       + g11 * (fx * fy);
+                    float *cell = base + ((size_t)gy * GW + gx) * 3;
+                    cell[0] = std::isfinite(g[2]) ? g[2] : 1.f;   // R (gmap is BGR)
+                    cell[1] = std::isfinite(g[1]) ? g[1] : 1.f;   // G
+                    cell[2] = std::isfinite(g[0]) ? g[0] : 1.f;   // B
+                }
+            }
+        }
+        return PANO_OK;
+    } catch (const cv::Exception &) {
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
+}
+
 void pano_cv_free(void *ptr) { std::free(ptr); }
 
 } // extern "C"

@@ -197,6 +197,43 @@ enum CVBackend {
         return result
     }
 
+    /// A small `grid`×`grid` RGB gain map per image (OpenCV BlocksChannelsCompensator),
+    /// in source space — matches local tone/vignette so a single-source blend leaves no
+    /// seam. Returns one flat `[Float]` per image (grid*grid*3, RGB row-major), all-1 on
+    /// failure. Apply by sampling the map (bilinear) over the source before warping.
+    static func exposureGainMaps(cgImages: [CGImage], cameras: [CVCamera],
+                                 projection: pano_projection_t, scale: Double,
+                                 grid: Int) -> [[Float]] {
+        let n = cgImages.count
+        let ident = [Float](repeating: 1, count: grid * grid * 3)
+        var result = [[Float]](repeating: ident, count: n)
+        guard n == cameras.count, n > 1, scale > 0, grid >= 2 else { return result }
+        var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
+        defer { buffers.forEach { free($0.ptr) } }
+        for cg in cgImages {
+            guard let b = try? Self.topLeftRGBA(from: cg) else { return result }
+            buffers.append(b)
+        }
+        var cImages = buffers.map { b in
+            pano_image_t(data: b.ptr.assumingMemoryBound(to: UInt8.self),
+                         width: Int32(b.w), height: Int32(b.h),
+                         components: 4, bytes_per_component: 1, row_stride: b.stride)
+        }
+        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: n)
+        for i in 0..<n {
+            cCams[i].focal = cameras[i].focal; cCams[i].aspect = cameras[i].aspect
+            cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
+            cCams[i].valid = cameras[i].valid ? 1 : 0
+            setRowMajor(&cCams[i].R, cameras[i].R)
+        }
+        var flat = [Float](repeating: 1, count: n * grid * grid * 3)
+        guard pano_cv_exposure_gain_maps(&cImages, Int32(n), &cCams, projection, scale,
+                                         Int32(grid), Int32(grid), &flat) == PANO_OK else { return result }
+        let per = grid * grid * 3
+        for i in 0..<n { result[i] = Array(flat[i * per ..< (i + 1) * per]) }
+        return result
+    }
+
     // MARK: - Marshalling helpers
 
     private typealias Mat9 = (Double, Double, Double, Double, Double, Double, Double, Double, Double)
