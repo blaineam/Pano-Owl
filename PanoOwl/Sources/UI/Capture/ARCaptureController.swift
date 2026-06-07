@@ -92,11 +92,13 @@ final class ARCaptureController: NSObject {
     private let toleranceRad = Float(8 * Double.pi / 180)   // ~8° on-target window
 
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-    private let captureDir: URL = {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("ARCapture-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        return d
-    }()
+    /// Durable folder so captured frames survive a crash/relaunch (resume → re-stitch).
+    private let captureDir = PendingCaptureStore.dir
+    private func persistManifest() {
+        PendingCaptureStore.save(captures.map {
+            .init(cellID: $0.cellID, file: $0.url.lastPathComponent, yaw: $0.yaw, pitch: $0.pitch)
+        })
+    }
 
     // MARK: - Lifecycle
 
@@ -154,6 +156,7 @@ final class ARCaptureController: NSObject {
     func startCapture() {
         guard let frame = session.currentFrame, !started, trackingNormal else { return }
         started = true
+        PendingCaptureStore.clear()   // a fresh session replaces any recoverable one
         anchorWorld(to: frame)
         let elevation = startElevationDegrees(frame)
         if let c = guidance.nextTarget(yaw: 0, pitch: elevation, contiguous: false) {
@@ -176,6 +179,7 @@ final class ARCaptureController: NSObject {
         let f = captures.remove(at: i)
         try? FileManager.default.removeItem(at: f.url)
         guidance.unmarkCaptured(f.cellID)
+        persistManifest()
         statusText = "Removed — re-aim to recapture."
     }
 
@@ -192,6 +196,7 @@ final class ARCaptureController: NSObject {
 
     func reset() {
         captures.removeAll()
+        PendingCaptureStore.clear()
         guidance = CaptureGuidance(plan: guidance.plan)
         started = false
         blurAttempts.removeAll()
@@ -398,6 +403,7 @@ final class ARCaptureController: NSObject {
         let thumb = PlatformImage.downsampled(contentsOf: url, maxPixel: 240)
         captures.append(ARCapturedFrame(cellID: cellID, url: url, yaw: yaw, pitch: pitch, thumbnail: thumb))
         guidance.markCaptured(cellID)
+        persistManifest()   // durable → recoverable after a relaunch
         statusText = "Captured \(captures.count) — keep going, or tap Stitch."
     }
 }

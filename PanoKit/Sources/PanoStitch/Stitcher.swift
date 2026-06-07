@@ -30,7 +30,10 @@ public struct Stitcher: Sendable {
     /// on pathological geometry. The planar path additionally caps the canvas to a
     /// multiple of the total source area (see `planarFootprints`) to catch degenerate
     /// homographies without limiting legitimate large stitches.
-    public var maxCanvasLongSide: Int = 32000
+    /// ~2 gigapixels at 2:1. The out-of-core compositor streams tiles to disk, so the
+    /// canvas isn't memory-bound; this only stops pathological (degenerate-geometry)
+    /// explosions. (Very large outputs are disk- and encode-bound on a phone.)
+    public var maxCanvasLongSide: Int = 65536
     /// Composite entirely in RAM (no scratch temp files, encode straight from memory)
     /// when (footprints + canvas) bytes fit this budget — so a large stitch writes
     /// only the final image and never trips the iOS disk-writes jetsam. Above it, the

@@ -12,6 +12,7 @@ struct StitchView: View {
     @State private var showAdjust = false
     @State private var showFiles = false
     @State private var videoItem: PhotosPickerItem?
+    @State private var pendingCount = 0   // recoverable frames from an interrupted capture
 
     /// A picked video copied to a temp file the extractor can read.
     private struct Movie: Transferable {
@@ -94,6 +95,8 @@ struct StitchView: View {
     private var setupView: some View {
         ScrollView {
             VStack(spacing: 24) {
+                if pendingCount >= 2 { resumeCard }
+
                 // 1. Choose projection + options FIRST — media (especially video) is
                 //    processed as soon as it's picked, so settings come before it.
                 Text("1. Choose projection & options")
@@ -180,6 +183,31 @@ struct StitchView: View {
             }
             .padding()
         }
+        .onAppear { pendingCount = PendingCaptureStore.count }
+    }
+
+    /// Recovery for an interrupted capture — its frames are saved durably.
+    private var resumeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Resume last capture", systemImage: "arrow.uturn.backward.circle")
+                .font(.headline)
+            Text("\(pendingCount) captured frames from an interrupted session were saved.")
+                .font(.footnote).foregroundStyle(.secondary)
+            HStack {
+                Button {
+                    model.stitchTask = Task { await model.stitchFromCaptured(PendingCaptureStore.urls(), using: engine) }
+                } label: {
+                    Label("Stitch \(pendingCount) Frames", systemImage: "square.grid.3x3.square")
+                        .frame(maxWidth: .infinity).padding(.vertical, 4)
+                }.buttonStyle(.borderedProminent)
+                Button(role: .destructive) {
+                    PendingCaptureStore.clear(); pendingCount = 0
+                } label: { Label("Discard", systemImage: "trash").padding(.vertical, 4) }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding()
+        .background(PanoTheme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var projectionControls: some View {
