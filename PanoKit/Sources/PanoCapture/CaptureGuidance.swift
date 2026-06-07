@@ -38,12 +38,23 @@ public struct CaptureGuidance: Sendable {
         return pool.min { angularDistance($0, yaw: yaw, pitch: pitch) < angularDistance($1, yaw: yaw, pitch: pitch) }
     }
 
-    /// Grid 8-adjacency between two target ids (row-major over `plan.columns`).
+    /// Grid 4-adjacency (vertical OR horizontal neighbour) between two target ids
+    /// (row-major over `plan.columns`) — the panorama grows along rows/columns.
     private func isAdjacent(_ a: Int, _ b: Int) -> Bool {
         let cols = max(plan.columns, 1)
         let (ra, ca) = (a / cols, a % cols)
         let (rb, cb) = (b / cols, b % cols)
-        return abs(ra - rb) <= 1 && abs(ca - cb) <= 1 && a != b
+        return a != b && abs(ra - rb) + abs(ca - cb) == 1
+    }
+
+    /// The capturable frontier: every not-yet-captured cell that's 4-adjacent to a
+    /// captured one — i.e. the perimeter that grows outward as you capture. Empty until
+    /// the first frame is taken (the guide only appears once capture has started).
+    public func frontierTargets() -> [CapturePlan.Target] {
+        guard !captured.isEmpty else { return [] }
+        return plan.targets.filter { t in
+            !captured.contains(t.id) && captured.contains { isAdjacent($0, t.id) }
+        }
     }
 
     /// Hysteretic target choice for the reticle: keep `current` until it's captured

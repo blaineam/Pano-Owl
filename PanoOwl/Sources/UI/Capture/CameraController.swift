@@ -359,12 +359,12 @@ final class CameraController: NSObject {
 
     private func rebuildPlan(fov: Double) {
         lastFOV = fov
-        // Level row = a single horizontal sweep (finish whenever); Sphere = stacked
-        // rows covering ±verticalSweep.
-        let verticalSweep = shape == .sphere ? fov * 1.5 : 0
+        // A generous 2D grid (full 360° around, ±~70° up/down). You never have to fill
+        // it — the guide only offers the FRONTIER (cells touching what you've captured),
+        // so it grows outward from your start and you stop whenever (tap Stitch).
         guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
                                                      horizontalFOV: fov, verticalFOV: fov * 0.75,
-                                                     horizontalSweep: 360, verticalSweep: verticalSweep))
+                                                     horizontalSweep: 360, verticalSweep: 140))
         aimTargetID = nil
     }
 
@@ -500,7 +500,10 @@ final class CameraController: NSObject {
     /// Sticky guidance target (hysteresis lives in `CaptureGuidance.stableTarget`),
     /// so the reticle doesn't flip between neighbours while you hover near one.
     private func updateAimTarget() {
-        aimTargetID = guidance.stableTarget(current: aimTargetID, yaw: yaw, pitch: pitch, contiguous: true)?.id
+        // Snap to the frontier cell you're aiming nearest (mild hysteresis to avoid
+        // flicker at a midpoint) — so you can grow the grid in whatever order you like.
+        aimTargetID = guidance.stableTarget(current: aimTargetID, yaw: yaw, pitch: pitch,
+                                            switchRatio: 0.85, contiguous: true)?.id
     }
 
     private func capture(for targetID: Int) {

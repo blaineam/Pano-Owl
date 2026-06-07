@@ -59,9 +59,11 @@ struct CaptureView: View {
     private var overlay: some View {
         GeometryReader { geo in
             ZStack {
-                // Pivot mode: no guide until the user taps to anchor; then a SINGLE ring
-                // snaps to the next grid cell, with captured frames pinned in space.
+                // Pivot mode: no guide until the user taps to anchor; then the capturable
+                // FRONTIER shows as faint dots and the nearest one is the bold snap ring,
+                // with captured frames pinned in space.
                 if cam.started && cam.captureMode == .pivot {
+                    frontierDots(in: geo.size)
                     reticle(in: geo.size)
                     capturedFramesOverlay(in: geo.size)
                 }
@@ -75,6 +77,24 @@ struct CaptureView: View {
                 .padding()
 
                 if stitching { stitchingOverlay }
+            }
+        }
+    }
+
+    /// The capturable frontier — every uncaptured cell touching what you've captured —
+    /// drawn as faint dots anchored at their grid positions (same yaw/pitch frame as the
+    /// guide). The user can aim at any of them; the nearest becomes the bold snap ring.
+    private func frontierDots(in size: CGSize) -> some View {
+        let denom = max(cam.guidance.plan.tolerance * 4, 1)
+        return ForEach(cam.guidance.frontierTargets(), id: \.id) { t in
+            let dx = cam.guidance.wrapDegrees(t.yawDegrees - cam.yaw) / denom
+            let dy = (cam.pitch - t.pitchDegrees) / denom
+            if t.id != cam.aimTargetID, abs(dx) < 1.25, abs(dy) < 1.25 {
+                Circle()
+                    .fill(PanoTheme.accent.opacity(0.30))
+                    .frame(width: 18, height: 18)
+                    .overlay(Circle().stroke(.white.opacity(0.55), lineWidth: 1.5))
+                    .offset(x: dx * size.width * 0.42, y: dy * size.height * 0.42)
             }
         }
     }

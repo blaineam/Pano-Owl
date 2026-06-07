@@ -79,6 +79,18 @@ struct CaptureGuidanceTests {
         #expect(grown.id == 1)
     }
 
+    @Test("Frontier is the 4-neighbour perimeter (vertical/horizontal), not diagonals")
+    func frontier() {
+        var g = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
+            horizontalFOV: 60, verticalFOV: 60, horizontalSweep: 90, verticalSweep: 90,
+            overlap: 0.3, tolerance: 4))
+        #expect(g.plan.columns == 3)        // id = row*3 + col for the math below
+        #expect(g.frontierTargets().isEmpty) // nothing offered until something is captured
+        g.markCaptured(4)                    // a middle cell (row 1, col 1)
+        let ids = Set(g.frontierTargets().map(\.id))
+        #expect(ids == [1, 3, 5, 7])         // up/down/left/right only — no diagonals
+    }
+
     @Test("Completion tracks captured set")
     func completion() {
         var g = CaptureGuidance(plan: plan())
