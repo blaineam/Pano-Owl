@@ -90,9 +90,14 @@ final class ARCaptureController: NSObject {
         }
         session.delegate = self
         session.delegateQueue = .main
-        session.run(config, options: [.resetTracking, .removeExistingAnchors])
+        // Only reset the world the FIRST time. On a later resume (e.g. coming back to the
+        // Capture tab) run without reset so the existing anchors keep their place instead
+        // of shifting to a new tracking origin.
+        session.run(config, options: hasRunOnce ? [] : [.resetTracking, .removeExistingAnchors])
+        hasRunOnce = true
         running = true
     }
+    private var hasRunOnce = false
 
     func stop() { session.pause(); running = false }
 
@@ -236,9 +241,11 @@ final class ARCaptureController: NSObject {
         let hfov = Double(2 * atan(Float(res.width) / (2 * fx)) * 180 / .pi)    // sensor landscape H
         let vfov = Double(2 * atan(Float(res.height) / (2 * fy)) * 180 / .pi)   // sensor landscape V
         // In portrait the screen-horizontal spans the sensor vertical fov, and vice-versa.
+        // 0.5 overlap → adjacent cells only half a frame apart, so there's plenty of
+        // overlap for registration (the previous spacing dropped frames).
         guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
                                                      horizontalFOV: max(20, vfov), verticalFOV: max(20, hfov),
-                                                     horizontalSweep: 360, verticalSweep: 140))
+                                                     horizontalSweep: 360, verticalSweep: 140, overlap: 0.5))
     }
 
     /// World point → view-space screen point, or nil if it's behind the camera/off-screen.

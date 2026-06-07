@@ -6,6 +6,7 @@ import PanoCore
 /// Pick photos → choose projection/geometry → stitch → preview + save.
 struct StitchView: View {
     @Environment(\.panoEngine) private var engine
+    @Environment(CaptureHandoff.self) private var handoff
     @State private var model = StitchModel()
     @State private var show360 = false
     @State private var showAdjust = false
@@ -34,6 +35,11 @@ struct StitchView: View {
             }
             .navigationTitle("Stitch")
             .keepAwake(model.isBusy)
+            .onChange(of: handoff.pendingURLs) { _, urls in
+                guard let urls else { return }
+                handoff.pendingURLs = nil
+                model.stitchTask = Task { await model.stitchFromCaptured(urls, using: engine) }
+            }
             .toolbar {
                 if model.resultImage != nil || !model.pickerItems.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
@@ -312,5 +318,5 @@ struct StitchView: View {
 }
 
 #Preview {
-    StitchView().preferredColorScheme(.dark)
+    StitchView().environment(CaptureHandoff()).preferredColorScheme(.dark)
 }

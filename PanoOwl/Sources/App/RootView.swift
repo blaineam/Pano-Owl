@@ -1,10 +1,17 @@
 import SwiftUI
 import PanoCore
 
+/// Hands captured frames from the Capture tab to the Stitch tab. Setting `pendingURLs`
+/// switches to Stitch and kicks off the stitch there (the full editor/save flow).
+@MainActor @Observable final class CaptureHandoff {
+    var pendingURLs: [URL]?
+}
+
 /// Top-level navigation. The four v1 clusters map to tabs; Step 1 ships the shell
 /// with a Library home and an About/diagnostics screen, and the Capture / Stitch /
 /// Viewer tabs are filled in by later steps.
 struct RootView: View {
+    @State private var handoff = CaptureHandoff()
     /// Tab identifiers — also let `-PanoOwlTab <id>` launch arg deep-link a tab
     /// (used by screenshot automation and quick previews).
     enum Tab: String { case library, capture, stitch, about }
@@ -40,6 +47,10 @@ struct RootView: View {
             StitchView()
                 .tabItem { Label("Stitch", systemImage: "square.grid.3x3.square") }
                 .tag(Tab.stitch)
+        }
+        .environment(handoff)
+        .onChange(of: handoff.pendingURLs) { _, urls in
+            if urls != nil { selection = .stitch }   // jump to Stitch when capture hands off
         }
         .panoCover(isPresented: $showDemo) {
             NavigationStack {

@@ -6,14 +6,9 @@ import PanoCore
 /// ARKit panorama capture: a live world-tracked viewfinder with a frontier grid that
 /// stays anchored in space, snap-to-grid guidance, and full-resolution still capture.
 struct ARCaptureView: View {
-    @Environment(\.panoEngine) private var engine
+    @Environment(CaptureHandoff.self) private var handoff
     @State private var cam = ARCaptureController()
-    @State private var stitching = false
-    @State private var stitchTask: Task<Void, Never>?
     @State private var showSettings = false
-    @State private var resultImage: UIImage?
-    @State private var show360 = false
-    @State private var errorText: String?
 
     var body: some View {
         NavigationStack {
@@ -34,16 +29,9 @@ struct ARCaptureView: View {
             }
             .navigationTitle("Capture")
             .navigationBarTitleDisplayMode(.inline)
-            .keepAwake(cam.running || stitching)
+            .keepAwake(cam.running)
             .task { cam.start() }
             .onDisappear { cam.stop() }
-            .fullScreenCover(isPresented: $show360) {
-                if let img = resultImage { NavigationStack { Pano360View(image: img, title: "Panorama") } }
-            }
-            .alert("Couldn’t Stitch", isPresented: Binding(get: { errorText != nil },
-                                                           set: { if !$0 { errorText = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: { Text(errorText ?? "") }
         }
     }
 
@@ -77,8 +65,6 @@ struct ARCaptureView: View {
                 controls
             }
             .padding()
-
-            if stitching { stitchingOverlay }
         }
     }
 
@@ -122,7 +108,6 @@ struct ARCaptureView: View {
                     if !cam.started { Image(systemName: "play.fill").foregroundStyle(.black).font(.title3) }
                 }
             }
-            .disabled(stitching)
             .accessibilityLabel(cam.started ? "Capture frame" : "Start capture")
 
             HStack {
@@ -136,11 +121,12 @@ struct ARCaptureView: View {
 
                 Spacer()
 
-                Button { stitchTask = Task { await stitch() } } label: {
+                // Hand the captures to the Stitch tab — full editor/save flow lives there.
+                Button { handoff.pendingURLs = cam.capturedURLs } label: {
                     Label("\(cam.captures.count)", systemImage: "square.grid.3x3.square").font(.headline)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(cam.captures.count < 2 || stitching)
+                .disabled(cam.captures.count < 2)
             }
         }
         .padding(14)
@@ -157,41 +143,6 @@ struct ARCaptureView: View {
         }
     }
 
-    private var stitchingOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.6).ignoresSafeArea()
-            VStack(spacing: 18) {
-                ProgressView()
-                Text("Stitching \(cam.captures.count) frames…").foregroundStyle(.white)
-                Button(role: .destructive) { stitchTask?.cancel() } label: {
-                    Label("Abort", systemImage: "xmark.circle.fill").padding(.vertical, 8).padding(.horizontal, 18)
-                }.buttonStyle(.borderedProminent).tint(.red)
-            }
-        }
-    }
-
-    private func stitch() async {
-        stitching = true
-        defer { stitching = false }
-        cam.stop()
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("CaptureOut-\(UUID().uuidString)")
-        let request = StitchRequest(
-            images: cam.capturedURLs.map { PanoSourceImage(url: $0) },
-            options: StitchOptions(projection: .spherical, geometry: .rotational),
-            outputDirectory: dir)
-        do {
-            let results = try await engine.stitch(request)
-            guard let first = results.first else { errorText = "No panorama produced."; cam.start(); return }
-            resultImage = UIImage(contentsOfFile: first.outputURL.path)
-            show360 = true
-        } catch is CancellationError {
-            cam.start()   // resume the viewfinder; captured frames are kept
-        } catch let e as PanoError {
-            errorText = e.description; cam.start()
-        } catch {
-            errorText = error.localizedDescription; cam.start()
-        }
-    }
 }
 
 /// Hosts the world-tracking session in an `ARSCNView` (which renders the camera feed)

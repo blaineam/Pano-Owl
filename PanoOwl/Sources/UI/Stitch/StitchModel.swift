@@ -124,6 +124,15 @@ final class StitchModel {
         catch { phase = .failed("Video import failed: \(error.localizedDescription)") }
     }
 
+    /// Stitch frames handed over from the ARKit capture flow — a pivot (rotational →
+    /// spherical) pano. Runs immediately so the Stitch tab shows progress on arrival.
+    func stitchFromCaptured(_ urls: [URL], using engine: PanoEngine) async {
+        guard urls.count >= 2 else { phase = .failed("Capture at least two frames."); return }
+        options = StitchOptions(projection: .spherical, geometry: .rotational)
+        phase = .preparing; didSave = false; resultImage = nil
+        await runStitch(urls: urls, using: engine, fallback: true)
+    }
+
     /// Stitch source media chosen from the **Files** app (not Photos). Accepts a set
     /// of images, or a single video. URLs are security-scoped, so we copy each into
     /// our work directory before the engine reads them.
