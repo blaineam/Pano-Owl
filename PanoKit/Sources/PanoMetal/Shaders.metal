@@ -322,7 +322,13 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
     float2 uv = (float2(gid) + 0.5) / float2(color.get_width(), color.get_height());
     float3 low = lowSmall.sample(smp, uv).rgb;
     float3 high = c.rgb - low;
-    lowAcc.write(lowAcc.read(gid) + float4(low * w, w), gid);
+    // Deghost: sharpen the low-band weight too (not just the high band). A linear blend
+    // here smears a parallax-shifted near object into a wide soft double even though the
+    // high-frequency detail is winner-take-all. Raising it to the blend exponent collapses
+    // the blend to a thin seam at the overlap midline, so each pixel is ~single-source and
+    // can't ghost — exposure compensation already matches colour across that seam.
+    float wl = pow(w, max(p.exponent, 1.0));
+    lowAcc.write(lowAcc.read(gid) + float4(low * wl, wl), gid);
     float4 best = highBest.read(gid);
     if (w > best.a) highBest.write(float4(high, w), gid);   // keep only the winner's detail
 }
