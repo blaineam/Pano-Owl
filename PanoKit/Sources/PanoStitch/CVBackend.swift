@@ -70,7 +70,8 @@ enum CVBackend {
     static func register(cgImages: [CGImage],
                          model: pano_camera_model_t,
                          matchConf: Float,
-                         directions: [SIMD3<Float>]? = nil) throws -> Registration {
+                         directions: [SIMD3<Float>]? = nil,
+                         focalPriorPx: Double = 0) throws -> Registration {
         precondition(!cgImages.isEmpty)
         var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
         defer { buffers.forEach { free($0.ptr) } }
@@ -100,8 +101,8 @@ enum CVBackend {
 
         var result = pano_registration_t()
         let status: pano_status_t = mask.map { mk in
-            mk.withUnsafeBufferPointer { pano_cv_register(&cImages, Int32(n), model, matchConf, $0.baseAddress, &result) }
-        } ?? pano_cv_register(&cImages, Int32(n), model, matchConf, nil, &result)
+            mk.withUnsafeBufferPointer { pano_cv_register(&cImages, Int32(n), model, matchConf, $0.baseAddress, focalPriorPx, &result) }
+        } ?? pano_cv_register(&cImages, Int32(n), model, matchConf, nil, focalPriorPx, &result)
         guard status == PANO_OK, let camPtr = result.cameras else { throw panoError(for: status) }
         defer { pano_cv_free(camPtr) }
 

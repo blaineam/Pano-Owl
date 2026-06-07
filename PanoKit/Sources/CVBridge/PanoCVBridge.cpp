@@ -15,6 +15,7 @@
 #include "PanoCVBridge.h"
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 
 #if PANO_CV_STUB
 
@@ -24,8 +25,9 @@ const char *pano_cv_backend(void) { return "stub (no OpenCV linked)"; }
 
 pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                                pano_camera_model_t model, float match_conf,
-                               const uint8_t *match_mask, pano_registration_t *out_result) {
-    (void)images; (void)image_count; (void)model; (void)match_conf; (void)match_mask;
+                               const uint8_t *match_mask, double focal_prior,
+                               pano_registration_t *out_result) {
+    (void)images; (void)image_count; (void)model; (void)match_conf; (void)match_mask; (void)focal_prior;
     if (out_result) { memset(out_result, 0, sizeof(*out_result)); }
     return PANO_ERR_NOT_IMPLEMENTED;
 }
@@ -122,7 +124,8 @@ const char *pano_cv_backend(void) {
 
 pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                                pano_camera_model_t model, float match_conf,
-                               const uint8_t *match_mask, pano_registration_t *out_result) {
+                               const uint8_t *match_mask, double focal_prior,
+                               pano_registration_t *out_result) {
     using namespace cv::detail;
     if (!out_result || !images || image_count <= 0) return PANO_ERR_INVALID_INPUT;
     memset(out_result, 0, sizeof(*out_result));
@@ -217,11 +220,31 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                 : Ptr<Estimator>(makePtr<HomographyBasedEstimator>());
             if ((*estimator)(features, pairwise, cameras)) {
                 for (auto &cam : cameras) { Mat R; cam.R.convertTo(R, CV_32F); cam.R = R; }
+                // Seed focal from the EXIF prior (pixels) so a handful of bad homographies
+                // from repetitive texture can't send the focal estimate — and the canvas
+                // scale — diverging. The bundle adjuster still refines it from here.
+                if (focal_prior > 0 && !affine) {
+                    for (size_t i = 0; i < cameras.size(); ++i) {
+                        cameras[i].focal  = focal_prior;
+                        cameras[i].aspect = 1.0;
+                        cameras[i].ppx    = features[i].img_size.width  * 0.5;
+                        cameras[i].ppy    = features[i].img_size.height * 0.5;
+                    }
+                }
                 Ptr<BundleAdjusterBase> adj = affine
                     ? Ptr<BundleAdjusterBase>(makePtr<BundleAdjusterAffinePartial>())
                     : Ptr<BundleAdjusterBase>(makePtr<BundleAdjusterRay>());
                 adj->setConfThresh(conf);
                 if ((*adj)(features, pairwise, cameras)) {
+                    // Guard a diverged solve: pull any non-finite / wildly-off focal back to
+                    // the prior so one bad camera can't explode the median focal → canvas.
+                    if (focal_prior > 0) {
+                        for (auto &cam : cameras) {
+                            if (!std::isfinite(cam.focal) ||
+                                cam.focal < focal_prior * 0.25 || cam.focal > focal_prior * 4.0)
+                                cam.focal = focal_prior;
+                        }
+                    }
                     if (!affine) {
                         std::vector<Mat> rmats;
                         for (auto &cam : cameras) rmats.push_back(cam.R.clone());

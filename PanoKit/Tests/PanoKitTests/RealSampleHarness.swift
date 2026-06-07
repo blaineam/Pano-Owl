@@ -12,6 +12,59 @@ import PanoCapture
 struct RealSampleHarness {
     static let poppyDir = "/Users/blainemiller/Desktop/poppy samples"
     static let videoPath = "/Users/blainemiller/Downloads/IMG_3894.MOV"
+    static let kitchenDir = "/Users/blainemiller/Downloads/Kitchen Low Res Capture Frames"
+
+    /// The real ARKit-captured kitchen pano frames — mirrors the in-app capture path
+    /// (spherical / rotational, deghost on) so I can perfect the blend against true data.
+    @Test("Stitch the real kitchen capture frames (deghost on vs off)")
+    func kitchen() async throws {
+        let fm = FileManager.default
+        guard ProcessInfo.processInfo.environment["POPPY_HARNESS"] == "1",
+              fm.fileExists(atPath: Self.kitchenDir), Stitcher.isOnline else {
+            print("KITCHEN: set POPPY_HARNESS=1 — skipping"); return
+        }
+        let urls = (try fm.contentsOfDirectory(atPath: Self.kitchenDir))
+            .filter { $0.lowercased().hasSuffix(".jpg") || $0.lowercased().hasSuffix(".jpeg") }
+            .sorted()
+            .map { URL(fileURLWithPath: Self.kitchenDir).appendingPathComponent($0) }
+        print("KITCHEN: \(urls.count) frames")
+
+        let engine = PanoEngine()
+        for (tag, deghost) in [("deghost", true), ("blend", false)] {
+            let out = fm.temporaryDirectory.appendingPathComponent("kitchen-\(tag)-\(UUID().uuidString)")
+            var opts = StitchOptions(projection: .spherical, geometry: .rotational, bitDepth: .eight)
+            opts.deghost = deghost
+            let req = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
+                                    options: opts, outputDirectory: out)
+            let t0 = Date()
+            guard let r = (try? await engine.stitch(req) { p in
+                if p.fraction == 0 || Int(p.fraction * 10) != Int((p.fraction - 0.01) * 10) {
+                    print("  [\(tag) \(Int(p.fraction * 100))%] \(p.detail ?? p.stage.rawValue)")
+                }
+            })?.first else { print("  \(tag): FAILED"); continue }
+            let dt = Date().timeIntervalSince(t0)
+            print("  \(tag): \(r.pixelWidth)×\(r.pixelHeight) (\(String(format: "%.1f", Double(r.pixelWidth * r.pixelHeight) / 1e6)) MP) from \(r.sourceImageIndices.count) frames in \(String(format: "%.1f", dt))s")
+            let dest = URL(fileURLWithPath: "/tmp/kitchen-\(tag).png")
+            try? fm.removeItem(at: dest); try? fm.copyItem(at: r.outputURL, to: dest)
+            if let cg = downsample(r.outputURL, maxPixel: 2200) { writeJPEG(cg, to: "/tmp/kitchen-\(tag)-preview.jpg") }
+            print("  -> /tmp/kitchen-\(tag).png")
+        }
+        #expect(true)
+    }
+
+    private func downsample(_ url: URL, maxPixel: Int) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+    private func writeJPEG(_ cg: CGImage, to path: String) {
+        guard let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL,
+                                                         "public.jpeg" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        CGImageDestinationFinalize(dest)
+    }
 
     @Test("Stitch the sample video (real data)")
     func video() async throws {

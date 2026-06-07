@@ -17,6 +17,36 @@ final class CameraSession: NSObject, @unchecked Sendable {
     private let queue = DispatchQueue(label: "owl.capture.session")
     private var device: AVCaptureDevice?
     private var delegates: [PhotoDelegate] = []
+    /// Operator-chosen still resolution (nil = capture at the sensor maximum). Applied as
+    /// `photoOutput.maxPhotoDimensions` per shot so the user can pick e.g. 12/24/48 MP.
+    private var preferredDimension: (w: Int, h: Int)?
+
+    /// Still resolutions the current 48MP-capable format can produce, largest first —
+    /// for a capture-menu picker (12/24/48 MP …).
+    func availablePhotoResolutions() -> [(w: Int, h: Int)] {
+        guard #available(iOS 16.0, *) else { return [] }
+        func maxArea(_ f: AVCaptureDevice.Format) -> Int {
+            f.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }.max() ?? 0
+        }
+        let fmt = device?.formats.max(by: { maxArea($0) < maxArea($1) }) ?? device?.activeFormat
+        let dims = (fmt?.supportedMaxPhotoDimensions ?? []).map { (w: Int($0.width), h: Int($0.height)) }
+        // De-dup by megapixel bucket and sort high→low.
+        var seen = Set<Int>(); var out: [(w: Int, h: Int)] = []
+        for d in dims.sorted(by: { $0.w * $0.h > $1.w * $1.h }) {
+            let mp = Int((Double(d.w * d.h) / 1_000_000).rounded())
+            if seen.insert(mp).inserted { out.append(d) }
+        }
+        return out
+    }
+
+    /// Choose the still resolution for subsequent captures (nil = sensor max). Re-applies
+    /// immediately if the session is already configured.
+    func setPreferredDimension(_ dim: (w: Int, h: Int)?) {
+        queue.async { [self] in
+            preferredDimension = dim
+            if isConfigured { applyMaxPhotoDimensions() }
+        }
+    }
 
     /// Configure inputs/outputs and start running. `onReady` reports which lenses
     /// the device actually has + the active field of view. Invoked off-main.
@@ -68,8 +98,12 @@ final class CameraSession: NSObject, @unchecked Sendable {
             dev.activeFormat = best
             dev.unlockForConfiguration()
         }
-        if let maxDim = dev.activeFormat.supportedMaxPhotoDimensions
-            .max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
+        let supported = dev.activeFormat.supportedMaxPhotoDimensions
+        // Honour the operator's chosen resolution if it's supported; else use the maximum.
+        if let pref = preferredDimension,
+           let match = supported.first(where: { Int($0.width) == pref.w && Int($0.height) == pref.h }) {
+            photoOutput.maxPhotoDimensions = match
+        } else if let maxDim = supported.max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
             photoOutput.maxPhotoDimensions = maxDim
         }
     }

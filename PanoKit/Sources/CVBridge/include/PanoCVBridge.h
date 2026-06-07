@@ -90,11 +90,18 @@ const char *pano_cv_backend(void);
 /// (i,j) means "consider matching this pair". Pass NULL to match all pairs. Supplying a
 /// sparse mask (only angularly-close pairs from a guided capture grid) makes large sets
 /// register in O(n·k) instead of O(n²).
+///
+/// `focal_prior` is the camera focal length in PIXELS (at the supplied image resolution),
+/// typically derived from EXIF (FocalLengthIn35mmFilm). When > 0 it seeds every camera's
+/// focal before bundle adjustment, which keeps the solve from diverging when repetitive
+/// texture yields a few bad homographies (otherwise the estimated focal can explode into a
+/// multi-gigapixel canvas). Pass 0 to estimate focal purely from the homographies.
 pano_status_t pano_cv_register(const pano_image_t *images,
                                int32_t image_count,
                                pano_camera_model_t model,
                                float match_conf,
                                const uint8_t *match_mask,
+                               double focal_prior,
                                pano_registration_t *out_result);
 
 /// Group images into separate panoramas via connected components of the feature

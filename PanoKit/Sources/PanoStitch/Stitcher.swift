@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import ImageIO
 @preconcurrency import Metal
 import PanoTypes
 import PanoMetal
@@ -104,7 +105,8 @@ public struct Stitcher: Sendable {
             let reg = try CVBackend.register(cgImages: regCGs,
                                              model: CVBackend.cameraModel(for: request.options.geometry),
                                              matchConf: request.options.matchConfidence,
-                                             directions: request.sourceDirections)
+                                             directions: request.sourceDirections,
+                                             focalPriorPx: Self.exifFocalPriorPx(urls: urls, regCGs: regCGs))
             homographies = reg.homographies; validMask = reg.valid; registration = reg
         }
         let usedIdx = (0..<regCGs.count).filter { validMask[$0] }
@@ -344,6 +346,13 @@ public struct Stitcher: Sendable {
             b = b2; cv = canvas(b.corners)
         }
         let minX = cv.minX, minY = cv.minY, canvasW = cv.w, canvasH = cv.h
+        // Backstop: a canvas far larger than the total input pixels means registration
+        // diverged (frames flung apart by a bad homography) — fail cleanly so the caller
+        // falls back to another projection / reports it, instead of allocating a bogus
+        // multi-gigapixel canvas and OOM-killing the app. Scales with input, so a genuine
+        // gigapixel pano from many large frames is unaffected.
+        let inputPixels = fullSizes.reduce(0) { $0 + $1.w * $1.h }
+        if Double(canvasW) * Double(canvasH) > Double(inputPixels) * 8 { throw PanoError.needMoreImages }
         let rects = b.corners.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
         compositor.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
 
@@ -433,6 +442,27 @@ public struct Stitcher: Sendable {
 
     /// Largest angle (radians) between any two cameras' optical axes — how wide the
     /// pan spreads.
+    /// Median camera focal length (in registration-image pixels) derived from each frame's
+    /// EXIF `FocalLengthIn35mmFilm`, used to seed the bundle adjuster so a few bad matches
+    /// can't blow the focal estimate up. 0 when no frame carries the tag.
+    static func exifFocalPriorPx(urls: [URL], regCGs: [CGImage]) -> Double {
+        var focals: [Double] = []
+        for (i, url) in urls.enumerated() where i < regCGs.count {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+                  let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any],
+                  let f35 = (exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber)?.doubleValue,
+                  f35 > 0 else { continue }
+            // 35mm-equiv focal references the 36mm long side of a full frame; map it to the
+            // registration image's long side in pixels. (Seed only — the solve refines it.)
+            let regLong = Double(max(regCGs[i].width, regCGs[i].height))
+            focals.append(f35 * regLong / 36.0)
+        }
+        guard !focals.isEmpty else { return 0 }
+        focals.sort()
+        return focals[focals.count / 2]
+    }
+
     static func maxViewAngle(_ cameras: [CVBackend.CVCamera]) -> Double {
         let axes: [SIMD3<Double>] = cameras.filter { $0.valid && $0.R.count == 9 }.map { c in
             // Optical axis = R · (0,0,1) → third column of the row-major R.
