@@ -103,7 +103,8 @@ public struct Stitcher: Sendable {
             guard CVBackend.isOnline else { throw PanoError.engineOffline }
             let reg = try CVBackend.register(cgImages: regCGs,
                                              model: CVBackend.cameraModel(for: request.options.geometry),
-                                             matchConf: request.options.matchConfidence)
+                                             matchConf: request.options.matchConfidence,
+                                             directions: request.sourceDirections)
             homographies = reg.homographies; validMask = reg.valid; registration = reg
         }
         let usedIdx = (0..<regCGs.count).filter { validMask[$0] }

@@ -53,8 +53,9 @@ struct StitchView: View {
     /// Start stitching frames handed over from the Capture tab (once).
     private func consumeHandoff() {
         guard let urls = handoff.pendingURLs, !model.isBusy else { return }
-        handoff.pendingURLs = nil
-        model.stitchTask = Task { await model.stitchFromCaptured(urls, using: engine) }
+        let dirs = handoff.pendingDirections
+        handoff.pendingURLs = nil; handoff.pendingDirections = nil
+        model.stitchTask = Task { await model.stitchFromCaptured(urls, directions: dirs, using: engine) }
     }
 
     @ViewBuilder
@@ -195,7 +196,8 @@ struct StitchView: View {
                 .font(.footnote).foregroundStyle(.secondary)
             HStack {
                 Button {
-                    model.stitchTask = Task { await model.stitchFromCaptured(PendingCaptureStore.urls(), using: engine) }
+                    let urls = PendingCaptureStore.urls(), dirs = PendingCaptureStore.directions()
+                    model.stitchTask = Task { await model.stitchFromCaptured(urls, directions: dirs, using: engine) }
                 } label: {
                     Label("Stitch \(pendingCount) Frames", systemImage: "square.grid.3x3.square")
                         .frame(maxWidth: .infinity).padding(.vertical, 4)

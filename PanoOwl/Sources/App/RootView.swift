@@ -5,6 +5,7 @@ import PanoCore
 /// switches to Stitch and kicks off the stitch there (the full editor/save flow).
 @MainActor @Observable final class CaptureHandoff {
     var pendingURLs: [URL]?
+    var pendingDirections: [SIMD3<Float>]?   // parallel to pendingURLs — speeds registration
 }
 
 /// Top-level navigation. The four v1 clusters map to tabs; Step 1 ships the shell

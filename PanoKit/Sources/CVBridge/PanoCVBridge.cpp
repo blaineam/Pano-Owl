@@ -24,8 +24,8 @@ const char *pano_cv_backend(void) { return "stub (no OpenCV linked)"; }
 
 pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                                pano_camera_model_t model, float match_conf,
-                               pano_registration_t *out_result) {
-    (void)images; (void)image_count; (void)model; (void)match_conf;
+                               const uint8_t *match_mask, pano_registration_t *out_result) {
+    (void)images; (void)image_count; (void)model; (void)match_conf; (void)match_mask;
     if (out_result) { memset(out_result, 0, sizeof(*out_result)); }
     return PANO_ERR_NOT_IMPLEMENTED;
 }
@@ -122,7 +122,7 @@ const char *pano_cv_backend(void) {
 
 pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                                pano_camera_model_t model, float match_conf,
-                               pano_registration_t *out_result) {
+                               const uint8_t *match_mask, pano_registration_t *out_result) {
     using namespace cv::detail;
     if (!out_result || !images || image_count <= 0) return PANO_ERR_INVALID_INPUT;
     memset(out_result, 0, sizeof(*out_result));
@@ -146,15 +146,21 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
             features[i].img_idx = i;
         }
 
-        // 2) Pairwise matching.
+        // 2) Pairwise matching. With a caller-supplied mask, only angularly-close pairs
+        //    are matched (O(n·k) instead of O(n²) for big guided-capture sets).
         std::vector<MatchesInfo> pairwise;
+        UMat maskU;
+        if (match_mask) {
+            Mat m(n, n, CV_8U, const_cast<uint8_t *>(match_mask));
+            m.copyTo(maskU);
+        }
         if (affine) {
             AffineBestOf2NearestMatcher matcher(false, false, conf);
-            matcher(features, pairwise);
+            if (match_mask) matcher(features, pairwise, maskU); else matcher(features, pairwise);
             matcher.collectGarbage();
         } else {
             BestOf2NearestMatcher matcher(false, conf);
-            matcher(features, pairwise);
+            if (match_mask) matcher(features, pairwise, maskU); else matcher(features, pairwise);
             matcher.collectGarbage();
         }
 

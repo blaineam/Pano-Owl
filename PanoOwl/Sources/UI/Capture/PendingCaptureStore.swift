@@ -33,6 +33,14 @@ enum PendingCaptureStore {
     }
 
     static func urls() -> [URL] { entries().map { dir.appendingPathComponent($0.file) } }
+
+    /// Unit world direction for a grid cell (consistent reference — only relative angles
+    /// matter for the registration match mask).
+    static func direction(yaw: Double, pitch: Double) -> SIMD3<Float> {
+        let y = Float(yaw * .pi / 180), p = Float(pitch * .pi / 180)
+        return SIMD3(cos(p) * cos(y), cos(p) * sin(y), sin(p))
+    }
+    static func directions() -> [SIMD3<Float>] { entries().map { direction(yaw: $0.yaw, pitch: $0.pitch) } }
     static var count: Int { entries().count }
     static var hasPending: Bool { count >= 2 }
 

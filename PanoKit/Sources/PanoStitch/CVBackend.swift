@@ -69,7 +69,8 @@ enum CVBackend {
 
     static func register(cgImages: [CGImage],
                          model: pano_camera_model_t,
-                         matchConf: Float) throws -> Registration {
+                         matchConf: Float,
+                         directions: [SIMD3<Float>]? = nil) throws -> Registration {
         precondition(!cgImages.isEmpty)
         var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
         defer { buffers.forEach { free($0.ptr) } }
@@ -81,8 +82,26 @@ enum CVBackend {
                          components: 4, bytes_per_component: 1, row_stride: b.stride)
         }
 
+        // Sparse match mask from capture directions: only match pairs within ~70° (all
+        // overlapping frames + margin). Skipped (all-pairs) when no directions or few frames.
+        let n = cgImages.count
+        var mask: [UInt8]?
+        if let dirs = directions, dirs.count == n, n > 20 {
+            let cosThresh = Float(cos(70 * Double.pi / 180))
+            var m = [UInt8](repeating: 0, count: n * n)
+            for i in 0..<n {
+                let di = simd_normalize(dirs[i])
+                for j in 0..<n {
+                    m[i * n + j] = (i == j || simd_dot(di, simd_normalize(dirs[j])) >= cosThresh) ? 1 : 0
+                }
+            }
+            mask = m
+        }
+
         var result = pano_registration_t()
-        let status = pano_cv_register(&cImages, Int32(cImages.count), model, matchConf, &result)
+        let status: pano_status_t = mask.map { mk in
+            mk.withUnsafeBufferPointer { pano_cv_register(&cImages, Int32(n), model, matchConf, $0.baseAddress, &result) }
+        } ?? pano_cv_register(&cImages, Int32(n), model, matchConf, nil, &result)
         guard status == PANO_OK, let camPtr = result.cameras else { throw panoError(for: status) }
         defer { pano_cv_free(camPtr) }
 

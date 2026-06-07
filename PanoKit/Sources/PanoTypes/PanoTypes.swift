@@ -108,10 +108,16 @@ public struct StitchRequest: Sendable {
     public var outputDirectory: URL
     /// Optional capture geo/orientation metadata to embed.
     public var geoTag: PanoGeoTag
+    /// Optional per-image world look-direction (unit vector), parallel to `images`. When
+    /// present (e.g. from the guided capture grid) registration only matches frame pairs
+    /// that are angularly close — turning the O(n²) match into O(n·k) for large sets.
+    public var sourceDirections: [SIMD3<Float>]?
     public init(images: [PanoSourceImage], options: StitchOptions = .init(),
-                outputDirectory: URL, geoTag: PanoGeoTag = .init()) {
+                outputDirectory: URL, geoTag: PanoGeoTag = .init(),
+                sourceDirections: [SIMD3<Float>]? = nil) {
         self.images = images; self.options = options
         self.outputDirectory = outputDirectory; self.geoTag = geoTag
+        self.sourceDirections = sourceDirections
     }
 }
 

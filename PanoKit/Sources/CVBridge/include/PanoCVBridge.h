@@ -85,10 +85,16 @@ const char *pano_cv_backend(void);
 
 /// Register N images: feature detect → pairwise match → bundle adjust → wave
 /// correct → group into panoramas. Pixel warping is NOT done here.
+///
+/// `match_mask` is an optional image_count×image_count row-major uint8 array: a non-zero
+/// (i,j) means "consider matching this pair". Pass NULL to match all pairs. Supplying a
+/// sparse mask (only angularly-close pairs from a guided capture grid) makes large sets
+/// register in O(n·k) instead of O(n²).
 pano_status_t pano_cv_register(const pano_image_t *images,
                                int32_t image_count,
                                pano_camera_model_t model,
                                float match_conf,
+                               const uint8_t *match_mask,
                                pano_registration_t *out_result);
 
 /// Group images into separate panoramas via connected components of the feature

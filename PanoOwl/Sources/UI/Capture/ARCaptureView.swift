@@ -152,7 +152,12 @@ struct ARCaptureView: View {
                 Spacer()
 
                 // Hand the captures to the Stitch tab — full editor/save flow lives there.
-                Button { handoff.pendingURLs = cam.capturedURLs } label: {
+                Button {
+                    handoff.pendingDirections = cam.captures.map {
+                        PendingCaptureStore.direction(yaw: $0.yaw, pitch: $0.pitch)
+                    }
+                    handoff.pendingURLs = cam.capturedURLs
+                } label: {
                     Label("\(cam.captures.count)", systemImage: "square.grid.3x3.square").font(.headline)
                 }
                 .buttonStyle(.borderedProminent)
