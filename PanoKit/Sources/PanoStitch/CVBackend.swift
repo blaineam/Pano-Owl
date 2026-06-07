@@ -145,6 +145,38 @@ enum CVBackend {
         }
     }
 
+    /// Per-image per-channel exposure/white-balance gains that match the frames in
+    /// their overlaps (OpenCV ChannelsCompensator) — multiply each source's RGB by its
+    /// gain to remove auto-WB seam lines. Returns (1,1,1) per image on any failure.
+    static func exposureGains(cgImages: [CGImage], cameras: [CVCamera],
+                              projection: pano_projection_t, scale: Double) -> [SIMD3<Float>] {
+        let n = cgImages.count
+        var result = [SIMD3<Float>](repeating: SIMD3(1, 1, 1), count: n)
+        guard n == cameras.count, n > 1, scale > 0 else { return result }
+        var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
+        defer { buffers.forEach { free($0.ptr) } }
+        for cg in cgImages {
+            guard let b = try? Self.topLeftRGBA(from: cg) else { return result }
+            buffers.append(b)
+        }
+        var cImages = buffers.map { b in
+            pano_image_t(data: b.ptr.assumingMemoryBound(to: UInt8.self),
+                         width: Int32(b.w), height: Int32(b.h),
+                         components: 4, bytes_per_component: 1, row_stride: b.stride)
+        }
+        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: n)
+        for i in 0..<n {
+            cCams[i].focal = cameras[i].focal; cCams[i].aspect = cameras[i].aspect
+            cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
+            cCams[i].valid = cameras[i].valid ? 1 : 0
+            setRowMajor(&cCams[i].R, cameras[i].R)
+        }
+        var gains = [pano_gain_t](repeating: pano_gain_t(r: 1, g: 1, b: 1, valid: 0), count: n)
+        guard pano_cv_exposure_gains(&cImages, Int32(n), &cCams, projection, scale, &gains) == PANO_OK else { return result }
+        for i in 0..<n where gains[i].valid != 0 { result[i] = SIMD3(gains[i].r, gains[i].g, gains[i].b) }
+        return result
+    }
+
     // MARK: - Marshalling helpers
 
     private typealias Mat9 = (Double, Double, Double, Double, Double, Double, Double, Double, Double)

@@ -151,6 +151,22 @@ public struct Stitcher: Sendable {
         let budget = cacheBudget()
         _ = workDir   // no per-source scratch files anymore — streaming writes only the output
 
+        // Per-channel exposure/white-balance gains to match frames in their overlaps
+        // (removes auto-WB seam lines). Computed at registration resolution; (1,1,1) when
+        // unavailable, so it's a no-op for sets that don't need it.
+        var gains = [SIMD3<Float>](repeating: SIMD3(1, 1, 1), count: usedIdx.count)
+        if let reg = registration, reg.hasCameraGeometry {
+            let projT: pano_projection_t
+            switch request.options.projection {
+            case .cylindrical: projT = PANO_PROJECTION_CYLINDRICAL
+            case .planar:      projT = PANO_PROJECTION_PLANAR
+            default:           projT = PANO_PROJECTION_SPHERICAL
+            }
+            gains = CVBackend.exposureGains(cgImages: usedIdx.map { regCGs[$0] },
+                                            cameras: usedIdx.map { reg.cameras[$0] },
+                                            projection: projT, scale: reg.warpedImageScale)
+        }
+
         if wantsProjection, let reg = registration, reg.hasCameraGeometry,
            let r = try? composeProjection(ctx: ctx, ingest: ingest, compositor: &compositor,
                                           urls: usedIdx.map { urls[$0] },
@@ -158,6 +174,7 @@ public struct Stitcher: Sendable {
                                           fullSizes: fullSizes, fScale: fScales.first ?? 1,
                                           projection: request.options.projection,
                                           rawScale: reg.warpedImageScale, deghost: request.options.deghost,
+                                          gains: gains,
                                           bitDepth: request.options.bitDepth, texBudget: budget, mapBudget: budget,
                                           outURL: outURL, report: report) {
             canvasW = r.w; canvasH = r.h; sphere = r.sphere
@@ -166,8 +183,8 @@ public struct Stitcher: Sendable {
                                       urls: usedIdx.map { urls[$0] },
                                       homographies: usedIdx.map { planarHomographies[$0] },
                                       fullSizes: fullSizes, fScales: fScales,
-                                      deghost: request.options.deghost, bitDepth: request.options.bitDepth,
-                                      texBudget: budget, outURL: outURL, report: report)
+                                      deghost: request.options.deghost, gains: gains,
+                                      bitDepth: request.options.bitDepth, texBudget: budget, outURL: outURL, report: report)
             canvasW = r.w; canvasH = r.h
         }
 
@@ -216,7 +233,7 @@ public struct Stitcher: Sendable {
 
     private func composePlanar(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
                                urls: [URL], homographies: [simd_float3x3], fullSizes: [(w: Int, h: Int)],
-                               fScales: [Double], deghost: Bool, bitDepth: BitDepth, texBudget: Int, outURL: URL,
+                               fScales: [Double], deghost: Bool, gains: [SIMD3<Float>], bitDepth: BitDepth, texBudget: Int, outURL: URL,
                                report: (StitchProgress.Stage, Double, String?) -> Void) throws -> (w: Int, h: Int) {
         let exponent: Float = deghost ? 6 : 1
         let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
@@ -248,6 +265,7 @@ public struct Stitcher: Sendable {
         let cap = fullFrameCap
         let loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
             guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
+            if idx < gains.count { self.applyGain(f.texture, gain: gains[idx], ctx: ctx) }
             return (f.texture, f.width, f.height)
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
@@ -279,7 +297,7 @@ public struct Stitcher: Sendable {
     private func composeProjection(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
                                    urls: [URL], cameras: [CVBackend.CVCamera], fullSizes: [(w: Int, h: Int)],
                                    fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
-                                   bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
+                                   gains: [SIMD3<Float>], bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
                                    report: (StitchProgress.Stage, Double, String?) -> Void)
         throws -> (w: Int, h: Int, sphere: PanoExporter.SphereInfo?)? {
         let exponent: Float = deghost ? 6 : 1
@@ -334,6 +352,7 @@ public struct Stitcher: Sendable {
         let finalScale = scale
         let loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
             guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
+            if idx < gains.count { self.applyGain(f.texture, gain: gains[idx], ctx: ctx) }
             return (f.texture, f.width, f.height)
         }
         let loadMap: (Int) -> (x: [Float], y: [Float])? = { idx in
@@ -355,6 +374,20 @@ public struct Stitcher: Sendable {
 
     private func scaleMat(_ s: Float) -> simd_float3x3 {
         simd_float3x3(SIMD3(s, 0, 0), SIMD3(0, s, 0), SIMD3(0, 0, 1))
+    }
+
+    /// Multiply a source texture's RGB in place by its exposure/WB gain (no-op at 1,1,1).
+    private func applyGain(_ tex: MTLTexture, gain: SIMD3<Float>, ctx: MetalContext) {
+        guard gain != SIMD3<Float>(1, 1, 1),
+              let pipe = try? ctx.pipeline("scale_rgb"),
+              let cmd = ctx.commandQueue.makeCommandBuffer(),
+              let enc = cmd.makeComputeCommandEncoder() else { return }
+        var g = gain
+        enc.setTexture(tex, index: 0)
+        enc.setBytes(&g, length: MemoryLayout<SIMD3<Float>>.stride, index: 0)
+        ctx.dispatch2D(enc, pipeline: pipe, width: tex.width, height: tex.height)
+        enc.endEncoding()
+        cmd.commit(); cmd.waitUntilCompleted()
     }
 
     /// Drift-free image→reference homographies for a flat (planar) mosaic, built from

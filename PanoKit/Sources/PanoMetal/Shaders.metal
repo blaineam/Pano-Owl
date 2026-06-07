@@ -255,6 +255,16 @@ kernel void warp_color_maps(texture2d<float, access::sample> src  [[texture(0)]]
     dst.write(float4(src.sample(smp, float2(sx, sy)).rgb, w), gid);
 }
 
+// Multiply a source texture's RGB in place by a per-channel exposure/white-balance gain
+// (from OpenCV's ChannelsCompensator) so frames match across seams before warping.
+kernel void scale_rgb(texture2d<float, access::read_write> tex [[texture(0)]],
+                      constant float3                       &gain [[buffer(0)]],
+                      uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= tex.get_width() || gid.y >= tex.get_height()) return;
+    float4 c = tex.read(gid);
+    tex.write(float4(clamp(c.rgb * gain, 0.0, 1.0), c.a), gid);
+}
+
 struct BandParams { int factor; float exponent; };
 
 // Box-downsample the color (rgb in .rgb) by `factor` → the low-frequency band.

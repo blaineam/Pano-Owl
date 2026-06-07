@@ -96,7 +96,7 @@ struct ImageIngest {
 
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
                                                             width: w, height: h, mipmapped: false)
-        desc.usage = [.shaderRead]
+        desc.usage = [.shaderRead, .shaderWrite]   // shaderWrite: in-place exposure-gain pass
         desc.storageMode = .shared
         guard let tex = device.makeTexture(descriptor: desc) else {
             throw PanoError.io("Couldn't allocate source texture.")

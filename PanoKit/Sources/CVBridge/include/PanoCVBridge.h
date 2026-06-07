@@ -134,6 +134,23 @@ pano_status_t pano_cv_build_warp_maps(const pano_camera_t *cameras,
 
 void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count);
 
+/// Per-image per-channel exposure/white-balance gain (multiply the source RGB by
+/// this to match neighbours in the overlap regions). `valid` is 0 when not computed.
+typedef struct {
+    float r, g, b;
+    int32_t valid;
+} pano_gain_t;
+
+/// Compute per-image per-channel gains (OpenCV ChannelsCompensator) that equalize
+/// brightness AND colour across the overlapping warped frames — removes the
+/// white-balance/exposure seam lines from auto-WB capture. Warps the (registration-
+/// resolution) `images` with the estimated `cameras` for the given projection/scale,
+/// then solves for gains. `out_gains` is a caller-allocated `count`-length array.
+pano_status_t pano_cv_exposure_gains(const pano_image_t *images, int32_t count,
+                                     const pano_camera_t *cameras,
+                                     pano_projection_t projection, double scale,
+                                     pano_gain_t *out_gains);
+
 /// Free any buffer returned by the bridge.
 void pano_cv_free(void *ptr);
 

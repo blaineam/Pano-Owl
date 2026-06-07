@@ -73,6 +73,9 @@ void pano_cv_free(void *ptr) { std::free(ptr); }
 #include <opencv2/stitching/detail/autocalib.hpp>
 #include <opencv2/stitching/detail/camera.hpp>
 #include <opencv2/stitching/detail/warpers.hpp>
+#include <opencv2/stitching/detail/exposure_compensate.hpp>
+#include <opencv2/core/ocl.hpp>
+#include <cmath>
 #include <vector>
 #include <queue>
 #include <algorithm>
@@ -383,6 +386,67 @@ pano_status_t pano_cv_group(const pano_image_t *images, int32_t image_count,
     } catch (...) {
         for (int i = 0; i < n; ++i) out_labels[i] = 0;
         *out_count = 1;
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
+}
+
+pano_status_t pano_cv_exposure_gains(const pano_image_t *images, int32_t count,
+                                     const pano_camera_t *cameras,
+                                     pano_projection_t projection, double scale,
+                                     pano_gain_t *out_gains) {
+    using namespace cv::detail;
+    if (!images || !cameras || !out_gains || count <= 0 || scale <= 0) return PANO_ERR_INVALID_INPUT;
+    for (int i = 0; i < count; ++i) out_gains[i] = pano_gain_t{1.f, 1.f, 1.f, 0};
+    cv::ocl::setUseOpenCL(false);   // CPU-only — avoids the OpenCL cache path (no OpenCL on iOS)
+    try {
+        const float s = (float)scale;
+        Ptr<RotationWarper> warper;
+        switch (projection) {
+            case PANO_PROJECTION_CYLINDRICAL: warper = makePtr<CylindricalWarper>(s); break;
+            case PANO_PROJECTION_PLANAR:      warper = makePtr<PlaneWarper>(s);       break;
+            case PANO_PROJECTION_SPHERICAL:
+            default:                          warper = makePtr<SphericalWarper>(s);   break;
+        }
+        std::vector<Point> corners;
+        std::vector<UMat> warpedImgs;
+        std::vector<std::pair<UMat, uchar>> warpedMasks;
+        std::vector<int> origIdx;
+        for (int i = 0; i < count; ++i) {
+            const pano_camera_t &c = cameras[i];
+            if (!c.valid) continue;
+            Mat bgr = toBGR(images[i]);
+            if (bgr.empty()) continue;
+            Mat K = Mat::eye(3, 3, CV_32F);
+            K.at<float>(0, 0) = (float)c.focal;
+            K.at<float>(1, 1) = (float)(c.focal * (c.aspect > 0 ? c.aspect : 1.0));
+            K.at<float>(0, 2) = (float)c.ppx;
+            K.at<float>(1, 2) = (float)c.ppy;
+            Mat R(3, 3, CV_32F);
+            for (int r = 0; r < 3; ++r)
+                for (int col = 0; col < 3; ++col) R.at<float>(r, col) = (float)c.R[r * 3 + col];
+            Mat warped, warpedMask;
+            Mat full(bgr.size(), CV_8U, Scalar::all(255));
+            Point corner = warper->warp(bgr, K, R, INTER_LINEAR, BORDER_REFLECT, warped);
+            warper->warp(full, K, R, INTER_NEAREST, BORDER_CONSTANT, warpedMask);
+            if (warped.empty()) continue;
+            corners.push_back(corner);
+            warpedImgs.push_back(warped.getUMat(ACCESS_READ));
+            warpedMasks.push_back(std::make_pair(warpedMask.getUMat(ACCESS_READ), (uchar)255));
+            origIdx.push_back(i);
+        }
+        if (warpedImgs.size() < 2) return PANO_OK;   // nothing to match → leave gains at 1
+
+        Ptr<ChannelsCompensator> comp = makePtr<ChannelsCompensator>();
+        comp->feed(corners, warpedImgs, warpedMasks);
+        std::vector<Scalar> gains = comp->gains();
+        for (size_t k = 0; k < origIdx.size() && k < gains.size(); ++k) {
+            const Scalar &g = gains[k];   // BGR order
+            float r = (float)g[2], gg = (float)g[1], b = (float)g[0];
+            if (!std::isfinite(r) || !std::isfinite(gg) || !std::isfinite(b)) continue;
+            out_gains[origIdx[k]] = pano_gain_t{r, gg, b, 1};
+        }
+        return PANO_OK;
+    } catch (const cv::Exception &) {
         return PANO_ERR_CAMERA_PARAMS_FAIL;
     }
 }
