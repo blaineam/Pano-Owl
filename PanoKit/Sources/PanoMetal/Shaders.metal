@@ -235,7 +235,11 @@ kernel void warp_color_homography(texture2d<float, access::sample> src [[texture
     float2 uv = s.xy / s.z;
     if (s.z == 0.0 || uv.x < 0.0 || uv.y < 0.0 || uv.x > float(p.srcW - 1) || uv.y > float(p.srcH - 1)) { dst.write(float4(0), gid); return; }
     float dEdge = min(min(uv.x, float(p.srcW - 1) - uv.x), min(uv.y, float(p.srcH - 1) - uv.y));
-    float w = clamp(dEdge / max(p.featherMargin, 1.0), 0.0, 1.0);
+    // Centrality ramp (0 at the frame edge → 1 at the centre), NOT a saturating edge
+    // feather. A saturating feather sits at 1.0 across the whole overlap interior, so
+    // deghost's winner-take-all ties everywhere and the low band blends 50/50 → ghost.
+    // A monotone centrality weight gives every overlap pixel a clear winner (clean seam).
+    float w = clamp(dEdge / max(0.5 * float(min(p.srcW, p.srcH)), 1.0), 0.0, 1.0);
     constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
     dst.write(float4(src.sample(smp, uv).rgb, w), gid);
 }
@@ -250,7 +254,9 @@ kernel void warp_color_maps(texture2d<float, access::sample> src  [[texture(0)]]
     float sx = xmap.read(gid).r, sy = ymap.read(gid).r;
     if (sx < 0.0 || sy < 0.0 || sx > float(p.srcW - 1) || sy > float(p.srcH - 1)) { dst.write(float4(0), gid); return; }
     float dEdge = min(min(sx, float(p.srcW - 1) - sx), min(sy, float(p.srcH - 1) - sy));
-    float w = clamp(dEdge / max(p.featherMargin, 1.0), 0.0, 1.0);
+    // Centrality ramp (0 at edge → 1 at centre), not a saturating feather — see
+    // warp_color_homography: a flat-1.0 interior makes deghost's winner-take-all tie.
+    float w = clamp(dEdge / max(0.5 * float(min(p.srcW, p.srcH)), 1.0), 0.0, 1.0);
     constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
     dst.write(float4(src.sample(smp, float2(sx, sy)).rgb, w), gid);
 }
@@ -322,15 +328,17 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
     float2 uv = (float2(gid) + 0.5) / float2(color.get_width(), color.get_height());
     float3 low = lowSmall.sample(smp, uv).rgb;
     float3 high = c.rgb - low;
-    // Deghost: sharpen the low-band weight too (not just the high band). A linear blend
-    // here smears a parallax-shifted near object into a wide soft double even though the
-    // high-frequency detail is winner-take-all. Raising it to the blend exponent collapses
-    // the blend to a thin seam at the overlap midline, so each pixel is ~single-source and
-    // can't ghost — exposure compensation already matches colour across that seam.
-    float wl = pow(w, max(p.exponent, 1.0));
-    lowAcc.write(lowAcc.read(gid) + float4(low * wl, wl), gid);
+    // Winner-take-all on BOTH bands: the single frame with the greatest centrality weight
+    // owns this pixel entirely (low + high), so a parallax-shifted or moving object can
+    // never blend into a soft double. A low-band weighted-sum (even sharpened with pow)
+    // still blends 50/50 wherever two frames both sit deep in their interior, which is most
+    // of the overlap — that was the residual ghost. Exposure compensation already matches
+    // colour across the resulting seam, so single-source costs us nothing visually.
     float4 best = highBest.read(gid);
-    if (w > best.a) highBest.write(float4(high, w), gid);   // keep only the winner's detail
+    if (w > best.a) {
+        highBest.write(float4(high, w), gid);
+        lowAcc.write(float4(low, w), gid);   // overwrite with the winner's low (not summed)
+    }
 }
 
 // Resolve for the deghost path: low is the normalized blend, high is the winner's
@@ -341,10 +349,10 @@ kernel void band_resolve_deghost(texture2d<float, access::read>  lowAcc   [[text
                                  uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
     float4 lo = lowAcc.read(gid), hi = highBest.read(gid);
-    if (lo.a > 0.0001) {
-        float3 low = lo.rgb / lo.a;
-        float3 high = hi.a > 0.0 ? hi.rgb : float3(0);
-        dst.write(float4(low + high, 1.0), gid);
+    if (hi.a > 0.0) {
+        // Single winning frame's full colour (low + high). No normalization: the low band
+        // is now the winner's own low (overwritten), not a weighted sum across frames.
+        dst.write(float4(lo.rgb + hi.rgb, 1.0), gid);
     } else {
         dst.write(float4(0), gid);
     }
