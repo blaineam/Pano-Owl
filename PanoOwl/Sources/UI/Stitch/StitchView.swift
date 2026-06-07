@@ -216,17 +216,16 @@ struct StitchView: View {
         ZStack(alignment: .bottom) {
             OwlProgressView(fraction: fraction, stage: stage)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .center) {
-                    Text("A large panorama can take a few minutes — take a break,\nPano Owl’s doing the heavy lifting.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .offset(y: 96)   // just below the owl + progress bar
+            VStack(spacing: 16) {
+                Text("A large panorama can take a few minutes — take a break,\nPano Owl’s doing the heavy lifting.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button(role: .destructive) { model.cancelStitch() } label: {
+                    Label("Abort Stitch", systemImage: "xmark.circle.fill")
+                        .padding(.vertical, 10).padding(.horizontal, 22)
                 }
-            Button(role: .destructive) { model.cancelStitch() } label: {
-                Label("Abort Stitch", systemImage: "xmark.circle.fill")
-                    .padding(.vertical, 10).padding(.horizontal, 22)
+                .buttonStyle(.borderedProminent).tint(.red)
             }
-            .buttonStyle(.borderedProminent).tint(.red)
             .padding(.bottom, 28)
         }
     }

@@ -277,8 +277,14 @@ final class ARCaptureController: NSObject {
         if let id = activeID, let cell = guidance.frontierTargets().first(where: { $0.id == id }) {
             let dir = worldDir(yaw: cell.yawDegrees, pitch: cell.pitchDegrees)
             let ang = acos(max(-1, min(1, simd_dot(fwd, dir))))
-            onTargetNow = ang < toleranceRad
             activeRing = project(centerPos + dir * radius, frame: frame)
+            // On-target when the purple ring sits ON the white centre crosshair (the
+            // intuitive "engulf" alignment), gated by the angle so it can't fire behind.
+            let centre = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
+            let nearCentre = activeRing.map {
+                hypot($0.x - centre.x, $0.y - centre.y) < min(viewportSize.width, viewportSize.height) * 0.07
+            } ?? false
+            onTargetNow = nearCentre && ang < toleranceRad
             let steady = angularSpeed < 0.02   // ~1.1°/frame
             // On a dot but not firing for a while (never settling) → nudge to shoot manually.
             onTargetFrames = onTargetNow ? onTargetFrames + 1 : 0

@@ -23,6 +23,9 @@ public struct CapturePlan: Sendable, Equatable {
     public let targets: [Target]
     /// Required attitude proximity (deg) for a target to count as captured.
     public let tolerance: Double
+    /// True for a full-circle sweep: the last column is adjacent to the first, so the
+    /// grid closes into a ring (dots appear in both directions and don't pop up forever).
+    public let wrapsHorizontally: Bool
 
     /// Build a row×column grid sized to the desired horizontal/vertical sweep,
     /// honoring ~`overlap` fraction between adjacent frames at the given FOV.
@@ -38,12 +41,24 @@ public struct CapturePlan: Sendable, Equatable {
         self.projection = projection
         self.tolerance = tolerance
 
-        let stepX = max(1, horizontalFOV * (1 - overlap))
+        let rawStepX = max(1, horizontalFOV * (1 - overlap))
         let stepY = max(1, verticalFOV * (1 - overlap))
-        let cols = max(1, Int((horizontalSweep / stepX).rounded(.up)))
+        let wraps = horizontalSweep >= 359
+        let cols: Int
+        let stepX: Double
+        if wraps {
+            // Divide the full circle EVENLY so the last cell + step lands back on the
+            // first (no overlapping near-duplicate cell at the seam).
+            cols = max(2, Int((360.0 / rawStepX).rounded()))
+            stepX = 360.0 / Double(cols)
+        } else {
+            cols = max(1, Int((horizontalSweep / rawStepX).rounded(.up)))
+            stepX = rawStepX
+        }
         let rws = max(1, Int((verticalSweep / stepY).rounded(.up)) + 1)
         self.rows = rws
         self.columns = cols
+        self.wrapsHorizontally = wraps
 
         var t: [Target] = []
         var id = 0

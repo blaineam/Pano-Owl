@@ -69,14 +69,16 @@ struct CaptureGuidanceTests {
 
     @Test("Contiguous targeting grows from captured cells (king-move), not nearest-to-aim")
     func contiguous() {
-        var g = CaptureGuidance(plan: plan())   // single row, columns in id order
+        var g = CaptureGuidance(plan: plan())   // single 360° row, columns in id order
+        let lastCol = g.plan.columns - 1
         g.markCaptured(0)                        // captured the first column
         // Aiming at a FAR column: plain nearest jumps there…
         let near = try! #require(g.nextTarget(yaw: 200, pitch: 0, contiguous: false))
-        #expect(near.id != 1)
-        // …but contiguous restricts to a cell adjacent to a captured one → column 1.
+        #expect(near.id != 1 && near.id != lastCol)
+        // …but contiguous restricts to a cell adjacent to a captured one. On a wrapping
+        // 360° row, column 0's neighbours are column 1 AND the last column (seam wrap).
         let grown = try! #require(g.nextTarget(yaw: 200, pitch: 0, contiguous: true))
-        #expect(grown.id == 1)
+        #expect(grown.id == 1 || grown.id == lastCol)
     }
 
     @Test("Frontier is the 4-neighbour perimeter (vertical/horizontal), not diagonals")

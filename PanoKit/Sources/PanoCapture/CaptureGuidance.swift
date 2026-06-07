@@ -44,7 +44,12 @@ public struct CaptureGuidance: Sendable {
         let cols = max(plan.columns, 1)
         let (ra, ca) = (a / cols, a % cols)
         let (rb, cb) = (b / cols, b % cols)
-        return a != b && abs(ra - rb) + abs(ca - cb) == 1
+        guard a != b else { return false }
+        // Column distance wraps around the seam on a full-circle plan, so column 0 and
+        // the last column are neighbours (dots grow both ways and close the loop).
+        var dc = abs(ca - cb)
+        if plan.wrapsHorizontally { dc = min(dc, cols - dc) }
+        return abs(ra - rb) + dc == 1
     }
 
     /// The capturable frontier: every not-yet-captured cell that's 4-adjacent to a
