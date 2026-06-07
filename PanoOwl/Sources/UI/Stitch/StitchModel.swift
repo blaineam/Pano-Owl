@@ -131,12 +131,14 @@ final class StitchModel {
 
     /// Stitch frames handed over from the ARKit capture flow — a pivot (rotational →
     /// spherical) pano. Runs immediately so the Stitch tab shows progress on arrival.
-    func stitchFromCaptured(_ urls: [URL], directions: [SIMD3<Float>]? = nil, using engine: PanoEngine) async {
+    func stitchFromCaptured(_ urls: [URL], directions: [SIMD3<Float>]? = nil,
+                            planar: Bool = false, using engine: PanoEngine) async {
         guard urls.count >= 2 else { phase = .failed("Capture at least two frames."); return }
         sourceDirections = (directions?.count == urls.count) ? directions : nil
         // Capture sets tend to have moving subjects (people/pets) — deghost by default;
-        // the result screen lets the user turn it back off.
-        options = StitchOptions(projection: .spherical, geometry: .rotational)
+        // the result screen lets the user turn it back off. Planar capture → flat mosaic.
+        options = planar ? StitchOptions(projection: .planar, geometry: .planar)
+                         : StitchOptions(projection: .spherical, geometry: .rotational)
         options.deghost = true
         phase = .preparing; didSave = false; resultImage = nil
         // Let the just-paused AR capture session release its (large) camera buffers

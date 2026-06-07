@@ -153,9 +153,9 @@ struct ARCaptureView: View {
 
                 // Hand the captures to the Stitch tab — full editor/save flow lives there.
                 Button {
-                    handoff.pendingDirections = cam.captures.map {
-                        PendingCaptureStore.direction(yaw: $0.yaw, pitch: $0.pitch)
-                    }
+                    handoff.pendingPlanar = cam.captureMode == .planar
+                    handoff.pendingDirections = cam.captureMode == .pivot
+                        ? cam.captures.map { PendingCaptureStore.direction(yaw: $0.yaw, pitch: $0.pitch) } : nil
                     handoff.pendingURLs = cam.capturedURLs
                 } label: {
                     Label("\(cam.captures.count)", systemImage: "square.grid.3x3.square").font(.headline)
@@ -169,6 +169,16 @@ struct ARCaptureView: View {
         .sheet(isPresented: $showSettings) {
             NavigationStack {
                 Form {
+                    Section {
+                        Picker("Mode", selection: Binding(get: { cam.captureMode },
+                                                          set: { cam.setCaptureMode($0) })) {
+                            ForEach(ARCaptureController.Mode.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented)
+                    } footer: {
+                        Text(cam.captureMode == .pivot
+                             ? "Pivot in place to build a spherical/360 panorama."
+                             : "Point at a flat surface (wall, floor, ceiling) and slide the phone across it to build a flat mosaic.")
+                    }
                     if cam.availableLenses.count > 1 {
                         Picker("Lens", selection: Binding(get: { cam.currentLens },
                                                           set: { cam.selectLens($0) })) {

@@ -6,6 +6,7 @@ import PanoCore
 @MainActor @Observable final class CaptureHandoff {
     var pendingURLs: [URL]?
     var pendingDirections: [SIMD3<Float>]?   // parallel to pendingURLs — speeds registration
+    var pendingPlanar = false                // a planar (surface) capture → flat mosaic
 }
 
 /// Top-level navigation. The four v1 clusters map to tabs; Step 1 ships the shell

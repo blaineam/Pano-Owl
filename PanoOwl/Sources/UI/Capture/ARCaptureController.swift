@@ -59,6 +59,23 @@ final class ARCaptureController: NSObject {
                                                      horizontalSweep: 360, verticalSweep: 140))
     var aimTargetID: Int?
     var onTargetNow = false
+
+    /// Capture geometry: PIVOT (rotate in place → spherical) or PLANAR (slide the camera
+    /// along a flat surface it's pointed at — wall / floor / ceiling → flat mosaic).
+    enum Mode: String, CaseIterable, Identifiable { case pivot = "Pivot", planar = "Planar"; var id: String { rawValue } }
+    var captureMode: Mode = .pivot
+    /// Planar: true when too close to the surface for a reliable capture.
+    var tooClose = false
+    /// Planar plane frame (set on the first capture from a raycast against the surface).
+    private var planeOrigin = simd_float3(0, 0, 0)
+    private var planeNormal = simd_float3(0, 0, 1)
+    private var planeU = simd_float3(1, 0, 0)
+    private var planeV = simd_float3(0, 1, 0)
+    private var planeSpacing: Float = 0.2     // metres between adjacent cells (from FOV × distance)
+    private var planeDistance: Float = 1       // camera→surface distance at anchor time
+    private let planarCols = 41               // big centred grid; only the frontier renders
+    private var planeReady = false
+
     /// Device roll (deg) from CoreMotion — drives the "hold still" level during the
     /// black capture pause (ARKit is paused then, so it can't provide it).
     var roll = 0.0
@@ -106,7 +123,7 @@ final class ARCaptureController: NSObject {
         let config = ARWorldTrackingConfiguration()
         config.worldAlignment = .gravity            // +Y = up, so pitch is gravity-referenced
         config.isAutoFocusEnabled = true            // continuous AF — never gets stuck
-        config.planeDetection = []
+        config.planeDetection = [.horizontal, .vertical]   // for Planar mode's surface raycast
         // Keep the LIVE video stream at a standard (≈4K) format so the camera daemon's
         // continuous buffers stay small — the recommended high-res VIDEO format streamed
         // ~48MP buffers and jetsam-killed the app. High resolution comes instead from
@@ -155,6 +172,16 @@ final class ARCaptureController: NSObject {
     /// First tap: anchor the world frame here and capture the start cell.
     func startCapture() {
         guard let frame = session.currentFrame, !started, trackingNormal else { return }
+        if captureMode == .planar {
+            guard setupPlane(frame) else {
+                statusText = "No surface yet — move a little so it can be detected."; return
+            }
+            started = true
+            PendingCaptureStore.clear()
+            let centreID = (planarCols / 2) * guidance.plan.columns + (planarCols / 2)
+            if let c = target(centreID) { capture(cell: c) }
+            return
+        }
         started = true
         PendingCaptureStore.clear()   // a fresh session replaces any recoverable one
         anchorWorld(to: frame)
@@ -166,12 +193,11 @@ final class ARCaptureController: NSObject {
 
     /// Manual shutter — capture the currently-aimed frontier cell (or the start cell).
     func captureManually() {
-        guard let frame = session.currentFrame, !capturing else { return }
+        guard session.currentFrame != nil, !capturing else { return }
         if !started { startCapture(); return }
-        let fwd = forward(of: frame)
-        if let c = nearestFrontier(to: fwd)?.cell ?? guidance.nextTarget(yaw: 0, pitch: 0, contiguous: true) {
-            capture(cell: c)
-        }
+        // The active target is what the guide is showing (set per-frame for both modes).
+        if let id = aimTargetID, let c = target(id) { capture(cell: c); return }
+        if let c = guidance.frontierTargets().first { capture(cell: c) }
     }
 
     func redo(_ frameID: UUID) {
@@ -199,10 +225,11 @@ final class ARCaptureController: NSObject {
         PendingCaptureStore.clear()
         guidance = CaptureGuidance(plan: guidance.plan)
         started = false
+        planBuilt = false; planeReady = false; tooClose = false   // rebuild for the active mode
         blurAttempts.removeAll()
         aimTargetID = nil; onTargetNow = false
         activeRing = nil; frontierPoints = []; capturedPoints = []
-        statusText = "Move the phone slowly to start tracking"
+        statusText = captureMode == .planar ? "Point at the surface to detect it" : "Move the phone slowly to start tracking"
     }
 
     // MARK: - World frame helpers
@@ -239,6 +266,52 @@ final class ARCaptureController: NSObject {
             .map { (cell: $0.0, angle: $0.1) }
     }
 
+    func setCaptureMode(_ m: Mode) { captureMode = m; reset() }
+
+    /// Camera world position.
+    private func position(of frame: ARFrame) -> simd_float3 { simd_make_float3(frame.camera.transform.columns.3) }
+
+    /// World position of a grid cell. Pivot: a point on the sphere around you. Planar: a
+    /// point on the detected surface, laid out on the plane's U/V axes from the anchor.
+    private func cellWorldPos(_ cell: CapturePlan.Target) -> simd_float3 {
+        if captureMode == .planar {
+            let cols = guidance.plan.columns
+            let c = cell.id % cols, r = cell.id / cols
+            let du = Float(c - planarCols / 2) * planeSpacing
+            let dv = Float(r - planarCols / 2) * planeSpacing
+            return planeOrigin + planeU * du + planeV * dv
+        }
+        return centerPos + worldDir(yaw: cell.yawDegrees, pitch: cell.pitchDegrees) * radius
+    }
+
+    /// On the first planar capture, raycast the surface the camera is pointed at to set
+    /// the plane frame (origin, normal, in-plane U/V axes) and the metric cell spacing
+    /// from the lens FOV × distance. Returns false if no surface was found.
+    private func setupPlane(_ frame: ARFrame) -> Bool {
+        let centre = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
+        let query = frame.raycastQuery(from: centre, allowing: .estimatedPlane, alignment: .any)
+        guard let hit = session.raycast(query).first else { return false }
+        let hitPos = simd_make_float3(hit.worldTransform.columns.3)
+        let camPos = position(of: frame)
+        planeDistance = max(0.1, simd_distance(hitPos, camPos))
+        planeOrigin = hitPos
+        // Normal points back toward the camera (we only need it to build in-plane axes).
+        planeNormal = simd_normalize(camPos - hitPos)
+        var u = simd_cross(worldUp, planeNormal)            // in-plane "horizontal"
+        if simd_length(u) < 1e-3 {                          // surface ⟂ gravity (floor/ceiling)
+            let camRight = simd_normalize(simd_make_float3(frame.camera.transform.columns.0))
+            u = simd_cross(camRight, planeNormal)
+        }
+        planeU = simd_normalize(u)
+        planeV = simd_normalize(simd_cross(planeNormal, planeU))
+        // Footprint on the surface = 2·d·tan(fov/2); space cells with ~50% overlap.
+        let hfovRad = 2 * atan(Float(frame.camera.imageResolution.width) / (2 * frame.camera.intrinsics.columns.0.x))
+        let footprint = 2 * planeDistance * tan(hfovRad / 2)
+        planeSpacing = max(0.03, footprint * 0.5)
+        planeReady = true
+        return true
+    }
+
     // MARK: - Per-frame update (ARSessionDelegate, on main)
 
     private func handle(_ frame: ARFrame) {
@@ -251,10 +324,16 @@ final class ARCaptureController: NSObject {
         if cooldown > 0 { cooldown -= 1 }
 
         guard started else {
-            statusText = trackingNormal ? "Tap the shutter to start" : "Move the phone slowly to start tracking"
+            if captureMode == .planar {
+                statusText = trackingNormal ? "Point at the surface, then tap the shutter to start"
+                                            : "Move the phone slowly to detect the surface"
+            } else {
+                statusText = trackingNormal ? "Tap the shutter to start" : "Move the phone slowly to start tracking"
+            }
             activeRing = nil; frontierPoints = []; capturedPoints = []
             return
         }
+        if captureMode == .planar { handlePlanar(frame); return }
 
         // Project captured frames + frontier dots; pick the active (nearest) frontier.
         capturedPoints = captures.compactMap { f in
@@ -304,7 +383,60 @@ final class ARCaptureController: NSObject {
         }
     }
 
+    private func target(_ id: Int) -> CapturePlan.Target? { guidance.plan.targets.first { $0.id == id } }
+
+    /// Planar per-frame update: cells are points on the detected surface; the user slides
+    /// the camera so each cell crosses the centre crosshair. Warns when too close.
+    private func handlePlanar(_ frame: ARFrame) {
+        let camPos = position(of: frame)
+        let d = abs(simd_dot(camPos - planeOrigin, planeNormal))   // camera→surface distance
+        tooClose = d < 0.22 || d < planeDistance * 0.45
+
+        let centre = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
+        func screenDist(_ cell: CapturePlan.Target) -> CGFloat {
+            guard let p = project(cellWorldPos(cell), frame: frame) else { return .greatestFiniteMagnitude }
+            return hypot(p.x - centre.x, p.y - centre.y)
+        }
+        capturedPoints = captures.compactMap { f in
+            target(f.cellID).flatMap { project(cellWorldPos($0), frame: frame) }.map { (f, $0) }
+        }
+        let frontier = guidance.frontierTargets()
+        let nearest = frontier.min { screenDist($0) < screenDist($1) }
+        var activeID = aimTargetID
+        if let a = nearest {
+            if let cur = aimTargetID, let curCell = frontier.first(where: { $0.id == cur }) {
+                activeID = (a.id != cur && screenDist(a) < screenDist(curCell) * 0.85) ? a.id : cur
+            } else { activeID = a.id }
+        } else { activeID = nil }
+        aimTargetID = activeID
+        frontierPoints = frontier.filter { $0.id != activeID }.compactMap { c in
+            project(cellWorldPos(c), frame: frame).map { (id: c.id, point: $0) }
+        }
+        if let id = activeID, let cell = frontier.first(where: { $0.id == id }) {
+            activeRing = project(cellWorldPos(cell), frame: frame)
+            let nearCentre = activeRing.map {
+                hypot($0.x - centre.x, $0.y - centre.y) < min(viewportSize.width, viewportSize.height) * 0.07
+            } ?? false
+            onTargetNow = nearCentre && !tooClose
+            let steady = angularSpeed < 0.02
+            onTargetFrames = onTargetNow ? onTargetFrames + 1 : 0
+            suggestManualShutter = onTargetNow && !steady && cooldown == 0 && onTargetFrames > 45
+            statusText = tooClose ? "Too close — back away from the surface"
+                : onTargetNow ? (steady ? "Hold steady…" : "Slow down to lock")
+                : "Slide over a purple dot"
+            if onTargetNow, steady, autoCapture, cooldown == 0, !capturing { capture(cell: cell) }
+        } else {
+            onTargetNow = false; activeRing = nil; suggestManualShutter = false
+            statusText = frontier.isEmpty ? "Tap Stitch when done" : "Slide over a purple dot"
+        }
+    }
+
     private func buildPlan(from frame: ARFrame) {
+        if captureMode == .planar {
+            // A large centred metric grid; cells map to surface positions in cellWorldPos.
+            guidance = CaptureGuidance(plan: CapturePlan(planarGrid: planarCols, rows: planarCols))
+            return
+        }
         let intr = frame.camera.intrinsics
         let res = frame.camera.imageResolution
         let fx = intr.columns.0.x, fy = intr.columns.1.y

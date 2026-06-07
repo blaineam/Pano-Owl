@@ -53,9 +53,9 @@ struct StitchView: View {
     /// Start stitching frames handed over from the Capture tab (once).
     private func consumeHandoff() {
         guard let urls = handoff.pendingURLs, !model.isBusy else { return }
-        let dirs = handoff.pendingDirections
-        handoff.pendingURLs = nil; handoff.pendingDirections = nil
-        model.stitchTask = Task { await model.stitchFromCaptured(urls, directions: dirs, using: engine) }
+        let dirs = handoff.pendingDirections, planar = handoff.pendingPlanar
+        handoff.pendingURLs = nil; handoff.pendingDirections = nil; handoff.pendingPlanar = false
+        model.stitchTask = Task { await model.stitchFromCaptured(urls, directions: dirs, planar: planar, using: engine) }
     }
 
     @ViewBuilder

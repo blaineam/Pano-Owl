@@ -72,4 +72,25 @@ public struct CapturePlan: Sendable, Equatable {
         }
         self.targets = t
     }
+
+    /// A plain `cols × rows` grid (no angular meaning) for PLANAR capture — the caller
+    /// maps each cell id to a metric position on the detected surface. Cell coordinates
+    /// are stored as the (column, row) index in yaw/pitch.
+    public init(planarGrid cols: Int, rows: Int, tolerance: Double = 4) {
+        self.geometry = .planar
+        self.projection = .planar
+        self.tolerance = tolerance
+        self.rows = rows
+        self.columns = cols
+        self.wrapsHorizontally = false
+        var t: [Target] = []
+        var id = 0
+        for r in 0..<rows {
+            for c in 0..<cols {
+                t.append(Target(id: id, yawDegrees: Double(c), pitchDegrees: Double(r)))
+                id += 1
+            }
+        }
+        self.targets = t
+    }
 }
