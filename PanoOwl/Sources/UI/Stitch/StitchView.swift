@@ -235,15 +235,19 @@ struct StitchView: View {
                      + (model.extraResultURLs.isEmpty ? "" : " · +\(model.extraResultURLs.count) more panoramas"))
                     .font(.footnote).foregroundStyle(.secondary)
 
-                // Re-project the SAME frames if the wrong projection was chosen.
+                // Re-project / re-stitch the SAME frames from the result screen.
                 if model.canReproject {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text("Projection").font(.caption).foregroundStyle(.secondary)
                         Picker("Projection", selection: Binding(
                             get: { model.options.projection },
                             set: { proj in model.stitchTask = Task { await model.reproject(to: proj, using: engine) } })) {
                             ForEach(PanoProjection.allCases, id: \.self) { Text($0.displayName).tag($0) }
                         }.pickerStyle(.segmented)
+                        Toggle("Reduce ghosting (moving objects)", isOn: Binding(
+                            get: { model.options.deghost },
+                            set: { on in model.stitchTask = Task { await model.setDeghost(on, using: engine) } }))
+                            .font(.caption)
                     }
                 }
 

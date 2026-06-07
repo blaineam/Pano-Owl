@@ -128,7 +128,10 @@ final class StitchModel {
     /// spherical) pano. Runs immediately so the Stitch tab shows progress on arrival.
     func stitchFromCaptured(_ urls: [URL], using engine: PanoEngine) async {
         guard urls.count >= 2 else { phase = .failed("Capture at least two frames."); return }
+        // Capture sets tend to have moving subjects (people/pets) — deghost by default;
+        // the result screen lets the user turn it back off.
         options = StitchOptions(projection: .spherical, geometry: .rotational)
+        options.deghost = true
         phase = .preparing; didSave = false; resultImage = nil
         // Let the just-paused AR capture session release its (large) camera buffers
         // before the stitch starts allocating, so the two don't peak together.
@@ -197,6 +200,16 @@ final class StitchModel {
         // (and cylindrical) on the bundle-adjusted geometry that aligns cleanly rather
         // than the affine homography chain that spreads frames apart.
         options.geometry = .rotational
+        phase = .preparing; didSave = false; resultImage = nil
+        await runStitch(urls: sourceURLs, using: engine)
+    }
+
+    /// Re-stitch the same frames with deghosting toggled (from the result screen).
+    func setDeghost(_ on: Bool, using engine: PanoEngine) async {
+        guard sourceURLs.count >= 2, options.deghost != on else { return }
+        options.deghost = on
+        preReprojectResult = resultURL.map { (url: $0, size: resultSize, projection: options.projection) }
+        projectionCache.removeAll()   // deghost changes the render → stale cache
         phase = .preparing; didSave = false; resultImage = nil
         await runStitch(urls: sourceURLs, using: engine)
     }
