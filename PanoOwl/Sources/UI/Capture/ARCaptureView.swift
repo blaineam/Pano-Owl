@@ -93,6 +93,22 @@ struct ARCaptureView: View {
 
     private var overlay: some View {
         ZStack {
+            // Reticle + dots live in the FULL-SCREEN space so they share ARKit's
+            // projection viewport — otherwise the white guide (drawn in the safe-area
+            // inset) and the projected centre disagree and on-target never fires.
+            reticleLayer
+
+            VStack {
+                statusBar
+                Spacer()
+                controls
+            }
+            .padding()
+        }
+    }
+
+    private var reticleLayer: some View {
+        ZStack {
             // The growing frontier (faint dots) + the active snap ring + captured frames,
             // all placed by ARKit's own projection so they stay locked in world space.
             ForEach(cam.frontierPoints, id: \.id) { f in
@@ -104,9 +120,9 @@ struct ARCaptureView: View {
             ForEach(cam.capturedPoints, id: \.frame.id) { c in
                 capturedThumb(c.frame).position(c.point)
             }
-            // White guide ring; auto-capture fires only once the purple ring is fully
-            // inside it (the on-target window matches: ~18pt ⇒ the small purple ⊂ white).
-            Circle().stroke(.white.opacity(0.6), lineWidth: 2.5).frame(width: 120, height: 120)   // centre
+            // White guide ring at the viewport centre (= where the camera is pointing);
+            // auto-capture fires once the purple ring is engulfed by it.
+            Circle().stroke(.white.opacity(0.6), lineWidth: 2.5).frame(width: 120, height: 120)
             if let ring = cam.activeRing {
                 Circle()
                     .stroke(cam.onTargetNow ? Color.green : PanoTheme.accent, lineWidth: 4)
@@ -114,14 +130,9 @@ struct ARCaptureView: View {
                     .position(ring)
                     .animation(.easeOut(duration: 0.12), value: ring)
             }
-
-            VStack {
-                statusBar
-                Spacer()
-                controls
-            }
-            .padding()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
     }
 
     private func capturedThumb(_ f: ARCapturedFrame) -> some View {
