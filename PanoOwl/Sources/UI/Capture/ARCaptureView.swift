@@ -163,7 +163,7 @@ struct ARCaptureView: View {
             HStack {
                 Text(cam.statusText).font(.callout.bold())
                 Spacer()
-                Text("\(cam.captures.count)").font(.caption.monospacedDigit())
+                Text("\(cam.isGuide ? cam.guideCount : cam.captures.count)").font(.caption.monospacedDigit())
             }.foregroundStyle(.white)
             if cam.lastWasBlurry {
                 Label("Soft focus — re-aim this spot", systemImage: "camera.metering.unknown")
