@@ -25,7 +25,6 @@ final class CameraSession: NSObject, @unchecked Sendable {
                    onReady: @escaping @Sendable ([AVCaptureDevice.DeviceType], Double) -> Void) {
         queue.async { [self] in
             session.beginConfiguration()
-            session.sessionPreset = .photo
             let present = AVCaptureDevice.DiscoverySession(
                 deviceTypes: candidates, mediaType: .video, position: .back).devices.map(\.deviceType)
             if !addInput(preferred) { _ = addInput(.builtInWideAngleCamera) }
@@ -33,7 +32,10 @@ final class CameraSession: NSObject, @unchecked Sendable {
                 session.addOutput(photoOutput)
                 photoOutput.maxPhotoQualityPrioritization = .quality
             }
-            applyMaxPhotoDimensions()   // capture at the sensor's full resolution (up to 48MP)
+            // Drive the format ourselves so we can pick the 48MP one (the .photo preset
+            // often binds a binned ~12MP format).
+            session.sessionPreset = .inputPriority
+            applyMaxPhotoDimensions()
             session.commitConfiguration()
             session.startRunning()
             onReady(present, Double(device?.activeFormat.videoFieldOfView ?? 65))
@@ -55,6 +57,17 @@ final class CameraSession: NSObject, @unchecked Sendable {
     /// devices) so the stitched panorama keeps every available pixel.
     private func applyMaxPhotoDimensions() {
         guard #available(iOS 16.0, *), let dev = device else { return }
+        func maxArea(_ f: AVCaptureDevice.Format) -> Int {
+            f.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }.max() ?? 0
+        }
+        // Switch to the device format with the highest still resolution (48MP on Pro
+        // sensors) — the default/binned format caps photos at ~12MP.
+        if let best = dev.formats.max(by: { maxArea($0) < maxArea($1) }),
+           maxArea(best) > maxArea(dev.activeFormat),
+           (try? dev.lockForConfiguration()) != nil {
+            dev.activeFormat = best
+            dev.unlockForConfiguration()
+        }
         if let maxDim = dev.activeFormat.supportedMaxPhotoDimensions
             .max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
             photoOutput.maxPhotoDimensions = maxDim
