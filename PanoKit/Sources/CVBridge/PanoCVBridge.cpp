@@ -543,11 +543,13 @@ pano_status_t pano_cv_exposure_gain_maps(const pano_image_t *images, int32_t cou
         if (gmaps.size() != origIdx.size()) return PANO_OK;
 
         for (size_t k = 0; k < origIdx.size(); ++k) {
-            Mat gmap = gmaps[k];                       // CV_32FC3 (BGR), block grid
-            if (gmap.empty() || gmap.channels() != 3) continue;
+            Mat gmap = gmaps[k];                       // expected CV_32FC3 (BGR), block grid
+            if (gmap.empty() || gmap.channels() != 3 || gmap.cols < 1 || gmap.rows < 1) continue;
+            if (gmap.depth() != CV_32F) gmap.convertTo(gmap, CV_32F);   // .at<Vec3f> needs 32F
             const Size wsz = warpedImgs[k].size();
             const Point cn = corners[k];
             const Size ssz = srcSizes[k];
+            if (wsz.width < 1 || wsz.height < 1 || ssz.width < 2 || ssz.height < 2) continue;
             float *base = out_maps + (size_t)origIdx[k] * cells * 3;
             for (int gy = 0; gy < GH; ++gy) {
                 for (int gx = 0; gx < GW; ++gx) {
@@ -555,11 +557,17 @@ pano_status_t pano_cv_exposure_gain_maps(const pano_image_t *images, int32_t cou
                     float sx = (float)gx / (GW - 1) * (ssz.width  - 1);
                     float sy = (float)gy / (GH - 1) * (ssz.height - 1);
                     Point2f wp = warper->warpPoint(Point2f(sx, sy), Ks[k], Rs[k]);
+                    // warpPoint can return NaN/inf (spherical wrap/poles). Casting that to int
+                    // is UB and would index out of bounds → leave this cell at identity (1.0).
+                    if (!std::isfinite(wp.x) || !std::isfinite(wp.y)) continue;
                     float u = (wsz.width  > 1) ? (wp.x - cn.x) / (float)(wsz.width  - 1) * (gmap.cols - 1) : 0;
                     float v = (wsz.height > 1) ? (wp.y - cn.y) / (float)(wsz.height - 1) * (gmap.rows - 1) : 0;
+                    if (!std::isfinite(u) || !std::isfinite(v)) continue;
                     u = std::min(std::max(u, 0.f), (float)(gmap.cols - 1));
                     v = std::min(std::max(v, 0.f), (float)(gmap.rows - 1));
-                    int x0 = (int)u, y0 = (int)v, x1 = std::min(x0 + 1, gmap.cols - 1), y1 = std::min(y0 + 1, gmap.rows - 1);
+                    int x0 = (int)u, y0 = (int)v;
+                    if (x0 < 0 || y0 < 0 || x0 >= gmap.cols || y0 >= gmap.rows) continue;   // belt-and-braces
+                    int x1 = std::min(x0 + 1, gmap.cols - 1), y1 = std::min(y0 + 1, gmap.rows - 1);
                     float fx = u - x0, fy = v - y0;
                     Vec3f g00 = gmap.at<Vec3f>(y0, x0), g10 = gmap.at<Vec3f>(y0, x1);
                     Vec3f g01 = gmap.at<Vec3f>(y1, x0), g11 = gmap.at<Vec3f>(y1, x1);
@@ -574,6 +582,8 @@ pano_status_t pano_cv_exposure_gain_maps(const pano_image_t *images, int32_t cou
         }
         return PANO_OK;
     } catch (const cv::Exception &) {
+        return PANO_ERR_CAMERA_PARAMS_FAIL;   // identity maps already written → scalar fallback
+    } catch (...) {
         return PANO_ERR_CAMERA_PARAMS_FAIL;
     }
 }
