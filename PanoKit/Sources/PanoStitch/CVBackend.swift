@@ -129,6 +129,29 @@ enum CVBackend {
         var xmap: [Float], ymap: [Float], valid: Bool
     }
 
+    /// Cheap per-source warped bounding boxes (corner + size), no map allocation — used to
+    /// size the canvas without risking a gigapixel allocation from a diverged camera.
+    static func warpRois(cameras: [CVCamera], sizes: [(w: Int, h: Int)],
+                         projection: pano_projection_t, scale: Double)
+        -> [(x: Int, y: Int, w: Int, h: Int, valid: Bool)] {
+        precondition(cameras.count == sizes.count)
+        let n = cameras.count
+        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: n)
+        for i in 0..<n {
+            cCams[i].focal = cameras[i].focal; cCams[i].aspect = cameras[i].aspect
+            cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
+            cCams[i].valid = cameras[i].valid ? 1 : 0
+            setRowMajor(&cCams[i].R, cameras[i].R)
+        }
+        let ws = sizes.map { Int32($0.w) }, hs = sizes.map { Int32($0.h) }
+        var ox = [Int32](repeating: 0, count: n), oy = [Int32](repeating: 0, count: n)
+        var ow = [Int32](repeating: 0, count: n), oh = [Int32](repeating: 0, count: n)
+        var ov = [UInt8](repeating: 0, count: n)
+        let status = pano_cv_warp_roi(&cCams, ws, hs, Int32(n), projection, scale, &ox, &oy, &ow, &oh, &ov)
+        guard status == PANO_OK else { return Array(repeating: (0, 0, 0, 0, false), count: n) }
+        return (0..<n).map { (Int(ox[$0]), Int(oy[$0]), Int(ow[$0]), Int(oh[$0]), ov[$0] == 1) }
+    }
+
     static func buildWarpMaps(cameras: [CVCamera], sizes: [(w: Int, h: Int)],
                               projection: pano_projection_t, scale: Double) throws -> [WarpMap] {
         precondition(cameras.count == sizes.count)

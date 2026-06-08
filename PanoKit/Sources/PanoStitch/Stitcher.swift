@@ -35,6 +35,22 @@ public struct Stitcher: Sendable {
     /// canvas isn't memory-bound; this only stops pathological (degenerate-geometry)
     /// explosions. (Very large outputs are disk- and encode-bound on a phone.)
     public var maxCanvasLongSide: Int = 65536
+    /// Effective canvas long-side cap, bounded by LIVE available memory on iOS so neither a
+    /// legitimately huge pano nor a DIVERGED registration can allocate a canvas/warp the app
+    /// can't afford (the out-of-core compositor still streams, but the warp working set and a
+    /// possible in-memory canvas scale with this). Desktop keeps the full cap.
+    var effectiveCanvasLongSide: Int {
+        #if os(iOS)
+        let avail = max(Int(os_proc_available_memory()), 1_000_000_000)
+        // Keep the largest single warp working set (≈ canvasW·canvasH·~8B) within ~⅓ of
+        // headroom → canvasArea ≤ avail/24; long side of a 2:1 canvas = √(2·area).
+        let area = avail / 24
+        let longSide = Int((2.0 * Double(area)).squareRoot())
+        return max(8000, min(maxCanvasLongSide, longSide))
+        #else
+        return maxCanvasLongSide
+        #endif
+    }
     /// Composite entirely in RAM (no scratch temp files, encode straight from memory)
     /// when (footprints + canvas) bytes fit this budget — so a large stitch writes
     /// only the final image and never trips the iOS disk-writes jetsam. Above it, the
@@ -142,6 +158,37 @@ public struct Stitcher: Sendable {
             fScales.append(Double(max(fs.w, fs.h)) / max(regLong, 1))
         }
 
+        let projT: pano_projection_t = {
+            switch request.options.projection {
+            case .cylindrical: return PANO_PROJECTION_CYLINDRICAL
+            case .planar:      return PANO_PROJECTION_PLANAR
+            default:           return PANO_PROJECTION_SPHERICAL
+            }
+        }()
+        // Bound the canvas SCALE up front so a diverged registration (a few bad matches on
+        // repetitive texture with no capture directions blow the focal up) can't make the
+        // exposure-gain warp, the bounds pass, OR the compositor allocate a gigapixel canvas
+        // and OOM-kill the app. Measure the real extent cheaply (roi only — no map alloc) and
+        // scale the focal down to what the device can hold. Valid panos are unaffected.
+        if let reg = registration, reg.hasCameraGeometry, let fScale0 = fScales.first {
+            let regSizes = usedIdx.map { (w: regCGs[$0].width, h: regCGs[$0].height) }
+            let rois = CVBackend.warpRois(cameras: usedIdx.map { reg.cameras[$0] },
+                                          sizes: regSizes, projection: projT, scale: reg.warpedImageScale)
+                .filter { $0.valid }
+            if !rois.isEmpty {
+                let longReg = max(rois.map { $0.x + $0.w }.max()! - rois.map { $0.x }.min()!,
+                                  rois.map { $0.y + $0.h }.max()! - rois.map { $0.y }.min()!)
+                let fullLong = Double(longReg) * fScale0
+                let cap = effectiveCanvasLongSide
+                if fullLong > Double(cap), fullLong > 0 {
+                    registration?.warpedImageScale = reg.warpedImageScale * Double(cap) / fullLong
+                    if ProcessInfo.processInfo.environment["POPPY_DEBUG"] == "1" {
+                        print("DEBUG: implied canvas \(Int(fullLong)) > cap \(cap) → focal ×\(String(format: "%.3f", Double(cap) / fullLong)) (diverged?)")
+                    }
+                }
+            }
+        }
+
         let workDir = request.outputDirectory.appendingPathComponent(".work-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
@@ -178,12 +225,6 @@ public struct Stitcher: Sendable {
         var gainMaps = [[Float]](repeating: [Float](repeating: 1, count: gainGrid * gainGrid * 3),
                                  count: usedIdx.count)
         if let reg = registration, reg.hasCameraGeometry {
-            let projT: pano_projection_t
-            switch request.options.projection {
-            case .cylindrical: projT = PANO_PROJECTION_CYLINDRICAL
-            case .planar:      projT = PANO_PROJECTION_PLANAR
-            default:           projT = PANO_PROJECTION_SPHERICAL
-            }
             // Spatial (per-block) gain map per source — flattens local tone/vignette so the
             // single-source blend leaves no seam. The map already subsumes the global
             // per-frame gain, so when it's on we DON'T also run the scalar ChannelsCompensator
@@ -286,7 +327,8 @@ public struct Stitcher: Sendable {
         var b = bbox()
         let totalSrcArea = fullSizes.reduce(0) { $0 + $1.w * $1.h }
         var s = 1.0
-        if max(b.w, b.h) > maxCanvasLongSide { s = min(s, Double(maxCanvasLongSide) / Double(max(b.w, b.h))) }
+        let canvasCap = effectiveCanvasLongSide
+        if max(b.w, b.h) > canvasCap { s = min(s, Double(canvasCap) / Double(max(b.w, b.h))) }
         if b.w * b.h > 24 * totalSrcArea { s = min(s, (Double(24 * totalSrcArea) / Double(b.w * b.h)).squareRoot()) }
         if s < 1.0 { fullH = fullH.map { scaleMat(Float(s)) * $0 }; b = bbox() }
         let minX = b.minX, minY = b.minY, canvasW = b.w, canvasH = b.h
@@ -351,16 +393,14 @@ public struct Stitcher: Sendable {
         }
         var scale = rawScale * fScale
 
-        // Per-source bounding boxes (one map at a time, discarded) → canvas size.
+        // Per-source bounding boxes via the CHEAP roi-only path (no map allocation), so a
+        // diverged registration's runaway focal can't OOM here — it just yields huge boxes
+        // that the cap below scales back down.
         func boundsPass(_ s: Double) -> (valid: [Int], corners: [(x: Int, y: Int, w: Int, h: Int)])? {
+            let rois = CVBackend.warpRois(cameras: fullCameras, sizes: fullSizes, projection: proj, scale: s)
             var valid: [Int] = [], corners: [(x: Int, y: Int, w: Int, h: Int)] = []
-            for i in 0..<urls.count {
-                let bb: (Int, Int, Int, Int)? = {
-                    guard let m = try? CVBackend.buildWarpMaps(cameras: [fullCameras[i]], sizes: [fullSizes[i]],
-                                                               projection: proj, scale: s).first, m.valid else { return nil }
-                    return (m.cornerX, m.cornerY, m.mapW, m.mapH)
-                }()
-                if let bb { valid.append(i); corners.append((bb.0, bb.1, bb.2, bb.3)) }
+            for i in 0..<urls.count where i < rois.count && rois[i].valid {
+                valid.append(i); corners.append((rois[i].x, rois[i].y, rois[i].w, rois[i].h))
             }
             return valid.isEmpty ? nil : (valid, corners)
         }
@@ -371,8 +411,9 @@ public struct Stitcher: Sendable {
         }
         guard var b = boundsPass(scale) else { return nil }
         var cv = canvas(b.corners)
-        if max(cv.w, cv.h) > maxCanvasLongSide {
-            scale *= Double(maxCanvasLongSide) / Double(max(cv.w, cv.h))
+        let canvasCap = effectiveCanvasLongSide
+        if max(cv.w, cv.h) > canvasCap {
+            scale *= Double(canvasCap) / Double(max(cv.w, cv.h))
             guard let b2 = boundsPass(scale) else { return nil }
             b = b2; cv = canvas(b.corners)
         }

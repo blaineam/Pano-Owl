@@ -61,6 +61,17 @@ void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count) {
     (void)maps; (void)count;
 }
 
+pano_status_t pano_cv_warp_roi(const pano_camera_t *cameras, const int32_t *img_w,
+                               const int32_t *img_h, int32_t count,
+                               pano_projection_t projection, double scale,
+                               int32_t *out_x, int32_t *out_y,
+                               int32_t *out_w, int32_t *out_h, uint8_t *out_valid) {
+    (void)cameras; (void)img_w; (void)img_h; (void)projection; (void)scale;
+    (void)out_x; (void)out_y; (void)out_w; (void)out_h;
+    for (int i = 0; i < count; ++i) if (out_valid) out_valid[i] = 0;
+    return PANO_ERR_NOT_IMPLEMENTED;
+}
+
 void pano_cv_free(void *ptr) { std::free(ptr); }
 
 } // extern "C"
@@ -378,6 +389,47 @@ void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count) {
     if (!maps) return;
     for (int i = 0; i < count; ++i) { free(maps[i].xmap); free(maps[i].ymap); }
     free(maps);
+}
+
+pano_status_t pano_cv_warp_roi(const pano_camera_t *cameras, const int32_t *img_w,
+                               const int32_t *img_h, int32_t count,
+                               pano_projection_t projection, double scale,
+                               int32_t *out_x, int32_t *out_y,
+                               int32_t *out_w, int32_t *out_h, uint8_t *out_valid) {
+    using namespace cv::detail;
+    if (!cameras || !img_w || !img_h || !out_x || !out_y || !out_w || !out_h || !out_valid
+        || count <= 0 || scale <= 0) return PANO_ERR_INVALID_INPUT;
+    cv::ocl::setUseOpenCL(false);
+    try {
+        const float s = (float)scale;
+        Ptr<RotationWarper> warper;
+        switch (projection) {
+            case PANO_PROJECTION_CYLINDRICAL: warper = makePtr<CylindricalWarper>(s); break;
+            case PANO_PROJECTION_PLANAR:      warper = makePtr<PlaneWarper>(s);       break;
+            case PANO_PROJECTION_SPHERICAL:
+            default:                          warper = makePtr<SphericalWarper>(s);   break;
+        }
+        for (int i = 0; i < count; ++i) {
+            out_valid[i] = 0; out_x[i] = out_y[i] = out_w[i] = out_h[i] = 0;
+            const pano_camera_t &c = cameras[i];
+            if (!c.valid) continue;
+            Mat K = Mat::eye(3, 3, CV_32F);
+            K.at<float>(0, 0) = (float)c.focal;
+            K.at<float>(1, 1) = (float)(c.focal * (c.aspect > 0 ? c.aspect : 1.0));
+            K.at<float>(0, 2) = (float)c.ppx;
+            K.at<float>(1, 2) = (float)c.ppy;
+            Mat R(3, 3, CV_32F);
+            for (int r = 0; r < 3; ++r)
+                for (int col = 0; col < 3; ++col) R.at<float>(r, col) = (float)c.R[r * 3 + col];
+            // warpRoi only PROJECTS the image extent → bounding box; it allocates NO map, so a
+            // diverged (huge-focal) camera yields a huge Rect harmlessly instead of OOMing.
+            Rect roi = warper->warpRoi(Size(img_w[i], img_h[i]), K, R);
+            if (roi.width <= 0 || roi.height <= 0) continue;
+            out_x[i] = roi.x; out_y[i] = roi.y; out_w[i] = roi.width; out_h[i] = roi.height;
+            out_valid[i] = 1;
+        }
+        return PANO_OK;
+    } catch (...) { return PANO_ERR_CAMERA_PARAMS_FAIL; }
 }
 
 pano_status_t pano_cv_group(const pano_image_t *images, int32_t image_count,

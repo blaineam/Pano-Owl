@@ -41,12 +41,15 @@ struct RealSampleHarness {
         }
 
         let engine = PanoEngine()
-        for (tag, deghost) in [("deghost", true), ("blend", false)] {
+        // "nodir" reproduces the Photos-library import path (no capture directions → all-pairs
+        // matching), which is what crashed on device. "withdir" is the AR-capture path.
+        for (tag, deghost, useDirs) in [("nodir", true, false), ("withdir", true, true)] {
             let out = fm.temporaryDirectory.appendingPathComponent("kitchen-\(tag)-\(UUID().uuidString)")
             var opts = StitchOptions(projection: .spherical, geometry: .rotational, bitDepth: .eight)
             opts.deghost = deghost
             let req = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
-                                    options: opts, outputDirectory: out, sourceDirections: dirs)
+                                    options: opts, outputDirectory: out,
+                                    sourceDirections: useDirs ? dirs : nil)
             let t0 = Date()
             guard let r = (try? await engine.stitch(req) { p in
                 if p.fraction == 0 || Int(p.fraction * 10) != Int((p.fraction - 0.01) * 10) {

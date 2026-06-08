@@ -147,6 +147,16 @@ pano_status_t pano_cv_build_warp_maps(const pano_camera_t *cameras,
 
 void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count);
 
+/// Cheap per-image warped bounding box ONLY (corner + size), allocating no map. Used to
+/// size the canvas before committing to the (potentially huge) per-source map allocations —
+/// so a diverged registration with a runaway focal can't OOM the app in the sizing pass.
+/// All out arrays are caller-allocated, length `count`; `out_valid[i]` is 0 for skipped.
+pano_status_t pano_cv_warp_roi(const pano_camera_t *cameras, const int32_t *img_w,
+                               const int32_t *img_h, int32_t count,
+                               pano_projection_t projection, double scale,
+                               int32_t *out_x, int32_t *out_y,
+                               int32_t *out_w, int32_t *out_h, uint8_t *out_valid);
+
 /// Per-image per-channel exposure/white-balance gain (multiply the source RGB by
 /// this to match neighbours in the overlap regions). `valid` is 0 when not computed.
 typedef struct {
