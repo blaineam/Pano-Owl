@@ -41,7 +41,7 @@ struct RootView: View {
                 .tag(Tab.library)
 
             #if os(iOS)
-            ARCaptureView()
+            ARCaptureView(isActive: selection == .capture)
                 .tabItem { Label("Capture", systemImage: "camera.viewfinder") }
                 .tag(Tab.capture)
             #endif

@@ -6,6 +6,12 @@ import PanoCore
 /// ARKit panorama capture: a live world-tracked viewfinder with a frontier grid that
 /// stays anchored in space, snap-to-grid guidance, and full-resolution still capture.
 struct ARCaptureView: View {
+    /// True only while the Capture tab is the selected one. TabView keeps every tab's view
+    /// alive, so `.onDisappear` does NOT fire when you switch to Stitch — the live ARKit
+    /// camera would keep running (and holding ~½ GB) right through the heavy stitch and
+    /// jetsam-kill the app. Driving start/stop off this flag tears the session down the
+    /// instant you leave Capture, freeing that memory before the stitch allocates.
+    let isActive: Bool
     @Environment(CaptureHandoff.self) private var handoff
     @Environment(\.scenePhase) private var scenePhase
     @State private var cam = ARCaptureController()
@@ -41,8 +47,10 @@ struct ARCaptureView: View {
             }
             .navigationTitle("Capture")
             .navigationBarTitleDisplayMode(.inline)
-            .keepAwake(cam.running)
-            .task { cam.start() }
+            .keepAwake(cam.running && isActive)
+            .onChange(of: isActive, initial: true) { _, active in
+                if active { cam.start() } else { cam.persistSession(); cam.stop() }
+            }
             .onDisappear { cam.persistSession(); cam.stop() }
             .onChange(of: scenePhase) { _, p in if p == .background { cam.persistSession() } }
         }
@@ -198,6 +206,9 @@ struct ARCaptureView: View {
 
                 // Hand the captures to the Stitch tab — full editor/save flow lives there.
                 Button {
+                    // Tear the live camera session DOWN before the stitch begins so its
+                    // ~½ GB doesn't stack on top of the stitch and OOM-kill the app.
+                    cam.persistSession(); cam.stop()
                     handoff.pendingPlanar = cam.captureMode == .planar
                     handoff.pendingDirections = cam.captureMode == .pivot
                         ? cam.captures.map { PendingCaptureStore.direction(yaw: $0.yaw, pitch: $0.pitch) } : nil
