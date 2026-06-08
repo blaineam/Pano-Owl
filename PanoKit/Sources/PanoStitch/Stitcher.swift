@@ -41,8 +41,18 @@ public struct Stitcher: Sendable {
     /// disk-streaming out-of-core path handles arbitrarily large (gigapixel) canvases.
     /// Sized to the device: ~⅓ of physical RAM (e.g. ~2.7 GB on an 8 GB iPhone), which
     /// comfortably covers a 100+ MP panorama in memory.
-    public var inMemoryBudgetBytes: Int =
-        max(800_000_000, Int(ProcessInfo.processInfo.physicalMemory / 3))
+    public var inMemoryBudgetBytes: Int = {
+        let base = max(800_000_000, Int(ProcessInfo.processInfo.physicalMemory / 3))
+        #if os(iOS)
+        // On iOS the app's real footprint limit (before jetsam) is far below ⅓ of RAM,
+        // and the in-memory path holds the whole canvas + every warped frame at once.
+        // Cap it so anything bigger streams through the out-of-core (disk) path instead,
+        // whose peak RAM is ≈ one tile — this is what keeps a 48MP 360° from OOM-killing.
+        return min(base, 1_200_000_000)
+        #else
+        return base
+        #endif
+    }()
     /// Out-of-core compositor tile size + warp chunk size (peak RAM ∝ these²,
     /// independent of panorama resolution). Bigger tiles → far fewer per-tile
     /// allocate/dispatch/readback round-trips, which dominated compose time.
@@ -52,6 +62,9 @@ public struct Stitcher: Sendable {
     /// high-frequency detail is blended near-winner-take-all — crisp seams without the
     /// ghosting/softness of a single wide feather.
     public var multiBand: Bool = true
+    /// Spatial (per-block) exposure compensation — flatten local tone/vignette so the
+    /// single-source blend leaves no seam.
+    static let spatialGainEnabled = true
 
     public init() {}
 
@@ -171,16 +184,22 @@ public struct Stitcher: Sendable {
             case .planar:      projT = PANO_PROJECTION_PLANAR
             default:           projT = PANO_PROJECTION_SPHERICAL
             }
-            gains = CVBackend.exposureGains(cgImages: usedIdx.map { regCGs[$0] },
-                                            cameras: usedIdx.map { reg.cameras[$0] },
-                                            projection: projT, scale: reg.warpedImageScale)
             // Spatial (per-block) gain map per source — flattens local tone/vignette so the
-            // single-source blend leaves no seam. Falls back to the scalar gain per source
-            // where the map couldn't be estimated (stays all-1).
-            gainMaps = CVBackend.exposureGainMaps(cgImages: usedIdx.map { regCGs[$0] },
-                                                  cameras: usedIdx.map { reg.cameras[$0] },
-                                                  projection: projT, scale: reg.warpedImageScale,
-                                                  grid: gainGrid)
+            // single-source blend leaves no seam. The map already subsumes the global
+            // per-frame gain, so when it's on we DON'T also run the scalar ChannelsCompensator
+            // (that was a redundant second warp-all-frames pass — extra memory + time on
+            // device). Scalar gains stay (1,1,1) → applyExposure uses the map, or no-ops where
+            // a source's map couldn't be estimated.
+            if Self.spatialGainEnabled {
+                gainMaps = CVBackend.exposureGainMaps(cgImages: usedIdx.map { regCGs[$0] },
+                                                      cameras: usedIdx.map { reg.cameras[$0] },
+                                                      projection: projT, scale: reg.warpedImageScale,
+                                                      grid: gainGrid)
+            } else {
+                gains = CVBackend.exposureGains(cgImages: usedIdx.map { regCGs[$0] },
+                                                cameras: usedIdx.map { reg.cameras[$0] },
+                                                projection: projT, scale: reg.warpedImageScale)
+            }
         }
 
         if wantsProjection, let reg = registration, reg.hasCameraGeometry,
