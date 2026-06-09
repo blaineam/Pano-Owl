@@ -144,6 +144,18 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Hold-still movement bubble + auto-discard (round 16)
+- **The capture pause now shows movement through space, not just tilt.** ARKit is
+  paused while the high-res still is taken, so the phone's translation is
+  integrated live from CoreMotion user-acceleration and rendered as a drift dot
+  inside a threshold ring (plus the tilt readout and the roll level) — you can
+  see exactly how far you've moved.
+- **Moving past the limit (≈3 cm or 5°) discards the frame** instead of saving a
+  smeared capture: the app bounces straight back to AR, the cell stays on the
+  frontier, and it recaptures when you re-aim (auto-capture or manual shutter).
+  Haptic + status message on discard. The veto window runs shutter→photo-in-hand
+  only, so moving during the HDR fuse stage is harmless.
+
 ### All-direction planar, planar Rig Guide, HDR brackets & 24 MP (round 15)
 - **Planar mode anchors on surfaces in all 6 directions.** It relied on an ARKit
   plane raycast, which never detects ceilings and is unreliable on plain walls —

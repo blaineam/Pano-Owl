@@ -90,14 +90,15 @@ struct ARCaptureView: View {
     /// Shown over the black capture pause: "hold still" + a level so the framing doesn't
     /// drift while the high-resolution photo is grabbed.
     private var holdStillOverlay: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 18) {
             ProgressView().controlSize(.large).tint(.white)
             Text("Hold still")
                 .font(.title2.bold()).foregroundStyle(.white)
-            Text("Capturing the high-resolution photo — keep the phone steady until the view returns.")
+            Text("Capturing the high-resolution photo — keep the dot centred. Moving past the ring discards the frame.")
                 .font(.callout).foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center).padding(.horizontal, 40)
-            // A simple roll level: align the bar flat (green) and don't move.
+            driftBubble
+            // Roll level: keep the bar flat (green).
             ZStack {
                 Capsule().fill(.white.opacity(0.3)).frame(width: 150, height: 3)
                 Capsule().fill(abs(cam.roll) < 1.5 ? Color.green : Color.yellow)
@@ -105,6 +106,36 @@ struct ARCaptureView: View {
                     .rotationEffect(.degrees(-cam.roll))
             }
             .animation(.easeOut(duration: 0.1), value: cam.roll)
+        }
+    }
+
+    /// Live translation bubble for the capture pause: the dot is the phone's movement in
+    /// space (from CoreMotion — ARKit is paused during the still), the ring is the discard
+    /// threshold. Tilt shows alongside so the user sees BOTH kinds of drift.
+    private var driftBubble: some View {
+        let ringR: CGFloat = 52                                    // ring radius (pt)
+        let scale = ringR / ARCaptureController.driftLimitCM       // pt per cm
+        let drift = cam.captureDriftCM
+        let mag = (drift.x * drift.x + drift.y * drift.y).squareRoot()
+        let clampF = mag > 0 ? min(1, Double(ringR / scale) / mag) : 1
+        // Device +x → screen right; device +y (up) → screen up (negative y).
+        let dx = CGFloat(drift.x * clampF) * scale
+        let dy = CGFloat(-drift.y * clampF) * scale
+        let ok = mag < ARCaptureController.driftLimitCM * 0.7 && cam.captureTiltDeg < ARCaptureController.tiltLimitDeg * 0.7
+        return VStack(spacing: 8) {
+            ZStack {
+                Circle().fill(.white.opacity(0.10)).frame(width: ringR * 2, height: ringR * 2)
+                Circle().stroke(ok ? Color.green.opacity(0.8) : Color.orange, lineWidth: 2)
+                    .frame(width: ringR * 2, height: ringR * 2)
+                // Centre crosshair
+                Image(systemName: "plus").font(.caption).foregroundStyle(.white.opacity(0.5))
+                Circle().fill(ok ? Color.green : Color.orange)
+                    .frame(width: 16, height: 16)
+                    .offset(x: dx, y: dy)
+                    .animation(.linear(duration: 0.05), value: CGSize(width: dx, height: dy))
+            }
+            Text(String(format: "%.1f cm · %.1f°", mag, cam.captureTiltDeg))
+                .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
         }
     }
 

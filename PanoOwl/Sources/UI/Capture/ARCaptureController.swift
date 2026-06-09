@@ -118,6 +118,26 @@ final class ARCaptureController: NSObject {
     /// Device roll (deg) from CoreMotion — drives the "hold still" level during the
     /// black capture pause (ARKit is paused then, so it can't provide it).
     var roll = 0.0
+    // MARK: Hold-still drift (capture pause). ARKit is paused during the still, so
+    // translation comes from integrating CoreMotion user-acceleration — drifty over long
+    // spans but plenty accurate across the ~1s capture window to show gross movement and
+    // veto a frame the user pulled away. Exceeding the limits cancels the frame and drops
+    // back to AR; the cell stays on the frontier so it recaptures on re-aim (auto or manual).
+    var captureDriftCM = SIMD2<Double>(0, 0)   // device-frame x/y drift, cm (UI bubble)
+    var captureTiltDeg = 0.0                    // attitude delta from the capture baseline
+    static let driftLimitCM = 3.0
+    static let tiltLimitDeg = 5.0
+    private var driftBaseline: CMAttitude?
+    private var driftVel = SIMD3<Double>(0, 0, 0)
+    private var driftPos = SIMD3<Double>(0, 0, 0)
+    private var lastMotionT: TimeInterval = 0
+    private var captureCancelled = false
+    /// Movement veto only applies from shutter to photo-in-hand — once the still (or
+    /// bracket) has been captured, moving is harmless (e.g. during the HDR fuse).
+    private var holdStillActive = false
+    /// Generation counter: bumped per capture AND on a movement-cancel, so stale
+    /// settle timers / photo completions from a cancelled frame are discarded.
+    private var captureGen = 0
     /// True when auto-capture should be firing but isn't (on-target but not steady), so
     /// the UI can nudge the user to tap the shutter manually.
     var suggestManualShutter = false
@@ -202,10 +222,11 @@ final class ARCaptureController: NSObject {
         hasRunOnce = true
         running = true
         if motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive {
-            motion.deviceMotionUpdateInterval = 1.0 / 30.0
+            motion.deviceMotionUpdateInterval = 1.0 / 60.0   // 60 Hz for usable drift integration
             motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
-                guard let self, let g = m?.gravity else { return }
-                self.roll = self.rollDegrees(g, self.captureOrientation)
+                guard let self, let m else { return }
+                self.roll = self.rollDegrees(m.gravity, self.captureOrientation)
+                self.updateDrift(m)
             }
         }
     }
@@ -764,6 +785,54 @@ final class ARCaptureController: NSObject {
         statusText = guidance.frontierTargets().isEmpty ? "All cells captured ✓" : "Checked off — aim at the next dot"
     }
 
+    // MARK: - Hold-still drift (during the capture pause)
+
+    /// Integrate user-acceleration → velocity → position while a capture is in flight;
+    /// reset between captures. A light velocity decay bounds sensor-bias drift over the
+    /// short window. Cancels the frame when translation or tilt exceeds the limits.
+    private func updateDrift(_ m: CMDeviceMotion) {
+        guard capturing, holdStillActive else {
+            driftBaseline = nil; driftVel = .zero; driftPos = .zero
+            if !capturing {   // keep the last reading on screen during the HDR fuse
+                if captureDriftCM != .zero { captureDriftCM = .zero }
+                if captureTiltDeg != 0 { captureTiltDeg = 0 }
+            }
+            lastMotionT = m.timestamp
+            return
+        }
+        guard let base = driftBaseline else {
+            driftBaseline = m.attitude; lastMotionT = m.timestamp; return
+        }
+        let dt = min(0.1, max(0, m.timestamp - lastMotionT)); lastMotionT = m.timestamp
+        let a = SIMD3(m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z) * 9.81
+        driftVel = (driftVel + a * dt) * 0.97
+        driftPos += driftVel * dt
+        captureDriftCM = SIMD2(driftPos.x, driftPos.y) * 100
+        let att = m.attitude
+        att.multiply(byInverseOf: base)
+        captureTiltDeg = 2 * acos(min(1, abs(att.quaternion.w))) * 180 / .pi
+        if !captureCancelled,
+           simd_length(driftPos) * 100 > Self.driftLimitCM || captureTiltDeg > Self.tiltLimitDeg {
+            cancelCaptureForMovement()
+        }
+    }
+
+    /// The user moved past the hold-still limits mid-capture: discard the frame, resume AR,
+    /// and leave the cell on the frontier so it recaptures on re-aim (auto or manual).
+    private func cancelCaptureForMovement() {
+        captureCancelled = true
+        holdStillActive = false
+        captureGen &+= 1            // stale settle timers / photo completions bail out
+        avcam.stop()
+        resumeAR()
+        Task { try? await Task.sleep(nanoseconds: 220_000_000); flash = false }
+        capturing = false
+        cooldown = 20
+        lastWasBlurry = false
+        statusText = "Moved too much — frame discarded. Re-aim and it'll recapture."
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+    }
+
     // MARK: - Capture (ARKit pauses → AVCapture full-res still → ARKit resumes)
 
     private func capture(cell: CapturePlan.Target) {
@@ -772,6 +841,7 @@ final class ARCaptureController: NSObject {
         // their own rig) and advance the frontier. No ARKit pause / flash / blur gate.
         if isGuide { checkOffGuideCell(cell); return }
         capturing = true
+        captureGen &+= 1; captureCancelled = false; holdStillActive = true   // fresh hold-still window
         flash = true                       // flash stays up until ARKit is back (masks the swap)
         let cellID = cell.id, yaw = cell.yawDegrees, pitch = cell.pitchDegrees
         session.pause()                    // free the camera for AVCapture
@@ -795,16 +865,23 @@ final class ARCaptureController: NSObject {
     }
 
     private func hybridGrab(cellID: Int, yaw: Double, pitch: Double, settle: Double) {
+        let gen = captureGen
         DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
-            guard let self else { return }
+            guard let self, gen == self.captureGen else { return }   // cancelled for movement
             if self.settingsLocked { self.avcam.lockForPanorama() }   // lock focus/exposure/WB
             if self.hdrMode != .off, self.avcam.supportsBracketing, self.fuseBracket != nil {
                 self.avcam.captureBracket(targetID: cellID, biases: self.hdrMode.biases) { [weak self] datas, _ in
-                    Task { @MainActor in await self?.finishBracketCapture(datas: datas, cellID: cellID, yaw: yaw, pitch: pitch) }
+                    Task { @MainActor in
+                        guard let self, gen == self.captureGen else { return }
+                        await self.finishBracketCapture(datas: datas, cellID: cellID, yaw: yaw, pitch: pitch)
+                    }
                 }
             } else {
                 self.avcam.capture(targetID: cellID) { [weak self] data, _ in
-                    Task { @MainActor in self?.finishHybridCapture(data: data, cellID: cellID, yaw: yaw, pitch: pitch) }
+                    Task { @MainActor in
+                        guard let self, gen == self.captureGen else { return }
+                        self.finishHybridCapture(data: data, cellID: cellID, yaw: yaw, pitch: pitch)
+                    }
                 }
             }
         }
@@ -813,6 +890,7 @@ final class ARCaptureController: NSObject {
     /// HDR path: fuse the exposure bracket into one frame, then continue the normal flow.
     /// The camera is released first so the Metal fuse doesn't stack on the capture session.
     private func finishBracketCapture(datas: [Data], cellID: Int, yaw: Double, pitch: Double) async {
+        holdStillActive = false   // photos are in hand — moving during the fuse is harmless
         guard datas.count >= 2, let fuse = fuseBracket else {
             finishHybridCapture(data: datas.first, cellID: cellID, yaw: yaw, pitch: pitch); return
         }
@@ -827,13 +905,16 @@ final class ARCaptureController: NSObject {
             let u = dir.appendingPathComponent("ev\(i).heic")
             if (try? d.write(to: u)) != nil { urls.append(u) }
         }
+        let gen = captureGen
         let fused = urls.count >= 2 ? await fuse(urls) : nil
+        guard gen == captureGen else { return }   // movement-cancelled while fusing
         // Fall back to the middle (0 EV) frame if the fuse fails — never lose the cell.
         let data = fused.flatMap { try? Data(contentsOf: $0) } ?? datas[datas.count / 2]
         finishHybridCapture(data: data, cellID: cellID, yaw: yaw, pitch: pitch)
     }
 
     private func finishHybridCapture(data: Data?, cellID: Int, yaw: Double, pitch: Double) {
+        holdStillActive = false
         avcam.stop()        // release the camera
         resumeAR()          // world tracking back on (anchors persist)
         // Fade back from black only once the AR feed is live again (not a frozen frame).
