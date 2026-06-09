@@ -312,18 +312,31 @@ public struct Stitcher: Sendable {
             }
             Self.diag("STAGE exposure-done: fp=\(Self.footprintBytes() / 1_048_576)MB")
         }
+        try Task.checkCancellation()   // abort cleanly before the long warp/compose/encode
 
-        if wantsProjection, let reg = registration, reg.hasCameraGeometry,
-           let r = try? composeProjection(ctx: ctx, ingest: ingest, compositor: &compositor,
-                                          urls: usedIdx.map { urls[$0] },
-                                          cameras: usedIdx.map { reg.cameras[$0] },
-                                          fullSizes: fullSizes, fScale: fScales.first ?? 1,
-                                          projection: request.options.projection,
-                                          rawScale: reg.warpedImageScale, deghost: request.options.deghost,
-                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
-                                          bitDepth: request.options.bitDepth, texBudget: budget,
-                                          mapBudget: min(budget, 200_000_000),   // warp maps are footprint-sized (big) — cache few
-                                          outURL: outURL, report: report) {
+        // Attempt the projection compose; on a *non-cancellation* failure fall back to the
+        // planar mosaic. A user abort (CancellationError) must propagate — NOT silently
+        // re-run the whole compose as planar (which is why the abort button "did nothing").
+        var projResult: (w: Int, h: Int, sphere: PanoExporter.SphereInfo?)?
+        if wantsProjection, let reg = registration, reg.hasCameraGeometry {
+            do {
+                projResult = try composeProjection(ctx: ctx, ingest: ingest, compositor: &compositor,
+                                                   urls: usedIdx.map { urls[$0] },
+                                                   cameras: usedIdx.map { reg.cameras[$0] },
+                                                   fullSizes: fullSizes, fScale: fScales.first ?? 1,
+                                                   projection: request.options.projection,
+                                                   rawScale: reg.warpedImageScale, deghost: request.options.deghost,
+                                                   gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
+                                                   bitDepth: request.options.bitDepth, texBudget: budget,
+                                                   mapBudget: min(budget, 200_000_000),   // warp maps are footprint-sized (big) — cache few
+                                                   outURL: outURL, report: report)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                projResult = nil   // projection failed for another reason → planar fallback below
+            }
+        }
+        if let r = projResult {
             canvasW = r.w; canvasH = r.h; sphere = r.sphere
         } else {
             let r = try composePlanar(ctx: ctx, ingest: ingest, compositor: &compositor,

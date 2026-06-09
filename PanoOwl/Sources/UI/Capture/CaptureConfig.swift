@@ -11,8 +11,9 @@ struct PhotoResolutionOption: Identifiable, Hashable {
     let height: Int
     var id: Int { width * height }
     var megapixels: Double { Double(width * height) / 1_000_000 }
-    /// "48 MP" — rounded for display.
-    var label: String { "\(Int((megapixels).rounded())) MP" }
+    /// "48 MP" — floored to match the marketed sensor figure (8064×6048 = 48.77 MP, which Apple
+    /// calls 48, not 49; 4032×3024 = 12.19 → 12, etc.).
+    var label: String { "\(Int(megapixels)) MP" }
 }
 
 // MARK: - Sensor format + field of view (pro Rig Guide mode)

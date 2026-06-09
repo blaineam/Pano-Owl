@@ -411,7 +411,11 @@ final class CameraController: NSObject {
     }
 
     func setShape(_ s: Shape) { shape = s; rebuildPlan(fov: lastFOV); reset() }
-    func setCaptureMode(_ m: CaptureMode) { captureMode = m; reset() }
+    func setCaptureMode(_ m: CaptureMode) {
+        guard m != captureMode else { return }
+        captureMode = m            // commit the selection synchronously so the Picker flips on the first tap
+        Task { @MainActor in self.reset() }   // defer the heavy reset off the binding setter
+    }
     private var lastFOV = 65.0
 
     private func rebuildPlan(fov: Double) {

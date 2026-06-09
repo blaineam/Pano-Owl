@@ -144,6 +144,28 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Gigapixel streaming, device-crash fix & capture UX (round 13)
+- **Fixed the deterministic stitch crash on device** (`Index out of range` at the
+  start of compositing): the projection warp indexed each frame's warp-map by the
+  *footprint* rectangle (from `warpRoi`) instead of the map's own rectangle (from
+  `buildMaps`) — they differ for spherical warps, so wide rows ran off the end of
+  the array. Each map is now indexed by its own `(cornerX, cornerY, w, h)`.
+- **No resolution cap on iOS — gigapixel stitches stream to disk.** A hand-written
+  streaming **BigTIFF** encoder writes the canvas strip-by-strip straight from the
+  raw 16-bit scratch file (peak ≈ one ~4 MB strip), so the final encode no longer
+  has to realize the whole image in RAM. Verified in a Simulator memory harness:
+  an 80 MP+ kitchen stitch peaks ~600 MB and the BigTIFF reads back in ImageIO.
+- **Abort Stitch now takes effect promptly.** Cancellation is polled between every
+  pipeline stage, per compositor tile, and per streamed BigTIFF strip; a user
+  abort during the projection compose no longer gets swallowed and silently
+  re-run as a planar mosaic.
+- **Capture-mode switching (Pivot / Planar / Rig Guide) flips on the first tap.**
+  The segmented Picker's heavy reset (disk I/O + plan teardown) was running inline
+  in the binding setter and starving the selection commit; the mode now commits
+  synchronously and the reset is deferred off the touch path.
+- **Resolution label shows the marketed figure** — 48 MP, not 49 (8064×6048 =
+  48.77 MP now floors to match how Apple labels the sensor; 12 / 24 MP likewise).
+
 ### Editor rotate + camera declutter (round 12)
 - **Rotate the whole panorama** (90° left/right, 180°) right in Adjust — fixes an
   upside-down or sideways result. Plus **every edit mode now has its own Reset**

@@ -375,7 +375,14 @@ final class ARCaptureController: NSObject {
             .map { (cell: $0.0, angle: $0.1) }
     }
 
-    func setCaptureMode(_ m: Mode) { captureMode = m; reset() }
+    func setCaptureMode(_ m: Mode) {
+        guard m != captureMode else { return }
+        captureMode = m            // commit the selection synchronously so the segmented Picker flips on the first tap
+        // Defer the heavy reset (disk I/O via PendingCaptureStore.clear + plan teardown) off the
+        // binding setter — running it inline starved the touch-driven selection commit, so the
+        // mode segment only switched after several taps.
+        Task { @MainActor in self.reset() }
+    }
 
     /// Re-space the Rig Guide grid after a focal / sensor / overlap / orientation change —
     /// rebuilds on the next frame (clears any in-progress check-offs since the grid moves).

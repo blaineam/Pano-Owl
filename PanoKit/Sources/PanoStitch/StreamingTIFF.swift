@@ -38,6 +38,7 @@ enum StreamingTIFF {
         var stripOffsets = [UInt64](), stripByteCounts = [UInt64]()
         var pos: UInt64 = 16
         for s in 0..<nStrips {
+            try Task.checkCancellation()   // user aborted → stop streaming the gigapixel encode promptly
             let r0 = s * stripRows, rows = min(stripRows, height - r0)
             try inH.seek(toOffset: UInt64(r0 * inRowBytes))
             let inData = inH.readData(ofLength: rows * inRowBytes)
