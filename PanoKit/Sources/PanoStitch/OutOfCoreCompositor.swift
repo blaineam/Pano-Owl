@@ -123,6 +123,7 @@ struct OutOfCoreCompositor {
                 try autoreleasepool {
                     let hits = jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), (tx, ty, tw, th)) }
                     if hits.isEmpty { return }
+                    Stitcher.diag("  tile \(tx),\(ty) \(tw)x\(th) hits=\(hits.count) inMem=\(inMemory) fp=\(Stitcher.footprintBytes() / 1_048_576)MB texCacheMB=\(texBytes / 1_048_576) mapCacheMB=\(mapBytes / 1_048_576)")
 
                     if multiBand, let warpColorH, let warpColorM, let downsample, let bandAcc, let bandRes {
                         // Process the tile + a halo so the low-frequency band is
@@ -249,6 +250,11 @@ struct OutOfCoreCompositor {
             report(Double(tx) / Double(canvasW))
         }
 
+        // Release the source-texture + warp-map caches (can be ~GB of GPU textures + map
+        // arrays) BEFORE the encode, which itself realizes the full canvas — otherwise the
+        // two peak together and OOM. Nothing past here needs them.
+        texCache.removeAll(); texOrder.removeAll(); texBytes = 0
+        mapCache.removeAll(); mapOrder.removeAll(); mapBytes = 0
         if inMemory {
             try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
         } else {

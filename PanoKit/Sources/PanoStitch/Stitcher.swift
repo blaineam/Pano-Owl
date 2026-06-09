@@ -19,6 +19,59 @@ import os
 /// device memory (the old app downscaled to fit — this does not).
 public struct Stitcher: Sendable {
 
+    /// Stage logger — visible in Console / idevicesyslog (subsystem com.blainemiller.OwlPano,
+    /// category "stitch") so a device OOM can be pinned to a stage + the on-device sizes.
+    static let log = Logger(subsystem: "com.blainemiller.OwlPano", category: "stitch")
+    /// Test hook: when set, ALL memory-budget math behaves as if the app had this many MB
+    /// of headroom — so the iOS Simulator (which has the Mac's full RAM) reproduces real
+    /// on-device budgets, and an automated test can measure peak footprint against a cap.
+    nonisolated(unsafe) static var availMemoryOverrideMB: Int?
+    /// App-available memory (bytes) before jetsam on iOS; physical RAM elsewhere. Honours
+    /// the test override so all budgets route through one place.
+    static func availBytes() -> Int {
+        if let o = availMemoryOverrideMB { return o * 1_048_576 }
+        // Env override (PANO_AVAIL_MB) lets the automated memory test force a device-like
+        // budget in the Simulator (which otherwise sees the Mac's full RAM).
+        if let s = ProcessInfo.processInfo.environment["PANO_AVAIL_MB"], let mb = Int(s), mb > 0 {
+            return mb * 1_048_576
+        }
+        #if os(iOS)
+        return Int(os_proc_available_memory())
+        #else
+        return Int(ProcessInfo.processInfo.physicalMemory)
+        #endif
+    }
+    static func availMB() -> Int { availBytes() / 1_048_576 }
+    /// Current resident memory footprint (bytes) — the same `phys_footprint` metric iOS
+    /// jetsam watches. Used by the automated memory test to track peak usage.
+    static func footprintBytes() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return kr == KERN_SUCCESS ? Int(info.phys_footprint) : 0
+    }
+
+    /// Crash-surviving stage trace: appended to Documents/stitch-diag.log so the last line
+    /// reveals the stage reached before an OOM kill (pulled off-device after the fact — the
+    /// live syslog drops too often to rely on). Also mirrored to os_log.
+    static var diagURL: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("stitch-diag.log")
+    }
+    static func diag(_ msg: String, reset: Bool = false) {
+        log.notice("\(msg, privacy: .public)")
+        guard let url = diagURL else { return }
+        let line = "\(msg)\n"
+        if reset { try? line.data(using: .utf8)?.write(to: url) }
+        else if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(line.data(using: .utf8) ?? Data()); try? h.close()
+        } else { try? line.data(using: .utf8)?.write(to: url) }
+    }
+
     /// Registration resolution cap (longest side, px). Small + bounded — only
     /// used for feature matching, never for the output pixels. Kept modest because
     /// registration holds every frame at once (peak ∝ frames × this²).
@@ -41,15 +94,17 @@ public struct Stitcher: Sendable {
     /// possible in-memory canvas scale with this). Desktop keeps the full cap.
     var effectiveCanvasLongSide: Int {
         #if os(iOS)
-        let avail = max(Int(os_proc_available_memory()), 1_000_000_000)
+        let constrained = true
+        #else
+        let constrained = Self.availMemoryOverrideMB != nil   // simulator/test override
+        #endif
+        guard constrained else { return maxCanvasLongSide }
+        let avail = max(Self.availBytes(), 1_000_000_000)
         // Keep the largest single warp working set (≈ canvasW·canvasH·~8B) within ~⅓ of
         // headroom → canvasArea ≤ avail/24; long side of a 2:1 canvas = √(2·area).
         let area = avail / 24
         let longSide = Int((2.0 * Double(area)).squareRoot())
         return max(8000, min(maxCanvasLongSide, longSide))
-        #else
-        return maxCanvasLongSide
-        #endif
     }
     /// Composite entirely in RAM (no scratch temp files, encode straight from memory)
     /// when (footprints + canvas) bytes fit this budget — so a large stitch writes
@@ -60,11 +115,12 @@ public struct Stitcher: Sendable {
     public var inMemoryBudgetBytes: Int = {
         let base = max(800_000_000, Int(ProcessInfo.processInfo.physicalMemory / 3))
         #if os(iOS)
-        // On iOS the app's real footprint limit (before jetsam) is far below ⅓ of RAM,
-        // and the in-memory path holds the whole canvas + every warped frame at once.
-        // Cap it so anything bigger streams through the out-of-core (disk) path instead,
-        // whose peak RAM is ≈ one tile — this is what keeps a 48MP 360° from OOM-killing.
-        return min(base, 1_200_000_000)
+        // The in-memory path holds the WHOLE canvas (canvas·8B) + every warped footprint in
+        // RAM at once — measured at ~0.5–0.6 GB just for the canvas on a 70–85 MP pano, which
+        // stacked with the compose working set is what OOM-killed the device. Cap low so any
+        // pano past ~30 MP streams through the disk-backed out-of-core path (peak ≈ one tile).
+        // Small panos still composite in RAM (fast, no disk-writes jetsam).
+        return min(base, 280_000_000)
         #else
         return base
         #endif
@@ -95,6 +151,7 @@ public struct Stitcher: Sendable {
             progress?(StitchProgress(stage: stage, fraction: f, detail: d))
         }
         try validate(request)
+        Self.diag("STAGE run-start: frames=\(request.images.count) proj=\(request.options.geometry) dirs=\(request.sourceDirections != nil) avail=\(Self.availMB())MB", reset: true)
         let ctx = try MetalContext()
         let ingest = ImageIngest(device: ctx.device)
         let urls = request.images.map(\.url)
@@ -102,6 +159,7 @@ public struct Stitcher: Sendable {
         // 1) Registration images (small, bounded).
         report(.ingest, 0.05, "Reading \(urls.count) frames")
         let regCGs = try urls.map { try ingest.loadWorkingCGImage(url: $0, maxLongSide: registrationMaxLongSide) }
+        Self.diag("STAGE ingest-done: fp=\(Self.footprintBytes() / 1_048_576)MB")
 
         // 0) Optional: split a mixed set into multiple panoramas, then stitch each.
         if request.options.detectMultiplePanoramas, regCGs.count > 2, CVBackend.isOnline {
@@ -140,6 +198,7 @@ public struct Stitcher: Sendable {
         }
         let usedIdx = (0..<regCGs.count).filter { validMask[$0] }
         guard !usedIdx.isEmpty else { throw PanoError.needMoreImages }
+        Self.diag("STAGE register-done: used=\(usedIdx.count)/\(regCGs.count) hasCamGeo=\(registration?.hasCameraGeometry ?? false) dirs=\(request.sourceDirections != nil) fp=\(Self.footprintBytes() / 1_048_576)MB")
         try Task.checkCancellation()   // abort cleanly between registration and warp
         if ProcessInfo.processInfo.environment["POPPY_DEBUG"] == "1", let reg = registration {
             let ang = Self.maxViewAngle(usedIdx.map { reg.cameras[$0] }) * 180 / .pi
@@ -195,6 +254,14 @@ public struct Stitcher: Sendable {
         var compositor = OutOfCoreCompositor(ctx: ctx)
         compositor.tileSize = compositorTileSize
         compositor.chunkSize = warpChunkSize
+        #if os(iOS)
+        // Each tile allocates working textures + per-overlapping-source warp-map arrays/
+        // textures that the tile's command buffer retains all at once. A big tile on a wide
+        // pano (many overlapping frames) stacks those into gigabytes → jetsam. A smaller tile
+        // overlaps fewer sources and uses a far smaller working set, at the cost of more tiles.
+        compositor.tileSize = min(compositor.tileSize, 1024)
+        compositor.chunkSize = min(compositor.chunkSize, 1024)
+        #endif
 
         let wantsProjection = request.options.projection == .spherical
                            || request.options.projection == .cylindrical
@@ -231,16 +298,25 @@ public struct Stitcher: Sendable {
             // (that was a redundant second warp-all-frames pass — extra memory + time on
             // device). Scalar gains stay (1,1,1) → applyExposure uses the map, or no-ops where
             // a source's map couldn't be estimated.
+            //
+            // CAP THE SCALE: exposure matching is low-frequency, so we warp the frames into a
+            // tiny equirect (≤ ~2π·320 ≈ 2000px) instead of the full registration scale. The
+            // compensator solves a per-32px-block linear system, so its memory grows with the
+            // warped AREA — at full scale that's a multi-GB solve on a wide pano (the device
+            // OOM). The capped warp keeps it to a few MB; gains/maps are unaffected.
+            let expScale = min(reg.warpedImageScale, 320.0)
+            Self.diag("STAGE exposure-start: spatial=\(Self.spatialGainEnabled) warpScale=\(Int(reg.warpedImageScale)) expScale=\(Int(expScale)) frames=\(usedIdx.count) avail=\(Self.availMB())MB")
             if Self.spatialGainEnabled {
                 gainMaps = CVBackend.exposureGainMaps(cgImages: usedIdx.map { regCGs[$0] },
                                                       cameras: usedIdx.map { reg.cameras[$0] },
-                                                      projection: projT, scale: reg.warpedImageScale,
+                                                      projection: projT, scale: expScale,
                                                       grid: gainGrid)
             } else {
                 gains = CVBackend.exposureGains(cgImages: usedIdx.map { regCGs[$0] },
                                                 cameras: usedIdx.map { reg.cameras[$0] },
-                                                projection: projT, scale: reg.warpedImageScale)
+                                                projection: projT, scale: expScale)
             }
+            Self.diag("STAGE exposure-done: fp=\(Self.footprintBytes() / 1_048_576)MB")
         }
 
         if wantsProjection, let reg = registration, reg.hasCameraGeometry,
@@ -251,7 +327,8 @@ public struct Stitcher: Sendable {
                                           projection: request.options.projection,
                                           rawScale: reg.warpedImageScale, deghost: request.options.deghost,
                                           gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
-                                          bitDepth: request.options.bitDepth, texBudget: budget, mapBudget: budget,
+                                          bitDepth: request.options.bitDepth, texBudget: budget,
+                                          mapBudget: min(budget, 200_000_000),   // warp maps are footprint-sized (big) — cache few
                                           outURL: outURL, report: report) {
             canvasW = r.w; canvasH = r.h; sphere = r.sphere
         } else {
@@ -297,11 +374,20 @@ public struct Stitcher: Sendable {
     /// Per-cache RAM budget for the streaming compositor — bounded by live available
     /// memory on device so the texture/map caches can't push the app into a jetsam.
     private func cacheBudget() -> Int {
-        var b = inMemoryBudgetBytes / 3
+        // Source-texture + warp-map LRU budget. Decoupled from inMemoryBudgetBytes (which is
+        // intentionally tiny so big panos stream out-of-core) — undersizing the cache only
+        // costs reload speed, not correctness, but starving it would thrash. Bounded by live
+        // headroom so the two caches together can't push the app toward a jetsam.
+        var b = 500_000_000
         #if os(iOS)
-        let avail = Int(os_proc_available_memory())
-        if avail > 0 { b = min(b, Int(Double(avail) * 0.25)) }
+        let constrained = true
+        #else
+        let constrained = Self.availMemoryOverrideMB != nil
         #endif
+        if constrained {
+            let avail = Self.availBytes()
+            if avail > 0 { b = min(b, Int(Double(avail) * 0.18)) }
+        }
         return max(150_000_000, b)
     }
 
@@ -334,6 +420,9 @@ public struct Stitcher: Sendable {
         let minX = b.minX, minY = b.minY, canvasW = b.w, canvasH = b.h
         let rects = b.rects.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
         compositor.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
+        let biggestFp = rects.map { $0.w * $0.h }.max() ?? 0
+        let inMem = compositor.inMemory
+        Self.diag("STAGE compose-planar: canvas=\(canvasW)x\(canvasH) cap=\(canvasCap) biggestFootprintMP=\(biggestFp / 1_000_000) inMemory=\(inMem) avail=\(Self.availMB())MB")
 
         let jobs = (0..<urls.count).map { i in
             OutOfCoreCompositor.WarpJob(footprint: rects[i], index: i, srcW: fullSizes[i].w, srcH: fullSizes[i].h,
@@ -364,9 +453,14 @@ public struct Stitcher: Sendable {
         let canvasBytes = canvasW * canvasH * 8
         var budget = inMemoryBudgetBytes
         #if os(iOS)
-        let avail = Int(os_proc_available_memory())   // remaining before jetsam (iOS only)
-        if avail > 0 { budget = min(budget, Int(Double(avail) * 0.5)) }   // leave headroom for GPU + the rest
+        let constrained = true
+        #else
+        let constrained = Self.availMemoryOverrideMB != nil
         #endif
+        if constrained {
+            let avail = Self.availBytes()   // remaining before jetsam (or test override)
+            if avail > 0 { budget = min(budget, Int(Double(avail) * 0.5)) }   // headroom for GPU + the rest
+        }
         return (fpBytes + canvasBytes) <= budget
     }
 
@@ -427,6 +521,9 @@ public struct Stitcher: Sendable {
         if Double(canvasW) * Double(canvasH) > Double(inputPixels) * 8 { throw PanoError.needMoreImages }
         let rects = b.corners.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
         compositor.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
+        let biggestFpP = rects.map { $0.w * $0.h }.max() ?? 0
+        let inMemP = compositor.inMemory
+        Self.diag("STAGE compose-projection: canvas=\(canvasW)x\(canvasH) biggestFootprintMP=\(biggestFpP / 1_000_000) inMemory=\(inMemP) avail=\(Self.availMB())MB")
 
         // Each source warps directly into the output tiles it overlaps (no scratch).
         let jobs = b.valid.enumerated().map { (n, i) in
