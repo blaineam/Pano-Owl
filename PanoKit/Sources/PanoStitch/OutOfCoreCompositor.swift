@@ -536,6 +536,15 @@ struct OutOfCoreCompositor {
     }
 
     private func encodeRaw(rawURL: URL, width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
+        // Encoding a CGImage realizes the WHOLE canvas (~width·height·(8 raw + ~4 out) bytes).
+        // Above what memory can hold, stream a BigTIFF strip-by-strip instead (peak ≈ one
+        // strip) — this is what lets a gigapixel pano export on a phone without an OOM. The
+        // TIFF goes to the .tiff sibling; the caller uses whichever file exists.
+        if width * height * 12 > Stitcher.availBytes() / 2 {
+            let tiffURL = url.deletingPathExtension().appendingPathExtension("tiff")
+            try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height, bitDepth: bitDepth, to: tiffURL)
+            return
+        }
         guard let provider = CGDataProvider(url: rawURL as CFURL) else { throw CompError.io("provider") }
         try encode(provider: provider, width: width, height: height, to: url, bitDepth: bitDepth)
     }

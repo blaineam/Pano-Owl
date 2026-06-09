@@ -31,8 +31,9 @@ public struct Stitcher: Sendable {
     static func availBytes() -> Int {
         if let o = availMemoryOverrideMB { return o * 1_048_576 }
         // Env override (PANO_AVAIL_MB) lets the automated memory test force a device-like
-        // budget in the Simulator (which otherwise sees the Mac's full RAM).
-        if let s = ProcessInfo.processInfo.environment["PANO_AVAIL_MB"], let mb = Int(s), mb > 0 {
+        // budget in the Simulator (which otherwise sees the Mac's full RAM). Use getenv (live)
+        // not ProcessInfo.environment (snapshotted at launch — ignores per-test setenv).
+        if let c = getenv("PANO_AVAIL_MB"), let mb = Int(String(cString: c)), mb > 0 {
             return mb * 1_048_576
         }
         #if os(iOS)
@@ -92,20 +93,13 @@ public struct Stitcher: Sendable {
     /// legitimately huge pano nor a DIVERGED registration can allocate a canvas/warp the app
     /// can't afford (the out-of-core compositor still streams, but the warp working set and a
     /// possible in-memory canvas scale with this). Desktop keeps the full cap.
-    var effectiveCanvasLongSide: Int {
-        #if os(iOS)
-        let constrained = true
-        #else
-        let constrained = Self.availMemoryOverrideMB != nil   // simulator/test override
-        #endif
-        guard constrained else { return maxCanvasLongSide }
-        let avail = max(Self.availBytes(), 1_000_000_000)
-        // Keep the largest single warp working set (≈ canvasW·canvasH·~8B) within ~⅓ of
-        // headroom → canvasArea ≤ avail/24; long side of a 2:1 canvas = √(2·area).
-        let area = avail / 24
-        let longSide = Int((2.0 * Double(area)).squareRoot())
-        return max(8000, min(maxCanvasLongSide, longSide))
-    }
+    /// Output canvas long-side ceiling. Now that the compositor streams tiles to disk AND the
+    /// encoder streams a BigTIFF strip-by-strip (StreamingTIFF), the canvas size no longer
+    /// bounds RAM — so we allow the full gigapixel range on iOS too. A diverged registration
+    /// can't run away here: the per-projection backstops (canvas ≤ 8× / 24× the input pixels)
+    /// fail those cleanly before compositing. Per-frame warp maps stay modest for real
+    /// many-frame captures (each frame covers a fraction of the canvas).
+    var effectiveCanvasLongSide: Int { maxCanvasLongSide }
     /// Composite entirely in RAM (no scratch temp files, encode straight from memory)
     /// when (footprints + canvas) bytes fit this budget — so a large stitch writes
     /// only the final image and never trips the iOS disk-writes jetsam. Above it, the
@@ -342,15 +336,22 @@ public struct Stitcher: Sendable {
         }
 
         guard canvasW > 0, canvasH > 0 else { throw PanoError.needMoreImages }
-        // composeProjection/composePlanar already streamed the panorama to outURL.
-        if let sphere {
-            try? PanoExporter.injectEquirectGPano(into: outURL, width: canvasW, height: canvasH,
-                                                  sphere: sphere, heading: request.geoTag.headingDegrees)
+        // The compositor emits a streaming BigTIFF (.tiff sibling) when the canvas is too big
+        // to encode in RAM; otherwise it wrote PNG/HEIC to outURL. Use whichever exists.
+        let tiffURL = outURL.deletingPathExtension().appendingPathExtension("tiff")
+        let finalURL = FileManager.default.fileExists(atPath: tiffURL.path) ? tiffURL : outURL
+        // Metadata injection rewrites via CGImageSource/Destination, which would re-realize the
+        // whole image — skip it for the gigapixel TIFF path (it would defeat the streaming).
+        if finalURL == outURL {
+            if let sphere {
+                try? PanoExporter.injectEquirectGPano(into: outURL, width: canvasW, height: canvasH,
+                                                      sphere: sphere, heading: request.geoTag.headingDegrees)
+            }
+            if !request.geoTag.isEmpty { PanoExporter.injectGPS(request.geoTag, into: outURL) }
         }
-        if !request.geoTag.isEmpty { PanoExporter.injectGPS(request.geoTag, into: outURL) }
 
         report(.export, 1.0, "Done")
-        return [PanoResult(outputURL: outURL, pixelWidth: canvasW, pixelHeight: canvasH,
+        return [PanoResult(outputURL: finalURL, pixelWidth: canvasW, pixelHeight: canvasH,
                            bitDepth: request.options.bitDepth, projection: request.options.projection,
                            sourceImageIndices: usedIdx)]
     }

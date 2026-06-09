@@ -1,0 +1,119 @@
+import Foundation
+import PanoTypes
+
+/// Streams a (potentially gigapixel) RGBA16 raw canvas file to an uncompressed **BigTIFF**
+/// without ever holding the full image in memory — peak RAM ≈ one strip (~4 MB). This is the
+/// gigapixel-safe alternative to realizing the whole canvas as one CGImage for PNG/HEIC
+/// (which is what OOM-kills a phone above a few hundred MP). BigTIFF carries 64-bit offsets,
+/// so it has no 4 GB / dimension ceiling, and ImageIO reads it back for previews/Photos.
+enum StreamingTIFF {
+
+    /// `raw16URL` is top-down RGBA, 16-bit little-endian per channel (8 B/px), width×height —
+    /// exactly what `OutOfCoreCompositor` streams to disk. Output is RGBA BigTIFF, 16-bit when
+    /// `bitDepth == .sixteen` else 8-bit (high byte of each channel).
+    static func write(raw16URL: URL, width: Int, height: Int, bitDepth: BitDepth, to outURL: URL) throws {
+        precondition(width > 0 && height > 0)
+        let sixteen = (bitDepth == .sixteen)
+        let sampleBytes = sixteen ? 2 : 1
+        let outRowBytes = width * 4 * sampleBytes
+        let stripRows = max(1, min(height, 4_000_000 / max(outRowBytes, 1)))
+        let nStrips = (height + stripRows - 1) / stripRows
+
+        FileManager.default.createFile(atPath: outURL.path, contents: nil)
+        guard let out = try? FileHandle(forWritingTo: outURL),
+              let inH = try? FileHandle(forReadingFrom: raw16URL) else { throw TIFFError.io }
+        defer { try? out.close(); try? inH.close() }
+
+        // --- BigTIFF header (16 bytes); first-IFD offset patched at the end ---
+        var header = Data()
+        header.appendLE(UInt16(0x4949))   // little-endian
+        header.appendLE(UInt16(43))       // BigTIFF magic
+        header.appendLE(UInt16(8))        // bytesize of offsets
+        header.appendLE(UInt16(0))        // reserved
+        header.appendLE(UInt64(0))        // first IFD offset (patched later)
+        out.write(header)
+
+        // --- stream the strips right after the header ---
+        let inRowBytes = width * 8
+        var stripOffsets = [UInt64](), stripByteCounts = [UInt64]()
+        var pos: UInt64 = 16
+        for s in 0..<nStrips {
+            let r0 = s * stripRows, rows = min(stripRows, height - r0)
+            try inH.seek(toOffset: UInt64(r0 * inRowBytes))
+            let inData = inH.readData(ofLength: rows * inRowBytes)
+            guard inData.count == rows * inRowBytes else { throw TIFFError.io }
+            var outData = Data(count: rows * outRowBytes)
+            outData.withUnsafeMutableBytes { dst in
+                inData.withUnsafeBytes { src in
+                    if sixteen {
+                        dst.copyMemory(from: src)                      // identical RGBA16-LE layout
+                    } else {
+                        let s16 = src.bindMemory(to: UInt16.self)
+                        let d8 = dst.bindMemory(to: UInt8.self)
+                        for i in 0..<(rows * width * 4) { d8[i] = UInt8(truncatingIfNeeded: s16[i] >> 8) }
+                    }
+                }
+            }
+            stripOffsets.append(pos)
+            stripByteCounts.append(UInt64(outData.count))
+            out.write(outData)
+            pos += UInt64(outData.count)
+        }
+
+        // --- IFD (BigTIFF: 8-byte tag count, 20-byte entries, 8-byte next-IFD) ---
+        // External arrays (strip offsets/counts, when >1 strip) are laid out right after the IFD.
+        let bps = UInt16(sixteen ? 16 : 8)
+        let ifdOffset = pos
+        let entries: [(tag: UInt16, type: UInt16, count: UInt64, inline: UInt64?, external: [UInt64]?)] = [
+            (256, 4, 1, UInt64(width), nil),                                   // ImageWidth (LONG)
+            (257, 4, 1, UInt64(height), nil),                                  // ImageLength
+            (258, 3, 4, packShorts4(bps, bps, bps, bps), nil),                 // BitsPerSample (4×SHORT, inline)
+            (259, 3, 1, 1, nil),                                               // Compression = none
+            (262, 3, 1, 2, nil),                                               // Photometric = RGB
+            (273, 16, UInt64(nStrips), nStrips == 1 ? stripOffsets[0] : nil,   // StripOffsets (LONG8)
+             nStrips == 1 ? nil : stripOffsets),
+            (277, 3, 1, 4, nil),                                               // SamplesPerPixel
+            (278, 4, 1, UInt64(stripRows), nil),                               // RowsPerStrip
+            (279, 16, UInt64(nStrips), nStrips == 1 ? stripByteCounts[0] : nil,// StripByteCounts (LONG8)
+             nStrips == 1 ? nil : stripByteCounts),
+            (338, 3, 1, 2, nil),                                               // ExtraSamples = unassociated alpha
+            (339, 3, 4, packShorts4(1, 1, 1, 1), nil),                         // SampleFormat = uint
+        ]
+        // Offsets of the external arrays: after the IFD block (tagCount + entries + nextOffset).
+        let ifdBytes = 8 + entries.count * 20 + 8
+        var extCursor = ifdOffset + UInt64(ifdBytes)
+        var ifd = Data()
+        ifd.appendLE(UInt64(entries.count))
+        var externalBlob = Data()
+        for e in entries {
+            ifd.appendLE(e.tag); ifd.appendLE(e.type); ifd.appendLE(e.count)
+            if let arr = e.external {
+                ifd.appendLE(extCursor)
+                for v in arr { externalBlob.appendLE(v) }
+                extCursor += UInt64(arr.count * 8)
+            } else {
+                ifd.appendLE(e.inline ?? 0)
+            }
+        }
+        ifd.appendLE(UInt64(0))   // next IFD = none
+        ifd.append(externalBlob)
+        out.write(ifd)
+
+        // --- patch the first-IFD offset in the header ---
+        try out.seek(toOffset: 8)
+        var off = ifdOffset.littleEndian
+        out.write(Data(bytes: &off, count: 8))
+    }
+
+    enum TIFFError: Error { case io }
+
+    /// Pack four 16-bit values into one 8-byte little-endian field (BigTIFF inline value).
+    private static func packShorts4(_ a: UInt16, _ b: UInt16, _ c: UInt16, _ d: UInt16) -> UInt64 {
+        UInt64(a) | (UInt64(b) << 16) | (UInt64(c) << 32) | (UInt64(d) << 48)
+    }
+}
+
+private extension Data {
+    mutating func appendLE(_ v: UInt16) { var x = v.littleEndian; Swift.withUnsafeBytes(of: &x) { append(contentsOf: $0) } }
+    mutating func appendLE(_ v: UInt64) { var x = v.littleEndian; Swift.withUnsafeBytes(of: &x) { append(contentsOf: $0) } }
+}
