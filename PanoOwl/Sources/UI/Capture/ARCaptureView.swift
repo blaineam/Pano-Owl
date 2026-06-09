@@ -269,7 +269,12 @@ struct ARCaptureView: View {
                 .navigationTitle("Capture Settings")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSettings = false } } }
-            }.presentationDetents([.medium, .large])
+            }
+            .presentationDetents([.medium, .large])
+            // Quiet the 60 Hz AR frame handler while the sheet is up so its controls
+            // (the mode Picker especially) respond to the first tap.
+            .onAppear { cam.settingsOpen = true }
+            .onDisappear { cam.settingsOpen = false }
         }
     }
 

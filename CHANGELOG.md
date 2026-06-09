@@ -144,6 +144,20 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Canvas sanity, abort placement & responsive mode switch (round 14)
+- **No more absurd over-sized canvases** (e.g. 2100 MP from 19×48 MP frames): a
+  panorama can't hold more real detail than its inputs supplied, so the spherical/
+  cylindrical canvas is now rescaled to ≈ the total input pixels (×1.25 bounding-box
+  slack) when the bundle adjuster's focal drifts high. Genuine gigapixel captures
+  (enough frames × resolution to earn it) are unaffected.
+- **Abort moved to the top-trailing corner** of the stitching screen, and the owl /
+  progress / caption now flow in a stack — nothing overlaps in landscape anymore.
+- **Mode switch really fixed this time**: the AR frame handler was mutating
+  observable state at 60 Hz (Observation notifies even on unchanged values), so the
+  whole view tree — including the Settings sheet — re-rendered every frame and ate
+  the Picker's taps. The handler now goes quiet while the sheet is open, and idle
+  per-frame writes only happen on change.
+
 ### Gigapixel streaming, device-crash fix & capture UX (round 13)
 - **Fixed the deterministic stitch crash on device** (`Index out of range` at the
   start of compositing): the projection warp indexed each frame's warp-map by the

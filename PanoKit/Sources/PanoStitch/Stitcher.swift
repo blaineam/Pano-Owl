@@ -525,13 +525,23 @@ public struct Stitcher: Sendable {
             guard let b2 = boundsPass(scale) else { return nil }
             b = b2; cv = canvas(b.corners)
         }
-        let minX = cv.minX, minY = cv.minY, canvasW = cv.w, canvasH = cv.h
-        // Backstop: a canvas far larger than the total input pixels means registration
-        // diverged (frames flung apart by a bad homography) — fail cleanly so the caller
-        // falls back to another projection / reports it, instead of allocating a bogus
-        // multi-gigapixel canvas and OOM-killing the app. Scales with input, so a genuine
-        // gigapixel pano from many large frames is unaffected.
+        // Detail cap: a panorama can't hold more real detail than its inputs supplied, so a
+        // canvas larger than ~the total input pixels is just upsampling (and, when the bundle
+        // adjuster's focal drifted high within its clamp, it inflates a 19×48 MP capture to a
+        // multi-gigapixel canvas of soft pixels). Scale it back to ≈ input size — the 1.25
+        // slack covers the bounding box of a wavy / non-rectangular capture. A genuine
+        // gigapixel pano (enough frames × resolution to earn it) is unaffected.
         let inputPixels = fullSizes.reduce(0) { $0 + $1.w * $1.h }
+        let areaCap = Double(inputPixels) * 1.25
+        if Double(cv.w) * Double(cv.h) > areaCap {
+            scale *= (areaCap / (Double(cv.w) * Double(cv.h))).squareRoot()
+            Self.diag("STAGE compose-projection: canvas \(cv.w)x\(cv.h) > input \(inputPixels / 1_000_000)MP ×1.25 → focal rescale")
+            guard let b3 = boundsPass(scale) else { return nil }
+            b = b3; cv = canvas(b.corners)
+        }
+        let minX = cv.minX, minY = cv.minY, canvasW = cv.w, canvasH = cv.h
+        // Backstop (kept for safety): far larger than the inputs even after the rescale means
+        // registration truly diverged — fail cleanly rather than composing a bogus canvas.
         if Double(canvasW) * Double(canvasH) > Double(inputPixels) * 8 { throw PanoError.needMoreImages }
         let rects = b.corners.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
         compositor.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)

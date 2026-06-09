@@ -241,22 +241,23 @@ struct StitchView: View {
     // MARK: - Progress / result / failure
 
     private func progressView(stage: String, fraction: Double) -> some View {
-        // Owl + progress centred; Abort pinned to the bottom of the SCREEN so it never
-        // collides with the animation or the status text.
-        ZStack(alignment: .bottom) {
-            OwlProgressView(fraction: fraction, stage: stage)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            VStack(spacing: 16) {
+        // Owl + progress + caption flow in a VStack (no overlay → nothing to collide with in
+        // landscape); Abort sits in the top-trailing corner, clear of the centred content.
+        ZStack(alignment: .topTrailing) {
+            VStack(spacing: 12) {
+                OwlProgressView(fraction: fraction, stage: stage)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Text("A large panorama can take a few minutes — take a break,\nPano Owl’s doing the heavy lifting.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Button(role: .destructive) { model.cancelStitch() } label: {
-                    Label("Abort Stitch", systemImage: "xmark.circle.fill")
-                        .padding(.vertical, 10).padding(.horizontal, 22)
-                }
-                .buttonStyle(.borderedProminent).tint(.red)
+                    .padding(.bottom, 16)
             }
-            .padding(.bottom, 28)
+            Button(role: .destructive) { model.cancelStitch() } label: {
+                Label("Abort", systemImage: "xmark.circle.fill")
+                    .padding(.vertical, 8).padding(.horizontal, 14)
+            }
+            .buttonStyle(.borderedProminent).tint(.red)
+            .padding(.top, 8).padding(.trailing, 16)
         }
     }
 

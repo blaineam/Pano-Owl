@@ -35,6 +35,9 @@ final class ARCaptureController: NSObject {
     var trackingNormal = false
     /// Tap the shutter to anchor the start cell; the guide + auto-capture begin after.
     var started = false
+    /// True while the Settings sheet is presented — the per-frame handler goes quiet so the
+    /// sheet's controls (mode Picker etc.) aren't starved by 60 Hz observable churn.
+    var settingsOpen = false
     var statusText = "Move the phone slowly to start tracking"
     var captures: [ARCapturedFrame] = []
     var capturedURLs: [URL] { captures.map(\.url) }
@@ -446,6 +449,11 @@ final class ARCaptureController: NSObject {
     // MARK: - Per-frame update (ARSessionDelegate, on main)
 
     private func handle(_ frame: ARFrame) {
+        // While the Settings sheet is up, skip the per-frame work entirely. Every mutation of
+        // an @Observable property notifies even when the value is unchanged, so the 60 Hz
+        // frame handler was re-rendering the whole view tree (sheet included) every frame and
+        // starving the Picker's taps — the "mode takes many taps to switch" bug.
+        if settingsOpen { return }
         // Until the user starts, track the live orientation so the grid (and projected dots)
         // match how they're holding the phone; rebuild the plan when it flips. Once started,
         // captureOrientation is frozen so the cell spacing doesn't shift mid-capture.
@@ -466,13 +474,19 @@ final class ARCaptureController: NSObject {
         if cooldown > 0 { cooldown -= 1 }
 
         guard started else {
+            let idle: String
             if captureMode == .planar {
-                statusText = trackingNormal ? "Point at the surface, then tap the shutter to start"
-                                            : "Move the phone slowly to detect the surface"
+                idle = trackingNormal ? "Point at the surface, then tap the shutter to start"
+                                      : "Move the phone slowly to detect the surface"
             } else {
-                statusText = trackingNormal ? "Tap the shutter to start" : "Move the phone slowly to start tracking"
+                idle = trackingNormal ? "Tap the shutter to start" : "Move the phone slowly to start tracking"
             }
-            activeRing = nil; frontierPoints = []; capturedPoints = []
+            // Only write on change — identical re-assignments still notify Observation and
+            // would re-render the HUD every frame while idle.
+            if statusText != idle { statusText = idle }
+            if activeRing != nil { activeRing = nil }
+            if !frontierPoints.isEmpty { frontierPoints = [] }
+            if !capturedPoints.isEmpty { capturedPoints = [] }
             return
         }
         // Periodically snapshot the world map + state so a relaunch can resume here.
