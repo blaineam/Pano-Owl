@@ -14,6 +14,7 @@ struct ARCaptureView: View {
     let isActive: Bool
     @Environment(CaptureHandoff.self) private var handoff
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.panoEngine) private var engine
     @State private var cam = ARCaptureController()
     @State private var showSettings = false
 
@@ -48,6 +49,15 @@ struct ARCaptureView: View {
             .navigationTitle("Capture")
             .navigationBarTitleDisplayMode(.inline)
             .keepAwake(cam.running && isActive)
+            .task {
+                // Give the controller a way to fuse an HDR bracket using the engine.
+                cam.fuseBracket = { urls in
+                    let dir = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("hdr-\(UUID().uuidString)", isDirectory: true)
+                    return try? await engine.fuseExposures(urls.map { PanoSourceImage(url: $0) },
+                                                           outputDirectory: dir, bitDepth: .eight).outputURL
+                }
+            }
             .onChange(of: isActive, initial: true) { _, active in
                 if active { cam.start() } else { cam.persistSession(); cam.stop() }
             }
@@ -252,6 +262,9 @@ struct ARCaptureView: View {
                         }
                         Toggle("Auto-capture on target", isOn: $cam.autoCapture)
                         Toggle("Lock focus & exposure", isOn: $cam.settingsLocked)
+                        Picker("HDR", selection: $cam.hdrMode) {
+                            ForEach(HDRBracket.allCases) { Text($0.rawValue).tag($0) }
+                        }
                     }
                     if !cam.captures.isEmpty {
                         Section("Captured frames (\(cam.captures.count))") {
@@ -288,6 +301,17 @@ struct ARCaptureView: View {
 
     /// Pro Rig Guide config: external lens focal length + sensor format → grid spacing.
     @ViewBuilder private var guideConfigSection: some View {
+        Section {
+            Picker("Rig style", selection: Binding(get: { cam.guidePlanar },
+                                                   set: { cam.setGuidePlanar($0) })) {
+                Text("Pivot").tag(false)
+                Text("Planar").tag(true)
+            }.pickerStyle(.segmented)
+        } footer: {
+            Text(cam.guidePlanar
+                 ? "Slide the rig along a flat surface (artwork, façade) — cells space to your lens at the anchored distance."
+                 : "Pan / tilt in place around the rig's no-parallax point.")
+        }
         Section("Lens") {
             Stepper(value: Binding(get: { cam.guideFocalMM },
                                    set: { cam.guideFocalMM = $0; cam.rebuildGuidePlan() }),

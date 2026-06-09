@@ -16,6 +16,25 @@ struct PhotoResolutionOption: Identifiable, Hashable {
     var label: String { "\(Int(megapixels)) MP" }
 }
 
+// MARK: - HDR bracket (pivot / planar capture)
+
+/// Per-cell HDR bracketing: each capture takes a 3-shot exposure bracket and fuses it into
+/// one well-exposed frame before stitching. Named for the total dynamic-range span.
+enum HDRBracket: String, CaseIterable, Identifiable {
+    case off    = "Off"
+    case stops3 = "3-stop"
+    case stops5 = "5-stop"
+    var id: String { rawValue }
+    /// Exposure biases (EV) of the bracket.
+    var biases: [Float] {
+        switch self {
+        case .off:    return []
+        case .stops3: return [-1.5, 0, 1.5]
+        case .stops5: return [-2.5, 0, 2.5]
+        }
+    }
+}
+
 // MARK: - Sensor format + field of view (pro Rig Guide mode)
 
 /// Physical sensor format for the pro "Rig Guide" mode. Focal length alone can't define a

@@ -75,10 +75,22 @@ final class ARCaptureController: NSObject {
     }
     var captureMode: Mode = .pivot
     var isGuide: Bool { captureMode == .guide }
+    /// Rig Guide style: false = pivot (pan/tilt sphere grid), true = planar (slide along a
+    /// flat surface — artwork repro, façades). Planar guide reuses the plane anchor + grid.
+    var guidePlanar = false
+    /// True when the active mode lays cells out on a plane (Planar, or planar Rig Guide).
+    var usesPlane: Bool { captureMode == .planar || (isGuide && guidePlanar) }
 
     // MARK: Still resolution (12 / 24 / 48 MP …) — operator-selectable, default = max.
     var photoResolutions: [PhotoResolutionOption] = []
     var selectedResolution: PhotoResolutionOption?
+
+    // MARK: HDR bracketing (pivot / planar) — fuse a 3-shot bracket per cell.
+    var hdrMode: HDRBracket = .off
+    /// Injected by the hosting view (which owns the engine): fuses bracket frames → 1 HDR frame.
+    var fuseBracket: (@MainActor ([URL]) async -> URL?)?
+    /// True when the current lens/output can take a real exposure bracket.
+    var hdrAvailable: Bool { avcam.supportsBracketing }
 
     // MARK: Rig Guide config (pro mode) — custom lens FOV drives the grid spacing.
     var guideFocalMM: Double = 35
@@ -157,6 +169,12 @@ final class ARCaptureController: NSObject {
         config.worldAlignment = .gravity            // +Y = up, so pitch is gravity-referenced
         config.isAutoFocusEnabled = true            // continuous AF — never gets stuck
         config.planeDetection = [.horizontal, .vertical]   // for Planar mode's surface raycast
+        // LiDAR depth backs up the raycast: ARKit never estimates ceiling planes and is
+        // unreliable on plain walls, so Planar mode anchors from the measured depth at the
+        // screen centre when the raycast comes up empty — any of the 6 directions works.
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+            config.frameSemantics.insert(.sceneDepth)
+        }
         // Keep the LIVE video stream at a standard (≈4K) format so the camera daemon's
         // continuous buffers stay small — the recommended high-res VIDEO format streamed
         // ~48MP buffers and jetsam-killed the app. High resolution comes instead from
@@ -281,14 +299,14 @@ final class ARCaptureController: NSObject {
     /// First tap: anchor the world frame here and capture the start cell.
     func startCapture() {
         guard let frame = session.currentFrame, !started, trackingNormal else { return }
-        if captureMode == .planar {
+        if usesPlane {
             guard setupPlane(frame) else {
                 statusText = "No surface yet — move a little so it can be detected."; return
             }
             started = true
             PendingCaptureStore.clear()
             let centreID = (planarCols / 2) * guidance.plan.columns + (planarCols / 2)
-            if let c = target(centreID) { capture(cell: c) }
+            if let c = target(centreID) { capture(cell: c) }   // guide → checks the cell off
             return
         }
         started = true
@@ -387,6 +405,13 @@ final class ARCaptureController: NSObject {
         Task { @MainActor in self.reset() }
     }
 
+    /// Switch the Rig Guide between pivot (sphere grid) and planar (surface grid) styles.
+    func setGuidePlanar(_ on: Bool) {
+        guard on != guidePlanar else { return }
+        guidePlanar = on
+        Task { @MainActor in self.reset() }   // rebuild the plan for the new style, off the tap path
+    }
+
     /// Re-space the Rig Guide grid after a focal / sensor / overlap / orientation change —
     /// rebuilds on the next frame (clears any in-progress check-offs since the grid moves).
     func rebuildGuidePlan() {
@@ -408,7 +433,7 @@ final class ARCaptureController: NSObject {
     /// World position of a grid cell. Pivot: a point on the sphere around you. Planar: a
     /// point on the detected surface, laid out on the plane's U/V axes from the anchor.
     private func cellWorldPos(_ cell: CapturePlan.Target) -> simd_float3 {
-        if captureMode == .planar {
+        if usesPlane {
             let cols = guidance.plan.columns
             let c = cell.id % cols, r = cell.id / cols
             let du = Float(c - planarCols / 2) * planeSpacing
@@ -418,15 +443,38 @@ final class ARCaptureController: NSObject {
         return centerPos + worldDir(yaw: cell.yawDegrees, pitch: cell.pitchDegrees) * radius
     }
 
-    /// On the first planar capture, raycast the surface the camera is pointed at to set
+    /// Measured depth (metres) at the centre of the LiDAR depth map, if available.
+    private func centreSceneDepth(_ frame: ARFrame) -> Float? {
+        guard let depth = (frame.smoothedSceneDepth ?? frame.sceneDepth)?.depthMap,
+              CVPixelBufferGetPixelFormatType(depth) == kCVPixelFormatType_DepthFloat32 else { return nil }
+        CVPixelBufferLockBaseAddress(depth, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depth, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(depth) else { return nil }
+        let w = CVPixelBufferGetWidth(depth), h = CVPixelBufferGetHeight(depth)
+        let stride = CVPixelBufferGetBytesPerRow(depth)
+        let row = base.advanced(by: (h / 2) * stride).assumingMemoryBound(to: Float32.self)
+        let d = row[w / 2]
+        return d.isFinite && d > 0.05 && d < 20 ? d : nil
+    }
+
+    /// On the first planar capture, anchor the surface the camera is pointed at to set
     /// the plane frame (origin, normal, in-plane U/V axes) and the metric cell spacing
-    /// from the lens FOV × distance. Returns false if no surface was found.
+    /// from the lens FOV × distance. Tries, in order: an ARKit plane raycast (floors,
+    /// tables, textured walls), the LiDAR depth at the screen centre (ceilings, plain
+    /// walls — ARKit never estimates ceiling planes), then a fixed 0.6 m fallback, so a
+    /// surface in ANY of the 6 directions can be captured. Returns false only pre-tracking.
     private func setupPlane(_ frame: ARFrame) -> Bool {
         let centre = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
-        let query = frame.raycastQuery(from: centre, allowing: .estimatedPlane, alignment: .any)
-        guard let hit = session.raycast(query).first else { return false }
-        let hitPos = simd_make_float3(hit.worldTransform.columns.3)
         let camPos = position(of: frame)
+        let hitPos: simd_float3
+        let query = frame.raycastQuery(from: centre, allowing: .estimatedPlane, alignment: .any)
+        if let hit = session.raycast(query).first {
+            hitPos = simd_make_float3(hit.worldTransform.columns.3)
+        } else if let d = centreSceneDepth(frame) {
+            hitPos = camPos + forward(of: frame) * d
+        } else {
+            hitPos = camPos + forward(of: frame) * 0.6
+        }
         planeDistance = max(0.1, simd_distance(hitPos, camPos))
         planeOrigin = hitPos
         // Normal points back toward the camera (we only need it to build in-plane axes).
@@ -438,10 +486,19 @@ final class ARCaptureController: NSObject {
         }
         planeU = simd_normalize(u)
         planeV = simd_normalize(simd_cross(planeNormal, planeU))
-        // Footprint on the surface = 2·d·tan(fov/2); space cells with ~50% overlap.
-        let hfovRad = 2 * atan(Float(frame.camera.imageResolution.width) / (2 * frame.camera.intrinsics.columns.0.x))
+        // Footprint on the surface = 2·d·tan(fov/2). Phone capture spaces cells with ~50%
+        // overlap; the planar Rig Guide uses the operator's EXTERNAL lens FOV (the rig's
+        // camera does the shooting) and the configured overlap.
+        let hfovRad: Float
+        var overlapKeep: Float = 0.5
+        if isGuide {
+            hfovRad = Float(min(guideFOV.h, guideFOV.v) * .pi / 180)
+            overlapKeep = Float(max(0.2, 1 - guideOverlap))
+        } else {
+            hfovRad = 2 * atan(Float(frame.camera.imageResolution.width) / (2 * frame.camera.intrinsics.columns.0.x))
+        }
         let footprint = 2 * planeDistance * tan(hfovRad / 2)
-        planeSpacing = max(0.03, footprint * 0.5)
+        planeSpacing = max(0.03, footprint * overlapKeep)
         planeReady = true
         return true
     }
@@ -493,7 +550,7 @@ final class ARCaptureController: NSObject {
         worldSaveCounter += 1
         if !captures.isEmpty, worldSaveCounter % 180 == 0 { persistSession() }
 
-        if captureMode == .planar { handlePlanar(frame); return }
+        if usesPlane { handlePlanar(frame); return }
 
         // Project captured frames + frontier dots; pick the active (nearest) frontier.
         capturedPoints = captures.compactMap { f in
@@ -566,6 +623,10 @@ final class ARCaptureController: NSObject {
         capturedPoints = captures.compactMap { f in
             target(f.cellID).flatMap { project(cellWorldPos($0), frame: frame) }.map { (f, $0) }
         }
+        // Planar Rig Guide keeps no frames — project its checked-off cells for green dots.
+        guideCapturedPoints = isGuide ? guideCells.compactMap { g in
+            target(g.id).flatMap { project(cellWorldPos($0), frame: frame) }.map { (g.id, $0) }
+        } : []
         let frontier = guidance.frontierTargets()
         let nearest = frontier.min { screenDist($0) < screenDist($1) }
         var activeID = aimTargetID
@@ -588,9 +649,11 @@ final class ARCaptureController: NSObject {
             onTargetFrames = onTargetNow ? onTargetFrames + 1 : 0
             suggestManualShutter = onTargetNow && !steady && cooldown == 0 && onTargetFrames > 45
             statusText = tooClose ? "Too close — back away from the surface"
-                : onTargetNow ? (steady ? "Hold steady…" : "Slow down to lock")
+                : onTargetNow ? (isGuide ? "On target — shoot your camera, then tap ✓"
+                                         : (steady ? "Hold steady…" : "Slow down to lock"))
                 : "Slide over a purple dot"
-            if onTargetNow, steady, autoCapture, cooldown == 0, !capturing { capture(cell: cell) }
+            // Guide never auto-fires — the operator confirms each rig shot manually.
+            if onTargetNow, steady, autoCapture, cooldown == 0, !capturing, !isGuide { capture(cell: cell) }
         } else {
             onTargetNow = false; activeRing = nil; suggestManualShutter = false
             statusText = frontier.isEmpty ? "Tap Stitch when done" : "Slide over a purple dot"
@@ -598,8 +661,10 @@ final class ARCaptureController: NSObject {
     }
 
     private func buildPlan(from frame: ARFrame) {
-        if captureMode == .planar {
+        if usesPlane {
             // A large centred metric grid; cells map to surface positions in cellWorldPos.
+            // Used by Planar mode AND the planar Rig Guide (whose spacing comes from the
+            // external lens FOV in setupPlane).
             guidance = CaptureGuidance(plan: CapturePlan(planarGrid: planarCols, rows: planarCols))
             return
         }
@@ -658,17 +723,20 @@ final class ARCaptureController: NSObject {
     }
 
     /// Populate the still-resolution choices (12 / 24 / 48 MP …) from the back wide camera;
-    /// default to the maximum. Safe to call repeatedly.
+    /// default to the maximum. Unions across ALL the device's formats — no single format
+    /// lists every dimension (on some devices the 48 MP format omits 24 MP, which lives on
+    /// other formats); CameraSession picks a matching format at capture time.
     func loadPhotoResolutions() {
         guard photoResolutions.isEmpty else { return }
         guard #available(iOS 16.0, *),
               let dev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else { return }
-        func maxArea(_ f: AVCaptureDevice.Format) -> Int {
-            f.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }.max() ?? 0
+        // Only true photo sizes (4:3, ≥ 10 MP) — video formats also list small dimensions.
+        let dims = dev.formats.flatMap(\.supportedMaxPhotoDimensions).filter {
+            Int($0.width) * Int($0.height) >= 10_000_000
+                && abs(Double($0.width) / Double($0.height) - 4.0 / 3.0) < 0.05
         }
-        let fmt = dev.formats.max(by: { maxArea($0) < maxArea($1) }) ?? dev.activeFormat
         var seen = Set<Int>(); var opts: [PhotoResolutionOption] = []
-        for d in fmt.supportedMaxPhotoDimensions.sorted(by: { Int($0.width) * Int($0.height) > Int($1.width) * Int($1.height) }) {
+        for d in dims.sorted(by: { Int($0.width) * Int($0.height) > Int($1.width) * Int($1.height) }) {
             let o = PhotoResolutionOption(width: Int(d.width), height: Int(d.height))
             if seen.insert(Int(o.megapixels.rounded())).inserted { opts.append(o) }
         }
@@ -730,10 +798,39 @@ final class ARCaptureController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
             guard let self else { return }
             if self.settingsLocked { self.avcam.lockForPanorama() }   // lock focus/exposure/WB
-            self.avcam.capture(targetID: cellID) { [weak self] data, _ in
-                Task { @MainActor in self?.finishHybridCapture(data: data, cellID: cellID, yaw: yaw, pitch: pitch) }
+            if self.hdrMode != .off, self.avcam.supportsBracketing, self.fuseBracket != nil {
+                self.avcam.captureBracket(targetID: cellID, biases: self.hdrMode.biases) { [weak self] datas, _ in
+                    Task { @MainActor in await self?.finishBracketCapture(datas: datas, cellID: cellID, yaw: yaw, pitch: pitch) }
+                }
+            } else {
+                self.avcam.capture(targetID: cellID) { [weak self] data, _ in
+                    Task { @MainActor in self?.finishHybridCapture(data: data, cellID: cellID, yaw: yaw, pitch: pitch) }
+                }
             }
         }
+    }
+
+    /// HDR path: fuse the exposure bracket into one frame, then continue the normal flow.
+    /// The camera is released first so the Metal fuse doesn't stack on the capture session.
+    private func finishBracketCapture(datas: [Data], cellID: Int, yaw: Double, pitch: Double) async {
+        guard datas.count >= 2, let fuse = fuseBracket else {
+            finishHybridCapture(data: datas.first, cellID: cellID, yaw: yaw, pitch: pitch); return
+        }
+        avcam.stop()
+        statusText = "Fusing HDR…"
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bracket-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var urls: [URL] = []
+        for (i, d) in datas.enumerated() {
+            let u = dir.appendingPathComponent("ev\(i).heic")
+            if (try? d.write(to: u)) != nil { urls.append(u) }
+        }
+        let fused = urls.count >= 2 ? await fuse(urls) : nil
+        // Fall back to the middle (0 EV) frame if the fuse fails — never lose the cell.
+        let data = fused.flatMap { try? Data(contentsOf: $0) } ?? datas[datas.count / 2]
+        finishHybridCapture(data: data, cellID: cellID, yaw: yaw, pitch: pitch)
     }
 
     private func finishHybridCapture(data: Data?, cellID: Int, yaw: Double, pitch: Double) {

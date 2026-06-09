@@ -144,6 +144,25 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### All-direction planar, planar Rig Guide, HDR brackets & 24 MP (round 15)
+- **Planar mode anchors on surfaces in all 6 directions.** It relied on an ARKit
+  plane raycast, which never detects ceilings and is unreliable on plain walls —
+  effectively floor-only. Now it falls back to the LiDAR depth at the screen
+  centre (plane ⟂ the view ray), then a fixed distance, so walls, floor, and
+  ceiling all work.
+- **Rig Guide gains a Planar style** (Pivot / Planar picker in its settings):
+  slide the rig along a flat surface — artwork repro, façades — with cells spaced
+  from the *external* lens FOV at the anchored distance and your configured
+  overlap. Check-off flow unchanged (the phone still takes no photos).
+- **HDR bracket capture** for Pivot / Planar: Off / 3-stop (±1.5 EV) / 5-stop
+  (±2.5 EV). Each cell takes a 3-shot exposure bracket and fuses it on-device
+  into one well-exposed frame before stitching; falls back to the 0 EV frame if
+  the fuse fails.
+- **24 MP is now offered on devices that support it** (e.g. iPhone 17 Pro Max):
+  the resolution list unioned across ALL camera formats instead of only the
+  48 MP format (which omits 5712×4284), and capture switches to a format that
+  actually supports the chosen size.
+
 ### Canvas sanity, abort placement & responsive mode switch (round 14)
 - **No more absurd over-sized canvases** (e.g. 2100 MP from 19×48 MP frames): a
   panorama can't hold more real detail than its inputs supplied, so the spherical/

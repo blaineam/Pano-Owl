@@ -21,15 +21,15 @@ final class CameraSession: NSObject, @unchecked Sendable {
     /// `photoOutput.maxPhotoDimensions` per shot so the user can pick e.g. 12/24/48 MP.
     private var preferredDimension: (w: Int, h: Int)?
 
-    /// Still resolutions the current 48MP-capable format can produce, largest first —
-    /// for a capture-menu picker (12/24/48 MP …).
+    /// Still resolutions this camera can produce, largest first — for a capture-menu
+    /// picker (12/24/48 MP …). Unions across ALL formats (no single format lists every
+    /// size); applyMaxPhotoDimensions switches format to honour the choice.
     func availablePhotoResolutions() -> [(w: Int, h: Int)] {
         guard #available(iOS 16.0, *) else { return [] }
-        func maxArea(_ f: AVCaptureDevice.Format) -> Int {
-            f.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }.max() ?? 0
-        }
-        let fmt = device?.formats.max(by: { maxArea($0) < maxArea($1) }) ?? device?.activeFormat
-        let dims = (fmt?.supportedMaxPhotoDimensions ?? []).map { (w: Int($0.width), h: Int($0.height)) }
+        let dims = (device?.formats ?? []).flatMap(\.supportedMaxPhotoDimensions)
+            .filter { Int($0.width) * Int($0.height) >= 10_000_000
+                && abs(Double($0.width) / Double($0.height) - 4.0 / 3.0) < 0.05 }
+            .map { (w: Int($0.width), h: Int($0.height)) }
         // De-dup by megapixel bucket and sort high→low.
         var seen = Set<Int>(); var out: [(w: Int, h: Int)] = []
         for d in dims.sorted(by: { $0.w * $0.h > $1.w * $1.h }) {
@@ -83,23 +83,35 @@ final class CameraSession: NSObject, @unchecked Sendable {
         }
     }
 
-    /// Capture at the active format's maximum still resolution (up to 48MP on Pro
-    /// devices) so the stitched panorama keeps every available pixel.
+    /// Capture at the operator's chosen still resolution (or the sensor maximum) — and
+    /// switch to a device FORMAT that actually supports that dimension. No single format
+    /// lists every size (on some devices the 48 MP format omits 24 MP, which lives on other
+    /// formats), so honouring e.g. 24 MP means changing format, not just maxPhotoDimensions.
     private func applyMaxPhotoDimensions() {
         guard #available(iOS 16.0, *), let dev = device else { return }
         func maxArea(_ f: AVCaptureDevice.Format) -> Int {
             f.supportedMaxPhotoDimensions.map { Int($0.width) * Int($0.height) }.max() ?? 0
         }
-        // Switch to the device format with the highest still resolution (48MP on Pro
-        // sensors) — the default/binned format caps photos at ~12MP.
-        if let best = dev.formats.max(by: { maxArea($0) < maxArea($1) }),
-           maxArea(best) > maxArea(dev.activeFormat),
-           (try? dev.lockForConfiguration()) != nil {
-            dev.activeFormat = best
+        func supports(_ f: AVCaptureDevice.Format, _ pref: (w: Int, h: Int)) -> Bool {
+            f.supportedMaxPhotoDimensions.contains { Int($0.width) == pref.w && Int($0.height) == pref.h }
+        }
+        // Among the formats that can produce the preferred dimension, take the most capable
+        // (highest max still). With no preference, the format with the sensor maximum — the
+        // default/binned format caps photos at ~12MP.
+        let want: AVCaptureDevice.Format?
+        if let pref = preferredDimension {
+            let candidates = dev.formats.filter { supports($0, pref) }
+            want = candidates.contains(where: { $0 === dev.activeFormat }) ? nil
+                 : candidates.max(by: { maxArea($0) < maxArea($1) })
+        } else {
+            want = dev.formats.max(by: { maxArea($0) < maxArea($1) })
+        }
+        if let want, want !== dev.activeFormat, (try? dev.lockForConfiguration()) != nil {
+            dev.activeFormat = want
             dev.unlockForConfiguration()
         }
         let supported = dev.activeFormat.supportedMaxPhotoDimensions
-        // Honour the operator's chosen resolution if it's supported; else use the maximum.
+        // Honour the operator's chosen resolution if the active format supports it; else max.
         if let pref = preferredDimension,
            let match = supported.first(where: { Int($0.width) == pref.w && Int($0.height) == pref.h }) {
             photoOutput.maxPhotoDimensions = match
