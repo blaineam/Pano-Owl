@@ -378,7 +378,7 @@ public struct Stitcher: Sendable {
         // intentionally tiny so big panos stream out-of-core) — undersizing the cache only
         // costs reload speed, not correctness, but starving it would thrash. Bounded by live
         // headroom so the two caches together can't push the app toward a jetsam.
-        var b = 500_000_000
+        var b = 350_000_000
         #if os(iOS)
         let constrained = true
         #else
@@ -386,7 +386,7 @@ public struct Stitcher: Sendable {
         #endif
         if constrained {
             let avail = Self.availBytes()
-            if avail > 0 { b = min(b, Int(Double(avail) * 0.18)) }
+            if avail > 0 { b = min(b, Int(Double(avail) * 0.12)) }
         }
         return max(150_000_000, b)
     }
@@ -537,10 +537,10 @@ public struct Stitcher: Sendable {
             self.applyExposure(f.texture, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, ctx: ctx)
             return (f.texture, f.width, f.height)
         }
-        let loadMap: (Int) -> (x: [Float], y: [Float])? = { idx in
+        let loadMap: (Int) -> (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int)? = { idx in
             guard let m = try? CVBackend.buildWarpMaps(cameras: [fullCameras[idx]], sizes: [fullSizes[idx]],
                                                        projection: proj, scale: finalScale).first, m.valid else { return nil }
-            return (m.xmap, m.ymap)
+            return (m.xmap, m.ymap, m.mapW, m.mapH, m.cornerX - minX, m.cornerY - minY)
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,

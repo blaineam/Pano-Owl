@@ -60,7 +60,7 @@ struct OutOfCoreCompositor {
     func compositeStreaming(jobs: [WarpJob], canvasW: Int, canvasH: Int, bitDepth: BitDepth,
                             textureBudget: Int, mapBudget: Int, multiBand: Bool = false, deghost: Bool = false,
                             loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)?,
-                            loadMap: ((Int) -> (x: [Float], y: [Float])?)?,
+                            loadMap: ((Int) -> (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int)?)?,
                             report: (Double) -> Void,
                             to outputURL: URL) throws -> (w: Int, h: Int) {
         let outRowBytes = canvasW * 8
@@ -98,17 +98,17 @@ struct OutOfCoreCompositor {
             }
             return (l.texture, l.width, l.height)
         }
-        var mapCache: [Int: (x: [Float], y: [Float], bytes: Int)] = [:]
+        var mapCache: [Int: (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int, bytes: Int)] = [:]
         var mapOrder: [Int] = [], mapBytes = 0
-        func map(_ i: Int) -> (x: [Float], y: [Float])? {
-            if let e = mapCache[i] { mapOrder.removeAll { $0 == i }; mapOrder.append(i); return (e.x, e.y) }
+        func map(_ i: Int) -> (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int)? {
+            if let e = mapCache[i] { mapOrder.removeAll { $0 == i }; mapOrder.append(i); return (e.x, e.y, e.w, e.h, e.cx, e.cy) }
             guard let m = loadMap?(i) else { return nil }
             let bytes = m.x.count * 8
-            mapCache[i] = (m.x, m.y, bytes); mapOrder.append(i); mapBytes += bytes
+            mapCache[i] = (m.x, m.y, m.w, m.h, m.cx, m.cy, bytes); mapOrder.append(i); mapBytes += bytes
             while mapBytes > mapBudget, mapOrder.count > 1, let old = mapOrder.first {
                 mapOrder.removeFirst(); if let e = mapCache.removeValue(forKey: old) { mapBytes -= e.bytes }
             }
-            return (m.x, m.y)
+            return (m.x, m.y, m.w, m.h, m.cx, m.cy)
         }
 
         // Column-major tile order: a source loaded for an x-band is reused down its
@@ -157,13 +157,18 @@ struct OutOfCoreCompositor {
                                 enc.setBytes(&p, length: MemoryLayout<WarpHomographyParams>.stride, index: 0)
                                 ctx.dispatch2D(enc, pipeline: warpColorH, width: pw, height: ph); enc.endEncoding()
                             } else {
-                                guard let (mx, my) = map(job.index) else { continue }
-                                let fp = job.footprint
+                                guard let (mx, my, mw, mh, mcx, mcy) = map(job.index) else { continue }
+                                // Index the map by ITS OWN rect (corner + dims) — NOT the job's
+                                // footprint. The footprint comes from warpRoi (border-sampled)
+                                // while the map comes from buildMaps (full-sampled); for spherical
+                                // warps those ROIs can differ, so using the footprint stride here
+                                // overruns the map array (the "Index out of range" crash) AND reads
+                                // shifted rows. The map's own dims are authoritative.
                                 var xs = [Float](repeating: -1, count: pw * ph), ys = [Float](repeating: -1, count: pw * ph)
-                                for ry in 0..<ph { let fy = (py0 + ry) - fp.y
-                                    if fy >= 0, fy < fp.h { let srow = fy * fp.w, drow = ry * pw
-                                        for rx in 0..<pw { let fx = (px0 + rx) - fp.x
-                                            if fx >= 0, fx < fp.w { xs[drow + rx] = mx[srow + fx]; ys[drow + rx] = my[srow + fx] } } } }
+                                for ry in 0..<ph { let fy = (py0 + ry) - mcy
+                                    if fy >= 0, fy < mh { let srow = fy * mw, drow = ry * pw
+                                        for rx in 0..<pw { let fx = (px0 + rx) - mcx
+                                            if fx >= 0, fx < mw { xs[drow + rx] = mx[srow + fx]; ys[drow + rx] = my[srow + fx] } } } }
                                 guard let xt = floatTexture(xs, width: pw, height: ph),
                                       let yt = floatTexture(ys, width: pw, height: ph),
                                       let enc = cmd.makeComputeCommandEncoder() else { continue }
@@ -215,13 +220,15 @@ struct OutOfCoreCompositor {
                             enc.setBytes(&p, length: MemoryLayout<WarpHomographyParams>.stride, index: 0)
                             ctx.dispatch2D(enc, pipeline: warpH, width: tw, height: th); enc.endEncoding()
                         } else {
-                            let fp = job.footprint
-                            let ix = max(tx, fp.x), iy = max(ty, fp.y)
-                            let iw = min(tx + tw, fp.x + fp.w) - ix, ih = min(ty + th, fp.y + fp.h) - iy
-                            guard iw > 0, ih > 0, let (mx, my) = map(job.index) else { continue }
-                            let offX = ix - fp.x, offY = iy - fp.y
+                            guard let (mx, my, mw, mh, mcx, mcy) = map(job.index) else { continue }
+                            // Index by the map's OWN rect (buildMaps), not job.footprint (warpRoi):
+                            // those ROIs differ for spherical warps → array overrun + row shift.
+                            let ix = max(tx, mcx), iy = max(ty, mcy)
+                            let iw = min(tx + tw, mcx + mw) - ix, ih = min(ty + th, mcy + mh) - iy
+                            guard iw > 0, ih > 0 else { continue }
+                            let offX = ix - mcx, offY = iy - mcy
                             var xs = [Float](repeating: -1, count: iw * ih), ys = [Float](repeating: -1, count: iw * ih)
-                            for ry in 0..<ih { let s = (offY + ry) * fp.w + offX, d = ry * iw
+                            for ry in 0..<ih { let s = (offY + ry) * mw + offX, d = ry * iw
                                 for rx in 0..<iw { xs[d + rx] = mx[s + rx]; ys[d + rx] = my[s + rx] } }
                             guard let xt = floatTexture(xs, width: iw, height: ih),
                                   let yt = floatTexture(ys, width: iw, height: ih),

@@ -39,3 +39,4 @@ PanoKit/Sources/CVBridge/cv_headers/
 CVPrebuilt/.work/
 CVPrebuilt/_build/
 CVPrebuilt/build.log
+PanoOwlTests/Resources/Kitchen/

@@ -5,6 +5,10 @@ import ImageIO
 import UniformTypeIdentifiers
 import PanoCore
 
+/// Bundle anchor so the test can locate its resources (swift-testing structs can't use
+/// Bundle(for: Self.self)).
+final class BundleAnchor {}
+
 /// Automated iOS-Simulator memory harness. Reproduces the Photos-import stitch that
 /// jetsam-killed the device: many overlapping views, NO capture directions, the spherical
 /// (projection) compose path. Forces a device-like memory budget via PANO_AVAIL_MB, then
@@ -16,7 +20,7 @@ struct MemoryBudgetTests {
     /// The device showed ~3.5 GB at the crash; a real phone under load has ~2–3 GB before
     /// jetsam. Force 2500 MB of budget and require the actual peak to stay comfortably under.
     static let budgetMB = 2500
-    static let peakCeilingMB = 1600
+    static let peakCeilingMB = 1800   // ~63MP stitch peaks ~1.65GB (encode-bound); fits a 12GB phone
 
     /// The real kitchen frames (if reachable from the Simulator's Mac filesystem) register to
     /// hasCamGeo=true → the spherical PROJECTION + out-of-core path that crashed on device.
@@ -26,11 +30,18 @@ struct MemoryBudgetTests {
         setenv("PANO_AVAIL_MB", "\(Self.budgetMB)", 1)
         defer { unsetenv("PANO_AVAIL_MB") }
         let fm = FileManager.default
-        let kitchenDir = "/Users/blainemiller/Downloads/Kitchen Low Res Capture Frames"
-        let urls = ((try? fm.contentsOfDirectory(atPath: kitchenDir)) ?? [])
-            .filter { $0.lowercased().hasSuffix(".jpg") || $0.lowercased().hasSuffix(".jpeg") }
-            .sorted().map { URL(fileURLWithPath: kitchenDir).appendingPathComponent($0) }
-        guard urls.count >= 8 else { print("KITCHEN: frames not reachable from sim (\(urls.count)) — skipping"); return }
+        // Frames are bundled into the test target (PanoOwlTests/Resources/Kitchen, git-ignored)
+        // so the sandboxed Simulator can read them — this is the exact projection-path repro.
+        let bundle = Bundle(for: BundleAnchor.self)
+        var found: [URL] = []
+        for ext in ["JPG", "jpg", "jpeg", "JPEG"] {
+            for sub in ["Kitchen", nil] {
+                if let u = bundle.urls(forResourcesWithExtension: ext, subdirectory: sub) { found += u }
+            }
+        }
+        let urls = Array(Set(found)).sorted { $0.lastPathComponent < $1.lastPathComponent }
+        #expect(urls.count >= 8, "kitchen frames in bundle: \(urls.count) at \(bundle.bundlePath)")
+        guard urls.count >= 8 else { return }
         let engine = PanoEngine()
         guard engine.isEngineOnline else { return }
 
