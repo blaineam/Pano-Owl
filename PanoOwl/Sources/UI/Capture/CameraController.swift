@@ -20,6 +20,26 @@ final class CameraSession: NSObject, @unchecked Sendable {
     /// Operator-chosen still resolution (nil = capture at the sensor maximum). Applied as
     /// `photoOutput.maxPhotoDimensions` per shot so the user can pick e.g. 12/24/48 MP.
     private var preferredDimension: (w: Int, h: Int)?
+    /// Capture Apple ProRAW DNGs instead of HEIC (true sensor data, ~75 MB per 48 MP frame).
+    private var rawCapture = false
+
+    func setRAWCapture(_ on: Bool) { queue.async { [self] in rawCapture = on } }
+
+    /// Still settings honouring the RAW toggle + chosen resolution. ProRAW falls back to
+    /// HEIC silently when the device/lens doesn't support it.
+    private func makeStillSettings() -> AVCapturePhotoSettings {
+        let s: AVCapturePhotoSettings
+        if rawCapture, #available(iOS 14.3, *), photoOutput.isAppleProRAWEnabled,
+           let fmt = photoOutput.availableRawPhotoPixelFormatTypes
+               .first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }) {
+            s = AVCapturePhotoSettings(rawPixelFormatType: fmt)
+        } else {
+            s = AVCapturePhotoSettings()
+        }
+        s.photoQualityPrioritization = .quality
+        if #available(iOS 16.0, *) { s.maxPhotoDimensions = photoOutput.maxPhotoDimensions }
+        return s
+    }
 
     /// Still resolutions this camera can produce, largest first — for a capture-menu
     /// picker (12/24/48 MP …). Unions across ALL formats (no single format lists every
@@ -61,6 +81,11 @@ final class CameraSession: NSObject, @unchecked Sendable {
             if session.canAddOutput(photoOutput) {
                 session.addOutput(photoOutput)
                 photoOutput.maxPhotoQualityPrioritization = .quality
+            }
+            // Pre-enable ProRAW whenever the hardware supports it, so the RAW toggle can
+            // take effect per shot without a session reconfigure.
+            if #available(iOS 14.3, *), photoOutput.isAppleProRAWSupported {
+                photoOutput.isAppleProRAWEnabled = true
             }
             // Drive the format ourselves so we can pick the 48MP one (the .photo preset
             // often binds a binned ~12MP format).
@@ -123,9 +148,7 @@ final class CameraSession: NSObject, @unchecked Sendable {
     func capture(targetID: Int, onPhoto: @escaping @Sendable (Data?, Int) -> Void) {
         queue.async { [self] in
             guard session.isRunning, !session.inputs.isEmpty else { onPhoto(nil, targetID); return }
-            let settings = AVCapturePhotoSettings()
-            settings.photoQualityPrioritization = .quality
-            if #available(iOS 16.0, *) { settings.maxPhotoDimensions = photoOutput.maxPhotoDimensions }
+            let settings = makeStillSettings()
             let delegate = PhotoDelegate(targetID: targetID) { [weak self] data, tid in
                 onPhoto(data, tid)
                 self?.queue.async { self?.delegates.removeAll { $0.targetID == tid } }
@@ -172,9 +195,7 @@ final class CameraSession: NSObject, @unchecked Sendable {
         // Let AE converge on the new bias before the still.
         queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { onPhotos(acc, targetID); return }
-            let settings = AVCapturePhotoSettings()
-            settings.photoQualityPrioritization = .quality
-            if #available(iOS 16.0, *) { settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions }
+            let settings = self.makeStillSettings()
             let delegate = PhotoDelegate(targetID: targetID) { [weak self] data, tid in
                 guard let self else { onPhotos(acc, targetID); return }
                 self.queue.async {

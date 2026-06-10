@@ -87,6 +87,11 @@ final class ARCaptureController: NSObject {
     var photoResolutions: [PhotoResolutionOption] = []
     var selectedResolution: PhotoResolutionOption?
 
+    // MARK: ProRAW — capture DNGs (true sensor data) instead of HEIC. ~75 MB per 48 MP
+    // frame; the originals are kept with the session and exportable via Files/Photos.
+    var rawCapture = false
+    func setRAWCapture(_ on: Bool) { rawCapture = on; avcam.setRAWCapture(on) }
+
     // MARK: HDR bracketing (pivot / planar) — keep the raw 3-shot bracket per cell; the
     // stitcher composes each exposure layer and fuses the canvases (full bit depth).
     var hdrMode: HDRBracket = .off
@@ -973,8 +978,14 @@ final class ARCaptureController: NSObject {
         // Fade back from black only once the AR feed is live again (not a frozen frame).
         Task { try? await Task.sleep(nanoseconds: 220_000_000); flash = false }
         defer { capturing = false }
+        // Downsampled decode for the blur check — a full 48 MP develop (especially of a
+        // ProRAW DNG) would stall the capture pause for seconds; sharpness is relative
+        // to the session baseline, so the scale just needs to be consistent.
+        let thumbOpts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                          kCGImageSourceCreateThumbnailWithTransform: true,
+                                          kCGImageSourceThumbnailMaxPixelSize: 1536]
         guard let data, let src = CGImageSourceCreateWithData(data as CFData, nil),
-              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
             statusText = "Capture failed — try again."; return
         }
         let sharp = BlurDetector.sharpness(of: cg)
@@ -988,15 +999,16 @@ final class ARCaptureController: NSObject {
         blurAttempts[cellID] = nil
         lastWasBlurry = !ok
         cooldown = 14
-        // The AVCapture HEIC already carries correct EXIF orientation — save the bytes.
-        let url = captureDir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).heic")
+        // The AVCapture file already carries correct EXIF orientation — save the bytes.
+        let ext = rawCapture ? "dng" : "heic"
+        let url = captureDir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).\(ext)")
         do { try data.write(to: url) } catch { statusText = "Couldn't save the frame."; return }
         // HDR: keep every raw bracket frame alongside (dark→bright) for layer stitching.
         var bracketURLs: [URL]?
         if let brackets, brackets.count >= 2 {
             var urls: [URL] = []
             for (i, d) in brackets.enumerated() {
-                let u = captureDir.appendingPathComponent("ar-\(cellID)-e\(i)-\(UUID().uuidString).heic")
+                let u = captureDir.appendingPathComponent("ar-\(cellID)-e\(i)-\(UUID().uuidString).\(ext)")
                 if (try? d.write(to: u)) != nil { urls.append(u) }
             }
             if urls.count == brackets.count { bracketURLs = urls }

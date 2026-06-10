@@ -144,6 +144,16 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### ProRAW capture (round 19)
+- **ProRAW (DNG) capture toggle** in capture settings: frames save as true
+  sensor-data DNGs (~75 MB per 48 MP frame, x3 with HDR) instead of HEIC, with
+  full EXIF — kept with the session, exportable to Files/Photos, and stitchable
+  (the pipeline decodes DNG via ImageIO). Falls back to HEIC silently on lenses
+  without ProRAW. Works with the sequential HDR bracket (3 DNGs per cell).
+- Blur gate now decodes a downsampled thumbnail instead of the full frame — a
+  full 48 MP DNG develop would stall the capture pause for seconds (and HEIC
+  checks get faster too).
+
 ### Full-res HDR shots, planar stays planar, free captures, spacing fix (round 18)
 - **HDR frames were coming out 4224×2376 (10 MP, 16:9)** no matter the chosen
   resolution: `AVCapturePhotoBracketSettings` silently caps bracketed captures at

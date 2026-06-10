@@ -287,6 +287,12 @@ struct ARCaptureView: View {
                         Picker("HDR", selection: $cam.hdrMode) {
                             ForEach(HDRBracket.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        Toggle("ProRAW (DNG) frames", isOn: Binding(get: { cam.rawCapture },
+                                                                    set: { cam.setRAWCapture($0) }))
+                        if cam.rawCapture {
+                            Text("True sensor data — ≈75 MB per 48 MP frame (×3 with HDR). Falls back to HEIC on lenses without ProRAW.")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                     }
                     if !cam.captures.isEmpty {
                         Section("Captured frames (\(cam.captures.count))") {
