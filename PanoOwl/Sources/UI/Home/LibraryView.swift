@@ -51,9 +51,28 @@ struct LibraryView: View {
         }
     }
 
+    /// Screenshot/demo launches show synthetic panoramas (no Photos access, no PII).
+    private var demoMode: Bool {
+        let a = ProcessInfo.processInfo.arguments
+        return a.contains("-PanoOwlTab") || a.contains("-PanoOwlDemo")
+    }
+
     @ViewBuilder
     private var content: some View {
-        if model.authorized && !model.assetIDs.isEmpty {
+        if demoMode {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(0..<6, id: \.self) { i in
+                        Image(platformImage: DemoPanorama.equirect(width: 512, height: 256))
+                            .resizable().aspectRatio(2, contentMode: .fill)
+                            .frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .hueRotation(.degrees(Double(i) * 47))
+                    }
+                }
+                .padding(10)
+            }
+        } else if model.authorized && !model.assetIDs.isEmpty {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(model.assetIDs, id: \.self) { id in
@@ -126,6 +145,12 @@ final class LibraryModel {
     private let manager = PHCachingImageManager()
 
     func refresh() async {
+        // Screenshot/demo launches (-PanoOwlTab / -PanoOwlDemo) must never trigger the
+        // system Photos permission sheet — it covers the entire App Store screenshot.
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-PanoOwlTab") || args.contains("-PanoOwlDemo") {
+            authorized = true; assetIDs = []; return
+        }
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         authorized = (status == .authorized || status == .limited)
         guard authorized else { assetIDs = []; return }
