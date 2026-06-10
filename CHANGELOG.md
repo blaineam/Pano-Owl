@@ -4,6 +4,13 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [2.0.0] — 2026-06-10 — SUBMITTED FOR REVIEW (build 126)
+
+Pano Owl 2.0, the complete Metal/SwiftUI rebuild, was submitted to App Store
+review: metadata, Monkr-framed screenshots (no-PII demo mode), review notes,
+and build 126 attached with export compliance + the new expanded age-rating
+questionnaire declared.
+
 ## [Unreleased] — 2.0.0 relaunch
 
 The complete rebuild of Pano Owl on a modern SwiftUI + Metal stack. Shipped in
