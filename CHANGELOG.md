@@ -144,6 +144,20 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### THE resolution bug: ARKit resets the shared camera between stills (round 23)
+- **Found via the capture log**: the session's FIRST still was a true 8064×6048;
+  every later one fell to 4224×2376. The physical camera is SHARED with ARKit,
+  which sets its own ~10 MP 16:9 video format whenever it takes the camera back
+  between stills — and `resume()` only restarted the session, inheriting ARKit's
+  format. The 48 MP format (and ProRAW eligibility) is now re-applied on EVERY
+  re-acquire. This was also the real cause of the black divides: 16:9 frames in
+  portrait cover ~42° across the screen instead of the ~52° the 4:3 plan
+  assumes, so the planned overlap never existed after frame one.
+- **Grid re-anchor v3**: the yaw jump is now measured directly — camera forward
+  at the instant the still began vs the first relocalized frame after resume
+  (the hold-still veto guarantees the user barely moved). Applied immediately
+  (one shot, 0.8°–60°), no settle window for a pan to contaminate.
+
 ### Real ProRAW (round 22b)
 - **ProRAW captures are real 48 MP DNGs now.** The diagnostics log proved 48 MP
   HEIC was already fixed (8064×6048 delivered), but the RAW path produced a

@@ -278,6 +278,12 @@ final class CameraSession: NSObject, @unchecked Sendable {
     func resume(_ done: @escaping @Sendable () -> Void) {
         queue.async { [self] in
             if !session.isRunning { session.startRunning() }
+            // CRITICAL: the physical camera is SHARED with ARKit, which sets its own
+            // ~10 MP 16:9 video format whenever it has the camera. Without re-applying
+            // ours on every re-acquire, only the session's FIRST capture is 48 MP and
+            // every later still gets clamped to ARKit's format (observed on device:
+            // 8064×6048 then 4224×2376 forever — including "ProRAW" frames).
+            applyMaxPhotoDimensions()
             done()
         }
     }

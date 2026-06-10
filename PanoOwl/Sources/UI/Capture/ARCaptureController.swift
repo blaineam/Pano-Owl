@@ -419,25 +419,23 @@ final class ARCaptureController: NSObject {
     // through the pause (the drift veto enforces it), so once tracking settles we measure
     // the azimuth gap between "where the camera points" and "where the captured cell should
     // be" and rotate the anchor frame to close it — grid, dots, and history move together.
-    private var pendingRealignYaw: Double?
-    private var realignCountdown = 0
+    /// Camera forward at the instant the still began — the hold-still veto guarantees the
+    /// user barely moves through the pause, so ANY azimuth difference at the first resumed
+    /// frame is the tracker's relocalization jump, measured directly (no cell inference).
+    private var preCaptureForward: simd_float3?
 
     private func applyRealignIfNeeded(_ fwd: simd_float3) {
-        guard let cellYaw = pendingRealignYaw else { return }
-        guard captureMode == .pivot, started else { pendingRealignYaw = nil; return }
-        guard trackingNormal else { return }              // wait for relocalization
-        realignCountdown -= 1
-        guard realignCountdown <= 0 else { return }        // let tracking settle a few frames
-        if realignCountdown < -180 { pendingRealignYaw = nil; return }   // gave up (~6s)
-        // Only re-anchor while the user is HOLDING — realigning mid-pan would rotate the
-        // grid along with the pan (the drift would chase them instead of being fixed).
-        guard angularSpeed < 0.025 else { return }
-        pendingRealignYaw = nil
+        guard let pre = preCaptureForward else { return }
+        guard captureMode == .pivot, started else { preCaptureForward = nil; return }
+        guard trackingNormal else { return }              // first relocalized frame only
+        preCaptureForward = nil                            // one-shot: apply immediately,
+        // before the user can pan meaningfully (~100–300 ms after resume).
+        let azPre = atan2(Double(simd_dot(pre, hRight0)), Double(simd_dot(pre, hFwd0))) * 180 / .pi
         let azCur = atan2(Double(simd_dot(fwd, hRight0)), Double(simd_dot(fwd, hFwd0))) * 180 / .pi
-        var d = azCur - cellYaw
+        var d = azCur - azPre
         d = (d + 540).truncatingRemainder(dividingBy: 360) - 180   // wrap to ±180
-        // Small gaps are aim noise; huge ones mean the user really moved — leave those.
-        guard abs(d) > 1.5, abs(d) < 35 else { return }
+        // Sub-degree gaps are noise; a huge gap means tracking truly reset — leave it.
+        guard abs(d) > 0.8, abs(d) < 60 else { return }
         let r = Float(d * .pi / 180)
         hFwd0 = simd_normalize(cos(r) * hFwd0 + sin(r) * hRight0)
         hRight0 = simd_normalize(simd_cross(hFwd0, worldUp))
@@ -460,7 +458,7 @@ final class ARCaptureController: NSObject {
         started = false
         planBuilt = false; planeReady = false; tooClose = false   // rebuild for the active mode
         blurAttempts.removeAll()
-        aimTargetID = nil; onTargetNow = false; pendingRealignYaw = nil
+        aimTargetID = nil; onTargetNow = false; preCaptureForward = nil
         activeRing = nil; frontierPoints = []; capturedPoints = []
         guideCells.removeAll(); guideCount = 0; guideCapturedPoints = []
         statusText = captureMode == .planar ? "Point at the surface to detect it"
@@ -956,6 +954,7 @@ final class ARCaptureController: NSObject {
         if isGuide { checkOffGuideCell(cell); return }
         capturing = true
         captureGen &+= 1; captureCancelled = false; holdStillActive = true   // fresh hold-still window
+        if captureMode == .pivot { preCaptureForward = session.currentFrame.map(forward(of:)) }
         flash = true                       // flash stays up until ARKit is back (masks the swap)
         let cellID = cell.id, yaw = cell.yawDegrees, pitch = cell.pitchDegrees
         session.pause()                    // free the camera for AVCapture
@@ -1077,9 +1076,6 @@ final class ARCaptureController: NSObject {
         captures.append(ARCapturedFrame(cellID: cellID, url: url, yaw: yaw, pitch: pitch,
                                         thumbnail: thumb, brackets: bracketURLs))
         guidance.markCaptured(cellID)
-        if captureMode == .pivot, !isGuide {
-            pendingRealignYaw = yaw; realignCountdown = 8   // close any resume yaw-jump
-        }
         persistManifest()   // durable → recoverable after a relaunch
         statusText = "Captured \(captures.count) — keep going, or tap Stitch."
     }
