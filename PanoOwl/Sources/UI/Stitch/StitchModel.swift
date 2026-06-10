@@ -298,6 +298,11 @@ final class StitchModel {
         func variant(_ p: PanoProjection, _ g: CaptureGeometry) -> StitchOptions {
             var o = options; o.projection = p; o.geometry = g; return o
         }
+        // A planar (surface) capture must STAY planar — re-rendering a wall as a
+        // cylinder is never what was shot. Only the registration model may vary.
+        if options.projection == .planar, options.geometry == .planar {
+            return [variant(.planar, .rotational)]
+        }
         return [variant(.cylindrical, .rotational),
                 variant(.planar, .planar),
                 variant(.spherical, .rotational)]

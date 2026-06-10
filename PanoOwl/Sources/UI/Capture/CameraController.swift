@@ -138,6 +138,69 @@ final class CameraSession: NSObject, @unchecked Sendable {
     /// True bracketed HDR is available on this device/lens.
     var supportsBracketing: Bool { photoOutput.maxBracketedCapturePhotoCount >= 3 }
 
+    /// Sequential exposure-biased FULL-RESOLUTION bracket. AVCapturePhotoBracketSettings
+    /// silently caps at the format's VIDEO resolution (16:9, ~10 MP — observed 4224×2376
+    /// regardless of maxPhotoDimensions), so true 24/48 MP HDR takes N separate stills,
+    /// stepping `exposureTargetBias` between shots. Needs AUTO exposure (bias is an AE
+    /// offset); the bias is restored afterwards. Frames arrive dark→bright in bias order.
+    func captureSequentialBracket(targetID: Int, biases: [Float],
+                                  onPhotos: @escaping @Sendable ([Data], Int) -> Void) {
+        queue.async { [self] in
+            guard session.isRunning, !session.inputs.isEmpty, let dev = device, !biases.isEmpty else {
+                onPhotos([], targetID); return
+            }
+            sequentialShot(dev: dev, targetID: targetID, biases: biases, index: 0, acc: [],
+                           originalBias: dev.exposureTargetBias, onPhotos: onPhotos)
+        }
+    }
+
+    private func sequentialShot(dev: AVCaptureDevice, targetID: Int, biases: [Float], index: Int,
+                                acc: [Data], originalBias: Float,
+                                onPhotos: @escaping @Sendable ([Data], Int) -> Void) {
+        guard index < biases.count else {
+            if (try? dev.lockForConfiguration()) != nil {
+                dev.setExposureTargetBias(originalBias, completionHandler: nil)
+                dev.unlockForConfiguration()
+            }
+            onPhotos(acc, targetID); return
+        }
+        let bias = max(dev.minExposureTargetBias, min(dev.maxExposureTargetBias, biases[index]))
+        if (try? dev.lockForConfiguration()) != nil {
+            dev.setExposureTargetBias(bias, completionHandler: nil)
+            dev.unlockForConfiguration()
+        }
+        // Let AE converge on the new bias before the still.
+        queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { onPhotos(acc, targetID); return }
+            let settings = AVCapturePhotoSettings()
+            settings.photoQualityPrioritization = .quality
+            if #available(iOS 16.0, *) { settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions }
+            let delegate = PhotoDelegate(targetID: targetID) { [weak self] data, tid in
+                guard let self else { onPhotos(acc, targetID); return }
+                self.queue.async {
+                    self.delegates.removeAll { $0.targetID == tid }
+                    self.sequentialShot(dev: dev, targetID: tid, biases: biases, index: index + 1,
+                                        acc: data.map { acc + [$0] } ?? acc,
+                                        originalBias: originalBias, onPhotos: onPhotos)
+                }
+            }
+            self.delegates.append(delegate)
+            self.photoOutput.capturePhoto(with: settings, delegate: delegate)
+        }
+    }
+
+    /// HDR variant of `lockForPanorama`: focus + white balance lock, but exposure stays
+    /// AUTO so the sequential bias bracket can step it.
+    func lockFocusWhiteBalanceOnly() {
+        queue.async { [self] in
+            guard let dev = device, (try? dev.lockForConfiguration()) != nil else { return }
+            if dev.isExposureModeSupported(.continuousAutoExposure) { dev.exposureMode = .continuousAutoExposure }
+            if dev.isWhiteBalanceModeSupported(.locked) { dev.whiteBalanceMode = .locked }
+            if dev.isFocusModeSupported(.locked) { dev.focusMode = .locked }
+            dev.unlockForConfiguration()
+        }
+    }
+
     /// Capture an exposure bracket (e.g. −2 / 0 / +2 EV) and return all frames once
     /// the set completes — fused later into one well-exposed HDR frame.
     func captureBracket(targetID: Int, biases: [Float], onPhotos: @escaping @Sendable ([Data], Int) -> Void) {

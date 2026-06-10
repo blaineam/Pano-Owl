@@ -363,19 +363,33 @@ final class ARCaptureController: NSObject {
         }
     }
 
-    /// Manual shutter — capture the currently-aimed frontier cell (or the start cell).
+    /// Manual shutter — snap to the aimed cell when its ring is near the crosshair;
+    /// otherwise take a FREE capture at the current pose (a synthetic cell), so frames
+    /// aimed off-grid aren't mis-associated with a neighbouring target's direction.
     func captureManually() {
-        guard session.currentFrame != nil, !capturing else { return }
+        guard let frame = session.currentFrame, !capturing else { return }
         if !started { startCapture(); return }
-        // The active target is what the guide is showing (set per-frame for both modes).
-        if let id = aimTargetID, let c = target(id) { capture(cell: c); return }
-        if let c = guidance.frontierTargets().first { capture(cell: c) }
+        if let id = aimTargetID, let c = target(id), let ring = activeRing {
+            let centre = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
+            if hypot(ring.x - centre.x, ring.y - centre.y) < 80 { capture(cell: c); return }
+        }
+        // Rig Guide check-offs only make sense ON the grid — ignore off-grid taps.
+        if isGuide { return }
+        let fwd = forward(of: frame)
+        let yawDeg = atan2(Double(simd_dot(fwd, hRight0)), Double(simd_dot(fwd, hFwd0))) * 180 / .pi
+        let pitchDeg = asin(max(-1, min(1, Double(simd_dot(fwd, worldUp))))) * 180 / .pi
+        capture(cell: CapturePlan.Target(id: freeCellID, yawDegrees: yawDeg, pitchDegrees: pitchDeg))
+        freeCellID += 1
     }
+    /// IDs for off-grid manual captures — far above any plan cell, so `markCaptured`
+    /// is a no-op for the frontier and grid lookups simply miss.
+    private var freeCellID = 1_000_000
 
     func redo(_ frameID: UUID) {
         guard let i = captures.firstIndex(where: { $0.id == frameID }) else { return }
         let f = captures.remove(at: i)
         try? FileManager.default.removeItem(at: f.url)
+        f.brackets?.forEach { try? FileManager.default.removeItem(at: $0) }
         guidance.unmarkCaptured(f.cellID)
         persistManifest()
         statusText = "Removed — re-aim to recapture."
@@ -540,7 +554,14 @@ final class ARCaptureController: NSObject {
             hfovRad = Float(min(guideFOV.h, guideFOV.v) * .pi / 180)
             overlapKeep = Float(max(0.2, 1 - guideOverlap))
         } else {
-            hfovRad = 2 * atan(Float(frame.camera.imageResolution.width) / (2 * frame.camera.intrinsics.columns.0.x))
+            // Use the SHORT-axis FOV: cells are spaced on a square grid, so the spacing
+            // must fit the narrow side of the still no matter how the phone is held —
+            // the long-axis FOV (~67°) overspaced portrait captures (~50° across the
+            // screen) and the frames ended up barely overlapping.
+            let res = frame.camera.imageResolution
+            let h = 2 * atan(Float(res.width) / (2 * frame.camera.intrinsics.columns.0.x))
+            let v = 2 * atan(Float(res.height) / (2 * frame.camera.intrinsics.columns.1.y))
+            hfovRad = min(h, v)
         }
         let footprint = 2 * planeDistance * tan(hfovRad / 2)
         planeSpacing = max(0.03, footprint * overlapKeep)
@@ -909,9 +930,14 @@ final class ARCaptureController: NSObject {
         let gen = captureGen
         DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
             guard let self, gen == self.captureGen else { return }   // cancelled for movement
-            if self.settingsLocked { self.avcam.lockForPanorama() }   // lock focus/exposure/WB
-            if self.hdrMode != .off, self.avcam.supportsBracketing {
-                self.avcam.captureBracket(targetID: cellID, biases: self.hdrMode.biases) { [weak self] datas, _ in
+            if self.settingsLocked {
+                // HDR steps exposureTargetBias per shot — that's an AE offset, so exposure
+                // must stay AUTO; lock focus + white balance only.
+                self.hdrMode == .off ? self.avcam.lockForPanorama() : self.avcam.lockFocusWhiteBalanceOnly()
+            }
+            if self.hdrMode != .off {
+                // Sequential full-res stills (bracketed capture caps at video resolution).
+                self.avcam.captureSequentialBracket(targetID: cellID, biases: self.hdrMode.biases) { [weak self] datas, _ in
                     Task { @MainActor in
                         guard let self, gen == self.captureGen else { return }
                         await self.finishBracketCapture(datas: datas, cellID: cellID, yaw: yaw, pitch: pitch)

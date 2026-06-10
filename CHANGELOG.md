@@ -144,6 +144,28 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Full-res HDR shots, planar stays planar, free captures, spacing fix (round 18)
+- **HDR frames were coming out 4224×2376 (10 MP, 16:9)** no matter the chosen
+  resolution: `AVCapturePhotoBracketSettings` silently caps bracketed captures at
+  the format's VIDEO resolution. HDR now takes **sequential full-resolution
+  stills** (one per exposure, stepping `exposureTargetBias`, AE settle between
+  shots) — true 24/48 MP 4:3 frames with full EXIF, dark→bright. The hold-still
+  veto covers the whole sequence. With "Lock focus & exposure" on, HDR locks
+  focus + white balance but keeps exposure AUTO (the bias is an AE offset).
+- **A planar capture can no longer come back as a cylindrical render**: when the
+  planar projection fails to register, the fallback now only retries the
+  registration model (planar projection, rotational camera model) — never
+  cylindrical/spherical.
+- **Manual off-grid captures are no longer mis-filed onto a neighbouring purple
+  target.** The shutter snaps to the aimed cell only when its ring is near the
+  crosshair (<80 pt); otherwise the frame is recorded as a FREE capture at the
+  phone's actual direction (synthetic cell id — the grid frontier is unaffected).
+- **Planar grid spacing fixed**: spacing came from the long-axis (~67°) FOV, so a
+  portrait capture (~50° across the screen) — and worse, the 16:9 HDR frames —
+  barely overlapped and failed to stitch. Spacing now uses the SHORT-axis FOV,
+  which fits the saved 4:3 stills in any orientation.
+- Redoing a frame also deletes its bracket files.
+
 ### Drift bias calibration + start-frame recapture (round 17b)
 - **Planar drift bubble no longer "shoots left."** Double-integrating even a
   constant few-milli-g accelerometer bias runs away quadratically — and the
