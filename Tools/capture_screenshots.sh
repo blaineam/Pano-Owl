@@ -37,9 +37,16 @@ build_for() {  # <sim-udid> — build the iphonesimulator .app once (arm64)
 capture_device() {  # <udid> <subdir>
   local sim="$1" out="${ROOT}/screenshots/$2"
   mkdir -p "${out}"
+  # Fresh boot: clears the "◀ <Other App>" back-breadcrumb a previous session can
+  # leave in the status bar (it survives terminate/relaunch and the time override).
+  xcrun simctl shutdown "${sim}" 2>/dev/null || true
   xcrun simctl boot "${sim}" 2>/dev/null || true
   xcrun simctl bootstatus "${sim}" -b >/dev/null 2>&1 || true
   xcrun simctl install "${sim}" "${APP}"
+  # Pre-grant Photos access — Library/Stitch request it on load, and the system
+  # permission sheet otherwise covers the entire screenshot.
+  xcrun simctl privacy "${sim}" grant photos "${BUNDLE}" >/dev/null 2>&1 || true
+  xcrun simctl privacy "${sim}" grant media-library "${BUNDLE}" >/dev/null 2>&1 || true
   shoot() {  # <name> <launch args…>
     xcrun simctl terminate "${sim}" "${BUNDLE}" >/dev/null 2>&1 || true
     xcrun simctl launch "${sim}" "${BUNDLE}" "$@" >/dev/null
