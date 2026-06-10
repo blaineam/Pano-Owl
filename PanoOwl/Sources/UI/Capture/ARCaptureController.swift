@@ -139,8 +139,19 @@ final class ARCaptureController: NSObject {
     // spans but plenty accurate across the ~1s capture window to show gross movement and
     // veto a frame the user pulled away. Exceeding the limits cancels the frame and drops
     // back to AR; the cell stays on the frontier so it recaptures on re-aim (auto or manual).
-    var captureDriftCM = SIMD2<Double>(0, 0)   // device-frame x/y drift, cm (UI bubble)
+    var captureDriftCM = SIMD2<Double>(0, 0)   // device-frame x/y drift, cm
     var captureTiltDeg = 0.0                    // attitude delta from the capture baseline
+    /// Drift mapped into the capture orientation's SCREEN axes (x right, y down, cm) —
+    /// the bubble must follow the phone's real motion in landscape too.
+    var captureDriftScreenCM: SIMD2<Double> {
+        let d = captureDriftCM
+        switch captureOrientation {
+        case .landscapeLeft:      return SIMD2(d.y, d.x)
+        case .landscapeRight:     return SIMD2(-d.y, -d.x)
+        case .portraitUpsideDown: return SIMD2(-d.x, d.y)
+        default:                  return SIMD2(d.x, -d.y)   // portrait
+        }
+    }
     static let driftLimitCM = 3.0
     static let tiltLimitDeg = 5.0
     private var driftBaseline: CMAttitude?
@@ -261,9 +272,12 @@ final class ARCaptureController: NSObject {
     /// Screen-space roll (deg) of gravity for the capture orientation, so the "hold still"
     /// level reads 0 when the phone is held flat in whichever way it's being used.
     private func rollDegrees(_ g: CMAcceleration, _ o: UIInterfaceOrientation) -> Double {
+        // Interface .landscapeLeft = device top to the RIGHT → gravity sits on +x when
+        // level; .landscapeRight = top LEFT → gravity on −x. (The old signs put the level
+        // point at ±180°, so the bar swung wildly in landscape.)
         switch o {
-        case .landscapeLeft:      return atan2(-g.y, -g.x) * 180 / .pi
-        case .landscapeRight:     return atan2(g.y, g.x) * 180 / .pi
+        case .landscapeLeft:      return atan2(-g.y, g.x) * 180 / .pi
+        case .landscapeRight:     return atan2(g.y, -g.x) * 180 / .pi
         case .portraitUpsideDown: return atan2(-g.x, g.y) * 180 / .pi
         default:                  return atan2(g.x, -g.y) * 180 / .pi   // portrait
         }

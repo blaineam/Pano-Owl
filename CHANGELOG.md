@@ -144,6 +144,14 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Landscape level + bubble axes (round 19b)
+- **The roll level works in landscape now**: both landscape formulas had the
+  gravity x-sign flipped, putting the "level" point at ±180° — the bar swung
+  wildly instead of sitting flat. Level is level in all four orientations.
+- The drift bubble's dot now maps the phone's motion through the CAPTURE
+  orientation's screen axes (it was portrait-mapped, so landscape motion moved
+  the dot 90° off).
+
 ### ProRAW capture (round 19)
 - **ProRAW (DNG) capture toggle** in capture settings: frames save as true
   sensor-data DNGs (~75 MB per 48 MP frame, x3 with HDR) instead of HEIC, with

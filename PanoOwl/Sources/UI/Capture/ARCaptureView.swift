@@ -105,12 +105,11 @@ struct ARCaptureView: View {
     private var driftBubble: some View {
         let ringR: CGFloat = 52                                    // ring radius (pt)
         let scale = ringR / ARCaptureController.driftLimitCM       // pt per cm
-        let drift = cam.captureDriftCM
+        let drift = cam.captureDriftScreenCM                       // capture-orientation screen axes
         let mag = (drift.x * drift.x + drift.y * drift.y).squareRoot()
         let clampF = mag > 0 ? min(1, Double(ringR / scale) / mag) : 1
-        // Device +x → screen right; device +y (up) → screen up (negative y).
         let dx = CGFloat(drift.x * clampF) * scale
-        let dy = CGFloat(-drift.y * clampF) * scale
+        let dy = CGFloat(drift.y * clampF) * scale
         let ok = mag < ARCaptureController.driftLimitCM * 0.7 && cam.captureTiltDeg < ARCaptureController.tiltLimitDeg * 0.7
         return VStack(spacing: 8) {
             ZStack {
