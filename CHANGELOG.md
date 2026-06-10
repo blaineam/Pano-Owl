@@ -144,6 +144,29 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### The real 48 MP/ProRAW fix + grid stability (round 20)
+- **Frames were ~12 MP no matter the setting — root cause: deferred photo
+  delivery.** The photo output's modern default delivers an immediate ~12 MP
+  PROXY (the full-resolution render arrives later via a callback the app didn't
+  use), so every "48 MP" frame saved proxy pixels. Deferred delivery is now
+  disabled — the delivered photo IS the full-resolution one. (Stills are not
+  captured from the AR view; ARKit pauses and the real camera takes the shot —
+  the proxy was what made it look that way.)
+- **ProRAW actually engages now**: it was being enabled before the 48 MP format
+  was selected, when the output still reported it unsupported, so the DNG toggle
+  silently produced HEIC. It's enabled after the format switch (and re-applied
+  on lens changes), followed by the dimension assignment.
+- **Grid no longer shifts after each capture**: resuming ARKit after the still
+  could land with a small yaw jump, sliding the whole grid left/right (and
+  leaving some targets unreachable). Since the hold-still veto guarantees the
+  user is still aimed at the captured cell, the anchor frame now re-aligns its
+  azimuth to close any 1.5–35° gap once tracking settles (~8 frames).
+- **Dots project through the LIVE orientation**: projections used the
+  orientation frozen at capture start, so rotating the phone mid-session offset
+  every dot — the white ring could sit beside a target yet "never reach" it.
+  The plan stays frozen; the screen mapping (and the level/drift bubble) now
+  follow the current orientation.
+
 ### Landscape level + bubble axes (round 19b)
 - **The roll level works in landscape now**: both landscape formulas had the
   gravity x-sign flipped, putting the "level" point at ±180° — the bar swung

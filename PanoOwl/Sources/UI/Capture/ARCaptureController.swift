@@ -145,7 +145,7 @@ final class ARCaptureController: NSObject {
     /// the bubble must follow the phone's real motion in landscape too.
     var captureDriftScreenCM: SIMD2<Double> {
         let d = captureDriftCM
-        switch captureOrientation {
+        switch interfaceOrientation {
         case .landscapeLeft:      return SIMD2(d.y, d.x)
         case .landscapeRight:     return SIMD2(-d.y, -d.x)
         case .portraitUpsideDown: return SIMD2(-d.x, d.y)
@@ -263,7 +263,7 @@ final class ARCaptureController: NSObject {
                 // of the time re-rendered the whole view tree (Observation notifies on every
                 // write) and kept eating the Settings sheet's Picker taps.
                 if self.capturing || self.flash {
-                    self.roll = self.rollDegrees(m.gravity, self.captureOrientation)
+                    self.roll = self.rollDegrees(m.gravity, self.interfaceOrientation)
                 }
                 self.updateDrift(m)
             }
@@ -404,6 +404,32 @@ final class ARCaptureController: NSObject {
     /// is a no-op for the frontier and grid lookups simply miss.
     private var freeCellID = 1_000_000
 
+    // MARK: Post-capture re-anchor. Pausing ARKit for the still and resuming can land with
+    // a small yaw jump (relocalization), which shifted the whole grid left/right after each
+    // capture and made later targets unreachable. The user is holding on the captured cell
+    // through the pause (the drift veto enforces it), so once tracking settles we measure
+    // the azimuth gap between "where the camera points" and "where the captured cell should
+    // be" and rotate the anchor frame to close it — grid, dots, and history move together.
+    private var pendingRealignYaw: Double?
+    private var realignCountdown = 0
+
+    private func applyRealignIfNeeded(_ fwd: simd_float3) {
+        guard let cellYaw = pendingRealignYaw else { return }
+        guard captureMode == .pivot, started else { pendingRealignYaw = nil; return }
+        guard trackingNormal else { return }              // wait for relocalization
+        realignCountdown -= 1
+        guard realignCountdown <= 0 else { return }        // let tracking settle a few frames
+        pendingRealignYaw = nil
+        let azCur = atan2(Double(simd_dot(fwd, hRight0)), Double(simd_dot(fwd, hFwd0))) * 180 / .pi
+        var d = azCur - cellYaw
+        d = (d + 540).truncatingRemainder(dividingBy: 360) - 180   // wrap to ±180
+        // Small gaps are aim noise; huge ones mean the user really moved — leave those.
+        guard abs(d) > 1.5, abs(d) < 35 else { return }
+        let r = Float(d * .pi / 180)
+        hFwd0 = simd_normalize(cos(r) * hFwd0 + sin(r) * hRight0)
+        hRight0 = simd_normalize(simd_cross(hFwd0, worldUp))
+    }
+
     func redo(_ frameID: UUID) {
         guard let i = captures.firstIndex(where: { $0.id == frameID }) else { return }
         let f = captures.remove(at: i)
@@ -432,7 +458,7 @@ final class ARCaptureController: NSObject {
         started = false
         planBuilt = false; planeReady = false; tooClose = false   // rebuild for the active mode
         blurAttempts.removeAll()
-        aimTargetID = nil; onTargetNow = false
+        aimTargetID = nil; onTargetNow = false; pendingRealignYaw = nil
         activeRing = nil; frontierPoints = []; capturedPoints = []
         guideCells.removeAll(); guideCount = 0; guideCapturedPoints = []
         statusText = captureMode == .planar ? "Point at the surface to detect it"
@@ -611,6 +637,7 @@ final class ARCaptureController: NSObject {
         trackingNormal = { if case .normal = frame.camera.trackingState { return true } else { return false } }()
 
         let fwd = forward(of: frame)
+        applyRealignIfNeeded(fwd)
         angularSpeed = acos(max(-1, min(1, simd_dot(fwd, prevForward))))
         prevForward = fwd
         if cooldown > 0 { cooldown -= 1 }
@@ -787,7 +814,11 @@ final class ARCaptureController: NSObject {
 
     /// World point → view-space screen point, or nil if it's behind the camera/off-screen.
     private func project(_ p: simd_float3, frame: ARFrame) -> CGPoint? {
-        let o = captureOrientation
+        // LIVE orientation: the plan/grid stays frozen to captureOrientation, but the
+        // screen mapping must follow the screen — projecting with the frozen orientation
+        // after the user rotates the phone offsets every dot (the ring could sit near a
+        // target left-right yet never reach it).
+        let o = interfaceOrientation
         let view = frame.camera.viewMatrix(for: o)
         let cs = view * simd_float4(p, 1)
         guard cs.z < 0 else { return nil }   // ARKit camera looks down −Z → in front
@@ -1032,6 +1063,9 @@ final class ARCaptureController: NSObject {
         captures.append(ARCapturedFrame(cellID: cellID, url: url, yaw: yaw, pitch: pitch,
                                         thumbnail: thumb, brackets: bracketURLs))
         guidance.markCaptured(cellID)
+        if captureMode == .pivot, !isGuide {
+            pendingRealignYaw = yaw; realignCountdown = 8   // close any resume yaw-jump
+        }
         persistManifest()   // durable → recoverable after a relaunch
         statusText = "Captured \(captures.count) — keep going, or tap Stitch."
     }

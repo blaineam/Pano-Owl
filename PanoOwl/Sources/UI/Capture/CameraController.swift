@@ -82,11 +82,6 @@ final class CameraSession: NSObject, @unchecked Sendable {
                 session.addOutput(photoOutput)
                 photoOutput.maxPhotoQualityPrioritization = .quality
             }
-            // Pre-enable ProRAW whenever the hardware supports it, so the RAW toggle can
-            // take effect per shot without a session reconfigure.
-            if #available(iOS 14.3, *), photoOutput.isAppleProRAWSupported {
-                photoOutput.isAppleProRAWEnabled = true
-            }
             // Drive the format ourselves so we can pick the 48MP one (the .photo preset
             // often binds a binned ~12MP format).
             session.sessionPreset = .inputPriority
@@ -135,6 +130,21 @@ final class CameraSession: NSObject, @unchecked Sendable {
             dev.activeFormat = want
             dev.unlockForConfiguration()
         }
+        // CRITICAL ORDER — these must follow the format switch and precede the dimension
+        // assignment (toggling either invalidates previously-set photo dimensions):
+        // 1) Deferred delivery OFF: with it on (the modern default), the immediately
+        //    delivered photo is a ~12 MP PROXY and the full-res render arrives via a
+        //    delegate callback we don't use — every "48 MP" frame was saved at proxy size.
+        if #available(iOS 17.0, *), photoOutput.isAutoDeferredPhotoDeliverySupported {
+            photoOutput.isAutoDeferredPhotoDeliveryEnabled = false
+        }
+        // 2) ProRAW ON now that the (48 MP-capable) format is active — enabling it right
+        //    after addOutput, before the format switch, reported unsupported and the DNG
+        //    toggle silently fell back to HEIC.
+        if #available(iOS 14.3, *), photoOutput.isAppleProRAWSupported,
+           !photoOutput.isAppleProRAWEnabled {
+            photoOutput.isAppleProRAWEnabled = true
+        }
         let supported = dev.activeFormat.supportedMaxPhotoDimensions
         // Honour the operator's chosen resolution if the active format supports it; else max.
         if let pref = preferredDimension,
@@ -143,6 +153,10 @@ final class CameraSession: NSObject, @unchecked Sendable {
         } else if let maxDim = supported.max(by: { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }) {
             photoOutput.maxPhotoDimensions = maxDim
         }
+        var proRAW = false
+        if #available(iOS 14.3, *) { proRAW = photoOutput.isAppleProRAWEnabled }
+        print("CameraSession: format=\(dev.activeFormat.formatDescription.dimensions.width)x\(dev.activeFormat.formatDescription.dimensions.height) " +
+              "stillMax=\(photoOutput.maxPhotoDimensions.width)x\(photoOutput.maxPhotoDimensions.height) proRAW=\(proRAW)")
     }
 
     func capture(targetID: Int, onPhoto: @escaping @Sendable (Data?, Int) -> Void) {
