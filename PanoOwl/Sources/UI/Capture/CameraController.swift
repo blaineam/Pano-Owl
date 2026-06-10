@@ -35,7 +35,11 @@ final class CameraSession: NSObject, @unchecked Sendable {
         if rawCapture, #available(iOS 14.3, *), photoOutput.isAppleProRAWEnabled,
            let fmt = photoOutput.availableRawPhotoPixelFormatTypes
                .first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }) {
-            s = AVCapturePhotoSettings(rawPixelFormatType: fmt)
+            // ProRAW REQUIRES a processed companion format — a RAW-only request silently
+            // degrades to a ~10 MP video-res JPEG (observed on device). The delegate keeps
+            // the DNG and drops the HEVC companion.
+            s = AVCapturePhotoSettings(rawPixelFormatType: fmt,
+                                       processedFormat: [AVVideoCodecKey: AVVideoCodecType.hevc])
         } else {
             s = AVCapturePhotoSettings()
         }
@@ -340,12 +344,22 @@ struct CapturedFrame: Identifiable {
 private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
     let targetID: Int
     private let completion: @Sendable (Data?, Int) -> Void
+    private var rawData: Data?
+    private var processedData: Data?
     init(targetID: Int, completion: @escaping @Sendable (Data?, Int) -> Void) {
         self.targetID = targetID; self.completion = completion
     }
+    // ProRAW requests deliver TWO photos (DNG + processed companion) — collect both and
+    // prefer the RAW; completing on the FIRST delivery returned whichever arrived first.
     func photoOutput(_ output: AVCapturePhotoOutput,
                      didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        completion(photo.fileDataRepresentation(), targetID)
+        guard error == nil else { return }
+        if photo.isRawPhoto { rawData = photo.fileDataRepresentation() }
+        else { processedData = photo.fileDataRepresentation() }
+    }
+    func photoOutput(_ output: AVCapturePhotoOutput,
+                     didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        completion(rawData ?? processedData, targetID)
     }
 }
 

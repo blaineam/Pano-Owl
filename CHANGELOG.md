@@ -144,6 +144,16 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Real ProRAW (round 22b)
+- **ProRAW captures are real 48 MP DNGs now.** The diagnostics log proved 48 MP
+  HEIC was already fixed (8064×6048 delivered), but the RAW path produced a
+  ~10 MP video-res JPEG misnamed .dng: Apple ProRAW must be requested **with a
+  processed companion format** — a RAW-only request silently degrades. Requests
+  now pair the ProRAW pixel format with HEVC; the photo delegate collects both
+  deliveries and keeps the DNG (it previously completed on whichever photo
+  arrived first). Saved extensions now follow the actual container, so a
+  ProRAW-unsupported lens falls back to a correctly-named HEIC.
+
 ### Viewer height fix, capture diagnostics, decluttered result (round 22)
 - **The 360 viewer no longer floats the panorama way overhead**: the GPano
   vertical offset still carried a flip from the retired CIImage export path —

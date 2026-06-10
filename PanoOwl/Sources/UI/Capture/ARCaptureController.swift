@@ -1053,7 +1053,13 @@ final class ARCaptureController: NSObject {
         let ph = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
         Self.captureDiag("cell=\(cellID) \(pw)x\(ph) bytes=\(data.count) raw=\(rawCapture) hdr=\(hdrMode.rawValue) [\(avcam.lastConfigSummary)]")
         // The AVCapture file already carries correct EXIF orientation — save the bytes.
-        let ext = rawCapture ? "dng" : "heic"
+        // Extension from the ACTUAL container (a silent ProRAW fallback delivers HEIC —
+        // never name those .dng again).
+        let ext: String = {
+            guard let t = CGImageSourceGetType(src) as String? else { return "heic" }
+            if t == "com.adobe.raw-image" || t.hasSuffix(".dng") { return "dng" }
+            return UTType(t)?.preferredFilenameExtension ?? "heic"
+        }()
         let url = captureDir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).\(ext)")
         do { try data.write(to: url) } catch { statusText = "Couldn't save the frame."; return }
         // HDR: keep every raw bracket frame alongside (dark→bright) for layer stitching.
