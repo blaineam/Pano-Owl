@@ -11,7 +11,8 @@ enum StreamingTIFF {
     /// `raw16URL` is top-down RGBA, 16-bit little-endian per channel (8 B/px), width×height —
     /// exactly what `OutOfCoreCompositor` streams to disk. Output is RGBA BigTIFF, 16-bit when
     /// `bitDepth == .sixteen` else 8-bit (high byte of each channel).
-    static func write(raw16URL: URL, width: Int, height: Int, bitDepth: BitDepth, to outURL: URL) throws {
+    static func write(raw16URL: URL, width: Int, height: Int, bitDepth: BitDepth, to outURL: URL,
+                      xmpPacket: Data? = nil) throws {
         precondition(width > 0 && height > 0)
         let sixteen = (bitDepth == .sixteen)
         let sampleBytes = sixteen ? 2 : 1
@@ -65,22 +66,27 @@ enum StreamingTIFF {
         // External arrays (strip offsets/counts, when >1 strip) are laid out right after the IFD.
         let bps = UInt16(sixteen ? 16 : 8)
         let ifdOffset = pos
-        let entries: [(tag: UInt16, type: UInt16, count: UInt64, inline: UInt64?, external: [UInt64]?)] = [
-            (256, 4, 1, UInt64(width), nil),                                   // ImageWidth (LONG)
-            (257, 4, 1, UInt64(height), nil),                                  // ImageLength
-            (258, 3, 4, packShorts4(bps, bps, bps, bps), nil),                 // BitsPerSample (4×SHORT, inline)
-            (259, 3, 1, 1, nil),                                               // Compression = none
-            (262, 3, 1, 2, nil),                                               // Photometric = RGB
+        // `externalBytes`: raw byte payloads (e.g. the XMP packet, tag 700) laid out after
+        // the numeric external arrays.
+        var entries: [(tag: UInt16, type: UInt16, count: UInt64, inline: UInt64?, external: [UInt64]?, externalBytes: Data?)] = [
+            (256, 4, 1, UInt64(width), nil, nil),                              // ImageWidth (LONG)
+            (257, 4, 1, UInt64(height), nil, nil),                             // ImageLength
+            (258, 3, 4, packShorts4(bps, bps, bps, bps), nil, nil),            // BitsPerSample (4×SHORT, inline)
+            (259, 3, 1, 1, nil, nil),                                          // Compression = none
+            (262, 3, 1, 2, nil, nil),                                          // Photometric = RGB
             (273, 16, UInt64(nStrips), nStrips == 1 ? stripOffsets[0] : nil,   // StripOffsets (LONG8)
-             nStrips == 1 ? nil : stripOffsets),
-            (277, 3, 1, 4, nil),                                               // SamplesPerPixel
-            (278, 4, 1, UInt64(stripRows), nil),                               // RowsPerStrip
+             nStrips == 1 ? nil : stripOffsets, nil),
+            (277, 3, 1, 4, nil, nil),                                          // SamplesPerPixel
+            (278, 4, 1, UInt64(stripRows), nil, nil),                          // RowsPerStrip
             (279, 16, UInt64(nStrips), nStrips == 1 ? stripByteCounts[0] : nil,// StripByteCounts (LONG8)
-             nStrips == 1 ? nil : stripByteCounts),
-            (338, 3, 1, 2, nil),                                               // ExtraSamples = unassociated alpha
-            (339, 3, 4, packShorts4(1, 1, 1, 1), nil),                         // SampleFormat = uint
+             nStrips == 1 ? nil : stripByteCounts, nil),
+            (338, 3, 1, 2, nil, nil),                                          // ExtraSamples = unassociated alpha
+            (339, 3, 4, packShorts4(1, 1, 1, 1), nil, nil),                    // SampleFormat = uint
         ]
-        // Offsets of the external arrays: after the IFD block (tagCount + entries + nextOffset).
+        if let xmp = xmpPacket, !xmp.isEmpty {
+            entries.append((700, 1, UInt64(xmp.count), nil, nil, xmp))          // XMP packet (BYTE)
+        }
+        // Offsets of the external payloads: after the IFD block (tagCount + entries + nextOffset).
         let ifdBytes = 8 + entries.count * 20 + 8
         var extCursor = ifdOffset + UInt64(ifdBytes)
         var ifd = Data()
@@ -92,6 +98,11 @@ enum StreamingTIFF {
                 ifd.appendLE(extCursor)
                 for v in arr { externalBlob.appendLE(v) }
                 extCursor += UInt64(arr.count * 8)
+            } else if let bytes = e.externalBytes {
+                ifd.appendLE(extCursor)
+                externalBlob.append(bytes)
+                if bytes.count % 2 == 1 { externalBlob.append(0) }   // keep offsets even
+                extCursor += UInt64(bytes.count + (bytes.count % 2))
             } else {
                 ifd.appendLE(e.inline ?? 0)
             }

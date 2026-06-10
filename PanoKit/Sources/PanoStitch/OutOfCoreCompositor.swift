@@ -62,7 +62,7 @@ struct OutOfCoreCompositor {
     /// Forces the out-of-core path so the raw file always exists.
     func compositeStreaming(jobs: [WarpJob], canvasW: Int, canvasH: Int, bitDepth: BitDepth,
                             textureBudget: Int, mapBudget: Int, multiBand: Bool = false, deghost: Bool = false,
-                            encodeOutput: Bool = true,
+                            encodeOutput: Bool = true, xmpPacket: Data? = nil,
                             loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)?,
                             loadMap: ((Int) -> (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int)?)?,
                             report: (Double) -> Void,
@@ -272,7 +272,8 @@ struct OutOfCoreCompositor {
         } else {
             try? outFH?.close()
             if encodeOutput {
-                try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
+                try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, to: outputURL,
+                              bitDepth: bitDepth, xmpPacket: xmpPacket)
                 try? FileManager.default.removeItem(at: rawURL)
             }
             // encodeOutput == false: the .raw16 stays for the HDR layer fuse.
@@ -543,7 +544,8 @@ struct OutOfCoreCompositor {
         }
     }
 
-    func encodeRaw(rawURL: URL, width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
+    func encodeRaw(rawURL: URL, width: Int, height: Int, to url: URL, bitDepth: BitDepth,
+                   xmpPacket: Data? = nil) throws {
         // Encoding a CGImage realizes the WHOLE canvas (~width·height·(8 raw + ~4 out) bytes).
         // Above what memory can hold, stream a BigTIFF strip-by-strip instead (peak ≈ one
         // strip) — this is what lets a gigapixel pano export on a phone without an OOM. The
@@ -553,7 +555,8 @@ struct OutOfCoreCompositor {
         let cost = width * height * 12
         if cost > Stitcher.availBytes() / 2 || (bitDepth == .sixteen && cost > Stitcher.availBytes() / 4) {
             let tiffURL = url.deletingPathExtension().appendingPathExtension("tiff")
-            try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height, bitDepth: bitDepth, to: tiffURL)
+            try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height, bitDepth: bitDepth,
+                                    to: tiffURL, xmpPacket: xmpPacket)
             return
         }
         guard let provider = CGDataProvider(url: rawURL as CFURL) else { throw CompError.io("provider") }

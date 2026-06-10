@@ -144,6 +144,21 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Partial-360 placement, border ring fix, one Save button (round 21)
+- **Partial panoramas now occupy only their real slice of the 360 sphere** in
+  the in-app viewer: the result's GPano CroppedArea metadata is read and the
+  band is placed onto a black full-sphere canvas at the correct offsets instead
+  of being stretched around the whole sphere. The streaming **BigTIFF now
+  carries the GPano XMP too** (as a TIFF tag written during the stream — it
+  can't be metadata-rewritten afterwards without realizing the whole canvas).
+- **Fixed the stray 1-px ring floating ~30 px outside the stitch edge**: pixels
+  where the blend's feather tail was nearly zero got amplified by the
+  normalize division (rgb ÷ ~1e-6). All resolve shaders now apply a 1%
+  confidence floor — fringe pixels become transparent instead of a bright ring.
+- **One Save button for captured frames**: the share sheet already covers
+  Files, Photos ("Save Images"), and AirDrop — the separate "Save to Photos"
+  button is gone and "Save frames to Files…" is now just "Save".
+
 ### The real 48 MP/ProRAW fix + grid stability (round 20)
 - **Frames were ~12 MP no matter the setting — root cause: deferred photo
   delivery.** The photo output's modern default delivers an immediate ~12 MP

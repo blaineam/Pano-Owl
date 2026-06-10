@@ -114,7 +114,9 @@ kernel void normalize_accum(texture2d<float, access::read>  accum [[texture(0)]]
                             uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
     float4 a = accum.read(gid);
-    if (a.a > 0.0001) {
+    // Confidence floor: pixels whose total weight is the feather's last ~1% are noise —
+    // dividing them out amplified a stray 1-px ring just outside the real content edge.
+    if (a.a > 0.01) {
         dst.write(float4(a.rgb / a.a, 1.0), gid);
     } else {
         dst.write(float4(0.0, 0.0, 0.0, 0.0), gid);
@@ -361,11 +363,11 @@ kernel void band_resolve_deghost(texture2d<float, access::read>  lowAcc   [[text
                                  uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
     float4 lo = lowAcc.read(gid), hi = highBest.read(gid);
-    if (hi.a > 0.0) {
+    if (hi.a > 0.0 && lo.a > 0.01) {
         // Winner's single-source detail + the steeply-feathered low band (normalized).
-        // Gate on the high band's coverage (always > 0 where covered) so thin-feather
-        // underflow at the very frame edge can't punch a hole.
-        float3 low = lo.rgb / max(lo.a, 1e-20);
+        // The low band needs a confidence floor: dividing by its near-zero tail
+        // amplified a stray 1-px ring floating outside the real content edge.
+        float3 low = lo.rgb / lo.a;
         dst.write(float4(low + hi.rgb, 1.0), gid);
     } else {
         dst.write(float4(0), gid);
@@ -379,9 +381,10 @@ kernel void band_resolve(texture2d<float, access::read>  lowAcc  [[texture(0)]],
                          uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
     float4 lo = lowAcc.read(gid), hi = highAcc.read(gid);
-    if (lo.a > 0.0001) {
+    // Same confidence floor as normalize_accum (kills the amplified border ring).
+    if (lo.a > 0.01) {
         float3 low = lo.rgb / lo.a;
-        float3 high = hi.a > 0.0001 ? hi.rgb / hi.a : float3(0);
+        float3 high = hi.a > 0.01 ? hi.rgb / hi.a : float3(0);
         dst.write(float4(low + high, 1.0), gid);
     } else {
         dst.write(float4(0), gid);

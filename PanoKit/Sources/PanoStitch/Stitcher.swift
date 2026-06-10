@@ -328,6 +328,7 @@ public struct Stitcher: Sendable {
                 projResult = try composeProjection(ctx: ctx, ingest: ingest, compositor: &compositor,
                                                    urls: usedIdx.map { urls[$0] },
                                                    exposureLayers: usedLayers,
+                                                   heading: request.geoTag.headingDegrees,
                                                    cameras: usedIdx.map { reg.cameras[$0] },
                                                    fullSizes: fullSizes, fScale: fScales.first ?? 1,
                                                    projection: request.options.projection,
@@ -487,7 +488,7 @@ public struct Stitcher: Sendable {
     // MARK: - Projection compose (equirectangular / cylindrical, streamed)
 
     private func composeProjection(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
-                                   urls: [URL], exposureLayers: [[URL]]? = nil,
+                                   urls: [URL], exposureLayers: [[URL]]? = nil, heading: Double? = nil,
                                    cameras: [CVBackend.CVCamera], fullSizes: [(w: Int, h: Int)],
                                    fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
                                    gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
@@ -574,6 +575,13 @@ public struct Stitcher: Sendable {
             return (m.xmap, m.ymap, m.mapW, m.mapH, m.cornerX - minX, m.cornerY - minY)
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
+        // The streaming BigTIFF can't be metadata-rewritten afterwards (that would realize
+        // the whole canvas), so the GPano XMP rides along as a TIFF tag at write time.
+        let tiffXMP: Data? = projection == .spherical
+            ? PanoExporter.equirectGPanoMeta(width: canvasW, height: canvasH,
+                                             sphere: .init(scale: scale, originX: minX, originY: minY),
+                                             heading: heading).xmpPacket().data(using: .utf8)
+            : nil
         if let layers = exposureLayers, layers.count >= 2 {
             // HDR: stitch every RAW exposure layer with the SAME geometry (same jobs/maps),
             // then exposure-fuse the layer canvases strip-by-strip into the final output —
@@ -604,11 +612,13 @@ public struct Stitcher: Sendable {
                 report(.compose, 0.95 + 0.04 * f, "Fusing HDR \(Int(f * 100))%")
             }
             layerRaws.forEach { try? FileManager.default.removeItem(at: $0) }
-            try compositor.encodeRaw(rawURL: fusedRaw, width: canvasW, height: canvasH, to: outURL, bitDepth: bitDepth)
+            try compositor.encodeRaw(rawURL: fusedRaw, width: canvasW, height: canvasH, to: outURL,
+                                     bitDepth: bitDepth, xmpPacket: tiffXMP)
             try? FileManager.default.removeItem(at: fusedRaw)
         } else {
             _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
-                                                  textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost, loadTexture: loadTexture,
+                                                  textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost,
+                                                  xmpPacket: tiffXMP, loadTexture: loadTexture,
                                                   loadMap: loadMap, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
                                                   to: outURL)
         }

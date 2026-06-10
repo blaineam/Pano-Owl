@@ -440,17 +440,6 @@ final class ARCaptureController: NSObject {
         statusText = "Removed — re-aim to recapture."
     }
 
-    /// Save every captured frame to the photo library (for keeping/using later).
-    func saveFramesToPhotos() async {
-        guard !capturedURLs.isEmpty else { return }
-        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else {
-            statusText = "Photos access denied — enable it in Settings."; return
-        }
-        do { try await addToPhotoLibrary(capturedURLs); statusText = "Saved \(captures.count) frames to Photos." }
-        catch { statusText = "Couldn't save frames: \(error.localizedDescription)" }
-    }
-
     func reset() {
         captures.removeAll()
         PendingCaptureStore.clear()

@@ -1,0 +1,60 @@
+import Foundation
+import CoreGraphics
+import ImageIO
+import PanoMetadata
+
+/// Places a PARTIAL equirectangular panorama onto the full sphere for viewing.
+///
+/// The stitched band carries GPano CroppedArea/FullPano metadata that says which part of
+/// the sphere it covers; ignoring it (wrapping the band around the whole sphere) stretches
+/// e.g. a 120° sweep across 360°. This reads the XMP (PNG/HEIC via ImageIO, BigTIFF via
+/// its XMP tag — both written by the stitcher) and, when the image is a crop, composites a
+/// bounded-size preview onto a black full-sphere canvas at the correct offsets.
+enum PanoramaPlacement {
+
+    /// A viewer-ready equirectangular image for `url` (≤ `maxPixel` wide). Returns nil when
+    /// the file can't be read; returns the plain (downsampled) image when there's no GPano
+    /// crop (already full sphere, or no metadata).
+    static func viewerImage(for url: URL, maxPixel: CGFloat = 4096) -> PlatformImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let meta = gpano(from: src),
+              meta.croppedAreaImageWidthPixels < meta.fullPanoWidthPixels
+                || meta.croppedAreaImageHeightPixels < meta.fullPanoHeightPixels else {
+            return PlatformImage.downsampled(contentsOf: url, maxPixel: Int(maxPixel))
+        }
+        let scale = min(1, Double(maxPixel) / Double(meta.fullPanoWidthPixels))
+        let fullW = max(2, Int((Double(meta.fullPanoWidthPixels) * scale).rounded()))
+        let fullH = max(1, Int((Double(meta.fullPanoHeightPixels) * scale).rounded()))
+        let cropW = max(1, Int((Double(meta.croppedAreaImageWidthPixels) * scale).rounded()))
+        let cropH = max(1, Int((Double(meta.croppedAreaImageHeightPixels) * scale).rounded()))
+        let left = Int((Double(meta.croppedAreaLeftPixels) * scale).rounded())
+        let top = Int((Double(meta.croppedAreaTopPixels) * scale).rounded())
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceCreateThumbnailWithTransform: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: max(cropW, cropH)]
+        guard let band = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary),
+              let ctx = CGContext(data: nil, width: fullW, height: fullH, bitsPerComponent: 8,
+                                  bytesPerRow: fullW * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return PlatformImage.downsampled(contentsOf: url, maxPixel: Int(maxPixel))
+        }
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: fullW, height: fullH))
+        // CGContext origin is bottom-left; GPano top offset is from the image top.
+        ctx.draw(band, in: CGRect(x: left, y: fullH - top - cropH, width: cropW, height: cropH))
+        guard let cg = ctx.makeImage() else { return nil }
+        #if os(iOS)
+        return PlatformImage(cgImage: cg)
+        #else
+        return PlatformImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        #endif
+    }
+
+    /// GPano metadata from the file's XMP (ImageIO surfaces XMP for PNG/HEIC/TIFF alike).
+    private static func gpano(from src: CGImageSource) -> GPanoMetadata? {
+        guard let meta = CGImageSourceCopyMetadataAtIndex(src, 0, nil),
+              let xmpData = CGImageMetadataCreateXMPData(meta, nil) as Data?,
+              let xmp = String(data: xmpData, encoding: .utf8) else { return nil }
+        return GPanoParser.parse(xmp: xmp)
+    }
+}

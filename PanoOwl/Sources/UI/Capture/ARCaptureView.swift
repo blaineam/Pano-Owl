@@ -295,13 +295,10 @@ struct ARCaptureView: View {
                     }
                     if !cam.captures.isEmpty {
                         Section("Captured frames (\(cam.captures.count))") {
-                            Button {
-                                Task { await cam.saveFramesToPhotos() }
-                            } label: { Label("Save frames to Photos", systemImage: "photo.on.rectangle.angled") }
-                            // Export the raw frames to Files (iCloud Drive, a folder, etc.)
-                            // to stitch or use later.
+                            // One Save: the share sheet covers Files, Photos ("Save Images"),
+                            // AirDrop, etc. — a separate Photos button was redundant.
                             ShareLink(items: cam.capturedURLs) {
-                                Label("Save frames to Files…", systemImage: "folder.badge.plus")
+                                Label("Save", systemImage: "square.and.arrow.up")
                             }
                         }
                     }

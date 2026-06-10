@@ -352,7 +352,11 @@ struct StitchView: View {
             .background(.ultraThinMaterial)
         }
         .panoCover(isPresented: $show360) {
-            if let img = model.resultImage {
+            // Place a PARTIAL band onto the full sphere from its GPano metadata — wrapping
+            // the band around the whole sphere stretches e.g. a 120° sweep across 360°.
+            if let url = model.resultURL, let placed = PanoramaPlacement.viewerImage(for: url) {
+                NavigationStack { Pano360View(image: placed, title: "Panorama") }
+            } else if let img = model.resultImage {
                 NavigationStack { Pano360View(image: img, title: "Panorama") }
             }
         }

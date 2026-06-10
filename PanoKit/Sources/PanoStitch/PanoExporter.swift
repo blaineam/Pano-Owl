@@ -123,10 +123,10 @@ struct PanoExporter {
 
     // MARK: - GPano XMP injection
 
-    /// Compute the GPano CroppedArea/FullPano fields for an equirectangular band
-    /// and embed them. Static so the out-of-core path can call it after encoding.
-    static func injectEquirectGPano(into url: URL, width: Int, height: Int,
-                                    sphere: SphereInfo, heading: Double? = nil) throws {
+    /// GPano CroppedArea/FullPano fields for an equirectangular band — shared by the
+    /// ImageIO injection (PNG/HEIC) and the streaming BigTIFF's XMP tag.
+    static func equirectGPanoMeta(width: Int, height: Int,
+                                  sphere: SphereInfo, heading: Double? = nil) -> GPanoMetadata {
         let fullW = Int((2 * Double.pi * sphere.scale).rounded())
         let fullH = Int((Double.pi * sphere.scale).rounded())
         let left = min(max(sphere.originX + fullW / 2, 0), max(fullW - width, 0))
@@ -134,7 +134,7 @@ struct PanoExporter {
         // cropped-area top offset is measured from the opposite edge.
         let topUnflipped = min(max(sphere.originY + fullH / 2, 0), max(fullH - height, 0))
         let top = max(0, max(fullH, height) - height - topUnflipped)
-        let meta = GPanoMetadata(
+        return GPanoMetadata(
             fullPanoWidthPixels: max(fullW, width),
             fullPanoHeightPixels: max(fullH, height),
             croppedAreaImageWidthPixels: width,
@@ -142,7 +142,14 @@ struct PanoExporter {
             croppedAreaLeftPixels: left,
             croppedAreaTopPixels: top,
             poseHeadingDegrees: heading)
-        try injectGPano(meta, into: url)
+    }
+
+    /// Compute the GPano CroppedArea/FullPano fields for an equirectangular band
+    /// and embed them. Static so the out-of-core path can call it after encoding.
+    static func injectEquirectGPano(into url: URL, width: Int, height: Int,
+                                    sphere: SphereInfo, heading: Double? = nil) throws {
+        try injectGPano(equirectGPanoMeta(width: width, height: height,
+                                          sphere: sphere, heading: heading), into: url)
     }
 
     /// Write GPS (lat/lon/alt) EXIF into the file. Reliable for HEIC/JPEG; PNG GPS
