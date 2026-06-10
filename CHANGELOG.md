@@ -144,6 +144,16 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Accurate auto-inscribe (round 21b)
+- **Auto-crop finds the true largest black-free rectangle now.** The old mask
+  treated every dark pixel as invalid, so shadows / night sky / dark furniture
+  punched holes in the coverage and the rectangle dodged real content. Invalid
+  is now defined as (transparent or near-black) **connected to the canvas
+  border** (flood fill) — interior darkness stays valid. Mask resolution raised
+  700→1600 px for tighter edges, with a one-cell conservative inset so no
+  sub-pixel black fringe survives at full resolution. Still instant (linear
+  flood + the exact stack-based maximal-rectangle solve).
+
 ### Partial-360 placement, border ring fix, one Save button (round 21)
 - **Partial panoramas now occupy only their real slice of the 360 sphere** in
   the in-app viewer: the result's GPano CroppedArea metadata is read and the

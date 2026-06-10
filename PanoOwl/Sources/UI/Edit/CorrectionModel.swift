@@ -55,7 +55,7 @@ final class CorrectionModel {
         let bent = correction.bend(base)
         let geom = correction.applyGeometry(to: CIImage(cgImage: bent))
         guard let geomCG = context.createCGImage(geom, from: geom.extent),
-              let small = Self.downscale(geomCG, maxDimension: 700) else { return }
+              let small = Self.downscale(geomCG, maxDimension: 1600) else { return }
 
         let w = small.width, h = small.height
         var px = [UInt8](repeating: 0, count: w * h * 4)
@@ -66,17 +66,40 @@ final class CorrectionModel {
         ctx.translateBy(x: 0, y: CGFloat(h)); ctx.scaleBy(x: 1, y: -1)   // row 0 = top
         ctx.draw(small, in: CGRect(x: 0, y: 0, width: w, height: h))
 
-        // Valid = opaque AND not a near-black border. (Warps often leave OPAQUE black
-        // edges, not transparent ones, so an alpha-only test left black cut-outs.)
-        var mask = [Bool](repeating: false, count: w * h)
-        for i in 0..<(w * h) {
+        // Invalid = (transparent OR near-black) **and connected to the canvas border**.
+        // The old "any dark pixel is invalid" rule treated dark CONTENT — shadows, night
+        // sky, dark furniture — as holes, so the rectangle dodged legitimate image area
+        // and came out small or oddly placed. Border-flood keeps interior darkness valid
+        // while still eating opaque-black warp edges (which always touch the border).
+        let n = w * h
+        var candidate = [Bool](repeating: false, count: n)   // could be border filler
+        for i in 0..<n {
             let a = px[i * 4 + 3]
             let lum = Int(px[i * 4]) + Int(px[i * 4 + 1]) + Int(px[i * 4 + 2])
-            mask[i] = a > 24 && lum > 18
+            candidate[i] = a <= 24 || lum <= 18
         }
+        var invalid = [Bool](repeating: false, count: n)
+        var queue = [Int](); queue.reserveCapacity(n / 8)
+        func seed(_ i: Int) { if candidate[i], !invalid[i] { invalid[i] = true; queue.append(i) } }
+        for x in 0..<w { seed(x); seed((h - 1) * w + x) }
+        for y in 0..<h { seed(y * w); seed(y * w + (w - 1)) }
+        var head = 0
+        while head < queue.count {
+            let i = queue[head]; head += 1
+            let x = i % w, y = i / w
+            if x > 0 { seed(i - 1) }
+            if x < w - 1 { seed(i + 1) }
+            if y > 0 { seed(i - w) }
+            if y < h - 1 { seed(i + w) }
+        }
+        var mask = [Bool](repeating: false, count: n)
+        for i in 0..<n { mask[i] = !invalid[i] }
 
-        guard let rect = InscribedRect.largest(mask: mask, width: w, height: h),
-              rect.width > 4, rect.height > 4 else { return }
+        guard var rect = InscribedRect.largest(mask: mask, width: w, height: h),
+              rect.width > 6, rect.height > 6 else { return }
+        // One-cell conservative inset: downscale blending can smear a sub-cell black
+        // fringe across the boundary cells — guarantee a clean edge at full resolution.
+        rect = (x: rect.x + 1, y: rect.y + 1, width: rect.width - 2, height: rect.height - 2)
         var c = correction
         c.cropLeft = Double(rect.x) / Double(w)
         c.cropRight = Double(w - (rect.x + rect.width)) / Double(w)
