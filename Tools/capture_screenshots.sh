@@ -57,7 +57,9 @@ capture_device() {  # <udid> <subdir>
   shoot 01-library -PanoOwlTab library
   shoot 02-stitch  -PanoOwlTab stitch
   shoot 03-viewer  -PanoOwlDemo 360
-  shoot 04-about   -PanoOwlTab about
+  # (no 4th scene: "-PanoOwlTab about" has no tab — SwiftUI fell back to the first
+  # tab and silently duplicated the Library shot; Capture shows "AR Not Supported"
+  # in the simulator.)
   echo "✔ ${out}"
 }
 
