@@ -149,6 +149,9 @@ final class CameraSession: NSObject, @unchecked Sendable {
             let fmt: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.hevc]
             let settings = AVCapturePhotoBracketSettings(
                 rawPixelFormatType: 0, processedFormat: fmt, bracketedSettings: exposures)
+            // Without this, brackets capture at the format DEFAULT (~12 MP) regardless of
+            // the operator's 24/48 MP selection — single captures set it; brackets must too.
+            if #available(iOS 16.0, *) { settings.maxPhotoDimensions = photoOutput.maxPhotoDimensions }
             settings.isLensStabilizationEnabled = photoOutput.isLensStabilizationDuringBracketedCaptureSupported
             let delegate = BracketDelegate(targetID: targetID, expected: biases.count) { [weak self] datas, tid in
                 onPhotos(datas, tid)

@@ -144,6 +144,37 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Drift bias calibration + start-frame recapture (round 17b)
+- **Planar drift bubble no longer "shoots left."** Double-integrating even a
+  constant few-milli-g accelerometer bias runs away quadratically — and the
+  pitched-down planar pose put that bias on the x-axis. The first ~0.13 s of
+  each capture window now calibrates the bias (inside the settle delay, before
+  the still fires) and integration uses bias-subtracted acceleration with a
+  firmer velocity decay.
+- **A movement-discard of the START frame re-arms the shutter.** Cancelling the
+  first frame left `started = true` with zero captures — an empty frontier the
+  shutter had no target in, so only Reset recovered. It now reverts to the
+  pre-start state: tap the shutter to re-anchor and begin again.
+
+### HDR rework — stitch the raw brackets, fuse at the end (round 17)
+- **HDR no longer pre-fuses each cell** (that produced over-exposed, upside-down,
+  EXIF-stripped ~12 MP frames whose missing focal prior wrecked registration —
+  the doubled hallway/ceiling and dropped frames). Instead the RAW bracket
+  frames are kept per cell; the stitcher registers on the 0 EV layer, composes
+  **every exposure layer with the same geometry**, then streaming-fuses the
+  layer canvases (Mertens well-exposedness weights, strip-by-strip, peak ≈ a few
+  strips) into a **16-bit** output — BigTIFF when it's too large to encode in
+  RAM. Full bit depth and full EXIF preserved end-to-end.
+- **Brackets now capture at the selected resolution** (24/48 MP): bracket
+  settings get `maxPhotoDimensions` like single captures do (they defaulted to
+  ~12 MP regardless of the picker).
+- **Mode switch, again, for real**: the CoreMotion handler was writing `roll`
+  at 60 Hz all the time (raised from 30 Hz for the drift bubble) — another
+  always-on Observation churn re-rendering the Settings sheet. `roll` now only
+  updates while the hold-still overlay is actually visible.
+- Interrupted-capture recovery keeps HDR: bracket filenames persist in the
+  manifest and the resume card stitches with the layers.
+
 ### Hold-still movement bubble + auto-discard (round 16)
 - **The capture pause now shows movement through space, not just tilt.** ARKit is
   paused while the high-res still is taken, so the phone's translation is

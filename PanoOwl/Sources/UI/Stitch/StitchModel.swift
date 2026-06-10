@@ -52,6 +52,9 @@ final class StitchModel {
     /// Per-frame capture directions (guided-capture grid), parallel to sourceURLs — lets
     /// registration match only nearby frames. nil for photo/video/Files imports.
     private var sourceDirections: [SIMD3<Float>]?
+    /// HDR raw exposure layers (each parallel to sourceURLs) from a bracketed capture —
+    /// stitched per layer and fused. nil for non-HDR sources.
+    private var sourceLayers: [[URL]]?
     var canReproject: Bool { sourceURLs.count >= 2 && !isBusy }
 
     private let workDir: URL = {
@@ -78,7 +81,7 @@ final class StitchModel {
     /// Materialize the picked photos to disk and run the stitch.
     func stitch(using engine: PanoEngine) async {
         guard pickerItems.count >= 2 else { return }
-        sourceDirections = nil
+        sourceDirections = nil; sourceLayers = nil
         phase = .preparing; didSave = false; resultImage = nil
         do {
             let urls = try await loadFrames()
@@ -114,7 +117,7 @@ final class StitchModel {
 
     /// Extract clean keyframes from a video, then stitch them.
     func stitchFromVideo(_ url: URL, using engine: PanoEngine) async {
-        sourceDirections = nil
+        sourceDirections = nil; sourceLayers = nil
         phase = .preparing; didSave = false; resultImage = nil
         // A handheld video is a rotational pan — register with the homography camera
         // model so any projection (incl. planar) uses the drift-free, bundle-adjusted
@@ -131,15 +134,20 @@ final class StitchModel {
 
     /// Stitch frames handed over from the ARKit capture flow — a pivot (rotational →
     /// spherical) pano. Runs immediately so the Stitch tab shows progress on arrival.
+    /// `exposureLayers`: HDR raw bracket layers (each parallel to urls) — every layer is
+    /// stitched with the same geometry and the canvases fused into a 16-bit output.
     func stitchFromCaptured(_ urls: [URL], directions: [SIMD3<Float>]? = nil,
-                            planar: Bool = false, using engine: PanoEngine) async {
+                            planar: Bool = false, exposureLayers: [[URL]]? = nil,
+                            using engine: PanoEngine) async {
         guard urls.count >= 2 else { phase = .failed("Capture at least two frames."); return }
         sourceDirections = (directions?.count == urls.count) ? directions : nil
+        sourceLayers = (exposureLayers?.allSatisfy { $0.count == urls.count } == true) ? exposureLayers : nil
         // Capture sets tend to have moving subjects (people/pets) — deghost by default;
         // the result screen lets the user turn it back off. Planar capture → flat mosaic.
         options = planar ? StitchOptions(projection: .planar, geometry: .planar)
                          : StitchOptions(projection: .spherical, geometry: .rotational)
         options.deghost = true
+        if sourceLayers != nil { options.bitDepth = .sixteen }   // HDR → preserve bit depth
         phase = .preparing; didSave = false; resultImage = nil
         // Let the just-paused AR capture session release its (large) camera buffers
         // before the stitch starts allocating, so the two don't peak together.
@@ -151,7 +159,7 @@ final class StitchModel {
     /// of images, or a single video. URLs are security-scoped, so we copy each into
     /// our work directory before the engine reads them.
     func stitchFromFiles(_ urls: [URL], using engine: PanoEngine) async {
-        sourceDirections = nil
+        sourceDirections = nil; sourceLayers = nil
         let movieExts: Set<String> = ["mov", "mp4", "m4v", "avi", "qt"]
         let movies = urls.filter { movieExts.contains($0.pathExtension.lowercased()) }
         let images = urls.filter { !movieExts.contains($0.pathExtension.lowercased()) }
@@ -243,7 +251,8 @@ final class StitchModel {
             let outDir = workDir.appendingPathComponent("out-\(UUID().uuidString)", isDirectory: true)
             let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
                                         options: opt, outputDirectory: outDir,
-                                        sourceDirections: sourceDirections)
+                                        sourceDirections: sourceDirections,
+                                        exposureLayers: sourceLayers)
             do {
                 let results = try await engine.stitch(request) { [weak self] progress in
                     Task { @MainActor in

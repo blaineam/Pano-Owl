@@ -57,12 +57,17 @@ struct OutOfCoreCompositor {
     /// are warped on demand from an LRU texture/map cache, and only the final image
     /// touches disk. Peak RAM ≈ one tile + a few cached sources, independent of the
     /// panorama's size; no per-source footprint scratch (which spilled gigabytes).
+    /// `encodeOutput: false` (HDR layers) leaves the composed canvas as the `.raw16` sibling of
+    /// `outputURL` and skips the image encode — the caller fuses the layer raws afterwards.
+    /// Forces the out-of-core path so the raw file always exists.
     func compositeStreaming(jobs: [WarpJob], canvasW: Int, canvasH: Int, bitDepth: BitDepth,
                             textureBudget: Int, mapBudget: Int, multiBand: Bool = false, deghost: Bool = false,
+                            encodeOutput: Bool = true,
                             loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)?,
                             loadMap: ((Int) -> (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int)?)?,
                             report: (Double) -> Void,
                             to outputURL: URL) throws -> (w: Int, h: Int) {
+        precondition(encodeOutput || !inMemory, "encodeOutput:false requires the out-of-core path (raw file)")
         let outRowBytes = canvasW * 8
         var rawData = inMemory ? [UInt8](repeating: 0, count: outRowBytes * canvasH) : []
         let rawURL = outputURL.deletingPathExtension().appendingPathExtension("raw16")
@@ -266,8 +271,11 @@ struct OutOfCoreCompositor {
             try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
         } else {
             try? outFH?.close()
-            try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
-            try? FileManager.default.removeItem(at: rawURL)
+            if encodeOutput {
+                try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
+                try? FileManager.default.removeItem(at: rawURL)
+            }
+            // encodeOutput == false: the .raw16 stays for the HDR layer fuse.
         }
         return (canvasW, canvasH)
     }
@@ -535,12 +543,15 @@ struct OutOfCoreCompositor {
         }
     }
 
-    private func encodeRaw(rawURL: URL, width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
+    func encodeRaw(rawURL: URL, width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
         // Encoding a CGImage realizes the WHOLE canvas (~width·height·(8 raw + ~4 out) bytes).
         // Above what memory can hold, stream a BigTIFF strip-by-strip instead (peak ≈ one
         // strip) — this is what lets a gigapixel pano export on a phone without an OOM. The
         // TIFF goes to the .tiff sibling; the caller uses whichever file exists.
-        if width * height * 12 > Stitcher.availBytes() / 2 {
+        // 16-bit PNG output buffers more than HEIC and doubles the on-disk size, so the
+        // 16-bit path streams at a quarter of available memory instead of half.
+        let cost = width * height * 12
+        if cost > Stitcher.availBytes() / 2 || (bitDepth == .sixteen && cost > Stitcher.availBytes() / 4) {
             let tiffURL = url.deletingPathExtension().appendingPathExtension("tiff")
             try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height, bitDepth: bitDepth, to: tiffURL)
             return

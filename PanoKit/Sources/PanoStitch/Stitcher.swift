@@ -317,11 +317,17 @@ public struct Stitcher: Sendable {
         // Attempt the projection compose; on a *non-cancellation* failure fall back to the
         // planar mosaic. A user abort (CancellationError) must propagate — NOT silently
         // re-run the whole compose as planar (which is why the abort button "did nothing").
+        // HDR: raw bracket layers, filtered to the registered frames (parallel to images).
+        let usedLayers: [[URL]]? = request.exposureLayers.flatMap { layers in
+            let ok = layers.allSatisfy { $0.count == request.images.count }
+            return ok && layers.count >= 2 ? layers.map { layer in usedIdx.map { layer[$0] } } : nil
+        }
         var projResult: (w: Int, h: Int, sphere: PanoExporter.SphereInfo?)?
         if wantsProjection, let reg = registration, reg.hasCameraGeometry {
             do {
                 projResult = try composeProjection(ctx: ctx, ingest: ingest, compositor: &compositor,
                                                    urls: usedIdx.map { urls[$0] },
+                                                   exposureLayers: usedLayers,
                                                    cameras: usedIdx.map { reg.cameras[$0] },
                                                    fullSizes: fullSizes, fScale: fScales.first ?? 1,
                                                    projection: request.options.projection,
@@ -481,7 +487,8 @@ public struct Stitcher: Sendable {
     // MARK: - Projection compose (equirectangular / cylindrical, streamed)
 
     private func composeProjection(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
-                                   urls: [URL], cameras: [CVBackend.CVCamera], fullSizes: [(w: Int, h: Int)],
+                                   urls: [URL], exposureLayers: [[URL]]? = nil,
+                                   cameras: [CVBackend.CVCamera], fullSizes: [(w: Int, h: Int)],
                                    fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
                                    gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
                                    bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
@@ -567,10 +574,44 @@ public struct Stitcher: Sendable {
             return (m.xmap, m.ymap, m.mapW, m.mapH, m.cornerX - minX, m.cornerY - minY)
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
-        _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
-                                              textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost, loadTexture: loadTexture,
-                                              loadMap: loadMap, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
-                                              to: outURL)
+        if let layers = exposureLayers, layers.count >= 2 {
+            // HDR: stitch every RAW exposure layer with the SAME geometry (same jobs/maps),
+            // then exposure-fuse the layer canvases strip-by-strip into the final output —
+            // full bit depth preserved, no per-frame pre-fusing.
+            Self.diag("STAGE compose-hdr: \(layers.count) exposure layers, canvas=\(canvasW)x\(canvasH)")
+            compositor.inMemory = false   // the fuse needs each layer's raw file
+            var layerRaws: [URL] = []
+            for (li, layerURLs) in layers.enumerated() {
+                let layerOut = outURL.deletingPathExtension().appendingPathExtension("layer\(li).heic")
+                let loadLayerTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
+                    guard let f = try? ingest.loadFullTexture(url: layerURLs[idx], cap: cap) else { return nil }
+                    self.applyExposure(f.texture, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, ctx: ctx)
+                    return (f.texture, f.width, f.height)
+                }
+                _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
+                                                      textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost,
+                                                      encodeOutput: false, loadTexture: loadLayerTexture, loadMap: loadMap,
+                                                      report: { f in
+                                                          let g = (Double(li) + f) / Double(layers.count)
+                                                          report(.compose, 0.8 + 0.15 * g, "Exposure \(li + 1)/\(layers.count) — \(Int(f * 100))%")
+                                                      },
+                                                      to: layerOut)
+                layerRaws.append(layerOut.deletingPathExtension().appendingPathExtension("raw16"))
+                try Task.checkCancellation()
+            }
+            let fusedRaw = outURL.deletingPathExtension().appendingPathExtension("fused.raw16")
+            try StreamingFuse.fuseRaw16(layerURLs: layerRaws, width: canvasW, height: canvasH, to: fusedRaw) { f in
+                report(.compose, 0.95 + 0.04 * f, "Fusing HDR \(Int(f * 100))%")
+            }
+            layerRaws.forEach { try? FileManager.default.removeItem(at: $0) }
+            try compositor.encodeRaw(rawURL: fusedRaw, width: canvasW, height: canvasH, to: outURL, bitDepth: bitDepth)
+            try? FileManager.default.removeItem(at: fusedRaw)
+        } else {
+            _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
+                                                  textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost, loadTexture: loadTexture,
+                                                  loadMap: loadMap, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
+                                                  to: outURL)
+        }
         let sphere = projection == .spherical
             ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil
         return (canvasW, canvasH, sphere)

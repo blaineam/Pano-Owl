@@ -14,7 +14,6 @@ struct ARCaptureView: View {
     let isActive: Bool
     @Environment(CaptureHandoff.self) private var handoff
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.panoEngine) private var engine
     @State private var cam = ARCaptureController()
     @State private var showSettings = false
 
@@ -49,15 +48,6 @@ struct ARCaptureView: View {
             .navigationTitle("Capture")
             .navigationBarTitleDisplayMode(.inline)
             .keepAwake(cam.running && isActive)
-            .task {
-                // Give the controller a way to fuse an HDR bracket using the engine.
-                cam.fuseBracket = { urls in
-                    let dir = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("hdr-\(UUID().uuidString)", isDirectory: true)
-                    return try? await engine.fuseExposures(urls.map { PanoSourceImage(url: $0) },
-                                                           outputDirectory: dir, bitDepth: .eight).outputURL
-                }
-            }
             .onChange(of: isActive, initial: true) { _, active in
                 if active { cam.start() } else { cam.persistSession(); cam.stop() }
             }
@@ -253,6 +243,7 @@ struct ARCaptureView: View {
                     handoff.pendingPlanar = cam.captureMode == .planar
                     handoff.pendingDirections = cam.captureMode == .pivot
                         ? cam.captures.map { PendingCaptureStore.direction(yaw: $0.yaw, pitch: $0.pitch) } : nil
+                    handoff.pendingLayers = cam.capturedExposureLayers
                     handoff.pendingURLs = cam.capturedURLs
                 } label: {
                     Label("\(cam.isGuide ? cam.guideCount : cam.captures.count)",

@@ -112,12 +112,19 @@ public struct StitchRequest: Sendable {
     /// present (e.g. from the guided capture grid) registration only matches frame pairs
     /// that are angularly close — turning the O(n²) match into O(n·k) for large sets.
     public var sourceDirections: [SIMD3<Float>]?
+    /// HDR: the RAW exposure-bracket layers, each parallel to `images` (which is the 0 EV
+    /// layer used for registration). Every layer is stitched with the SAME geometry, then
+    /// the layer canvases are exposure-fused into the final bit-depth-preserving output —
+    /// no per-frame pre-fusing (which strips EXIF and breaks the focal prior).
+    public var exposureLayers: [[URL]]?
     public init(images: [PanoSourceImage], options: StitchOptions = .init(),
                 outputDirectory: URL, geoTag: PanoGeoTag = .init(),
-                sourceDirections: [SIMD3<Float>]? = nil) {
+                sourceDirections: [SIMD3<Float>]? = nil,
+                exposureLayers: [[URL]]? = nil) {
         self.images = images; self.options = options
         self.outputDirectory = outputDirectory; self.geoTag = geoTag
         self.sourceDirections = sourceDirections
+        self.exposureLayers = exposureLayers
     }
 }
 

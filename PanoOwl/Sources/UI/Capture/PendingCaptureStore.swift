@@ -7,9 +7,17 @@ import Foundation
 enum PendingCaptureStore {
     struct Entry: Codable, Sendable {
         let cellID: Int
-        let file: String        // filename within `dir`
+        let file: String        // filename within `dir` (0 EV / single frame)
         let yaw: Double
         let pitch: Double
+        /// HDR: raw bracket filenames (one per exposure, dark→bright), within `dir`.
+        /// nil/absent for non-HDR captures — decodes from old manifests too.
+        var bracketFiles: [String]?
+
+        init(cellID: Int, file: String, yaw: Double, pitch: Double, bracketFiles: [String]? = nil) {
+            self.cellID = cellID; self.file = file; self.yaw = yaw; self.pitch = pitch
+            self.bracketFiles = bracketFiles
+        }
     }
 
     /// Durable folder holding the pending frames + manifest.
@@ -33,6 +41,23 @@ enum PendingCaptureStore {
     }
 
     static func urls() -> [URL] { entries().map { dir.appendingPathComponent($0.file) } }
+
+    /// HDR exposure layers (parallel to `urls()`): layer i = each cell's i-th bracket frame;
+    /// cells without brackets reuse their single frame. nil when no cell carries brackets.
+    static func exposureLayers() -> [[URL]]? {
+        let list = entries()
+        let counts = list.compactMap { $0.bracketFiles?.count }
+        guard let n = counts.max(), n >= 2 else { return nil }
+        return (0..<n).map { i in
+            list.map { e in
+                if let b = e.bracketFiles, b.count == n,
+                   FileManager.default.fileExists(atPath: dir.appendingPathComponent(b[i]).path) {
+                    return dir.appendingPathComponent(b[i])
+                }
+                return dir.appendingPathComponent(e.file)
+            }
+        }
+    }
 
     // MARK: - Resumable AR session (world map + capture frame-of-reference)
 

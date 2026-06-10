@@ -7,6 +7,8 @@ import PanoCore
     var pendingURLs: [URL]?
     var pendingDirections: [SIMD3<Float>]?   // parallel to pendingURLs — speeds registration
     var pendingPlanar = false                // a planar (surface) capture → flat mosaic
+    /// HDR: raw exposure layers (each parallel to pendingURLs) for layer stitching.
+    var pendingLayers: [[URL]]?
 }
 
 /// Top-level navigation. The four v1 clusters map to tabs; Step 1 ships the shell

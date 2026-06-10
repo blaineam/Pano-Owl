@@ -15,10 +15,12 @@ import PanoCapture
 struct ARCapturedFrame: Identifiable {
     let id = UUID()
     let cellID: Int
-    let url: URL
+    let url: URL                 // 0 EV / single frame (registration layer)
     let yaw: Double
     let pitch: Double
     let thumbnail: PlatformImage?
+    /// HDR: the raw bracket frames (dark→bright), kept for exposure-layer stitching.
+    var brackets: [URL]? = nil
 }
 
 /// ARKit-based panorama capture. World tracking gives a rock-solid, drift-free frame
@@ -85,12 +87,21 @@ final class ARCaptureController: NSObject {
     var photoResolutions: [PhotoResolutionOption] = []
     var selectedResolution: PhotoResolutionOption?
 
-    // MARK: HDR bracketing (pivot / planar) — fuse a 3-shot bracket per cell.
+    // MARK: HDR bracketing (pivot / planar) — keep the raw 3-shot bracket per cell; the
+    // stitcher composes each exposure layer and fuses the canvases (full bit depth).
     var hdrMode: HDRBracket = .off
-    /// Injected by the hosting view (which owns the engine): fuses bracket frames → 1 HDR frame.
-    var fuseBracket: (@MainActor ([URL]) async -> URL?)?
     /// True when the current lens/output can take a real exposure bracket.
     var hdrAvailable: Bool { avcam.supportsBracketing }
+    /// HDR exposure layers, parallel to `capturedURLs` (layer i = every cell's i-th bracket
+    /// frame, dark→bright). Cells captured without HDR reuse their single frame in every
+    /// layer; nil when no cell carries brackets.
+    var capturedExposureLayers: [[URL]]? {
+        let counts = captures.compactMap { $0.brackets?.count }
+        guard let n = counts.max(), n >= 2 else { return nil }
+        return (0..<n).map { i in
+            captures.map { f in (f.brackets?.count == n) ? f.brackets![i] : f.url }
+        }
+    }
 
     // MARK: Rig Guide config (pro mode) — custom lens FOV drives the grid spacing.
     var guideFocalMM: Double = 35
@@ -130,6 +141,12 @@ final class ARCaptureController: NSObject {
     private var driftBaseline: CMAttitude?
     private var driftVel = SIMD3<Double>(0, 0, 0)
     private var driftPos = SIMD3<Double>(0, 0, 0)
+    /// Accelerometer bias estimated over the first samples of each capture window —
+    /// double-integrating even a constant few-milli-g bias runs away quadratically (the
+    /// bubble "shot left" in planar, where the pitched-down pose put the bias on x).
+    private var driftBias = SIMD3<Double>(0, 0, 0)
+    private var driftBiasSamples = 0
+    private let driftBiasCalibration = 8   // ~0.13 s at 60 Hz, within the settle delay
     private var lastMotionT: TimeInterval = 0
     private var captureCancelled = false
     /// Movement veto only applies from shutter to photo-in-hand — once the still (or
@@ -178,7 +195,8 @@ final class ARCaptureController: NSObject {
     private let captureDir = PendingCaptureStore.dir
     private func persistManifest() {
         PendingCaptureStore.save(captures.map {
-            .init(cellID: $0.cellID, file: $0.url.lastPathComponent, yaw: $0.yaw, pitch: $0.pitch)
+            .init(cellID: $0.cellID, file: $0.url.lastPathComponent, yaw: $0.yaw, pitch: $0.pitch,
+                  bracketFiles: $0.brackets?.map(\.lastPathComponent))
         })
     }
 
@@ -225,7 +243,12 @@ final class ARCaptureController: NSObject {
             motion.deviceMotionUpdateInterval = 1.0 / 60.0   // 60 Hz for usable drift integration
             motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
                 guard let self, let m else { return }
-                self.roll = self.rollDegrees(m.gravity, self.captureOrientation)
+                // `roll` only shows on the hold-still overlay — writing it at 60 Hz the rest
+                // of the time re-rendered the whole view tree (Observation notifies on every
+                // write) and kept eating the Settings sheet's Picker taps.
+                if self.capturing || self.flash {
+                    self.roll = self.rollDegrees(m.gravity, self.captureOrientation)
+                }
                 self.updateDrift(m)
             }
         }
@@ -293,7 +316,8 @@ final class ARCaptureController: NSObject {
         captures = PendingCaptureStore.entries().map { e in
             let url = d.appendingPathComponent(e.file)
             return ARCapturedFrame(cellID: e.cellID, url: url, yaw: e.yaw, pitch: e.pitch,
-                                   thumbnail: PlatformImage.downsampled(contentsOf: url, maxPixel: 240))
+                                   thumbnail: PlatformImage.downsampled(contentsOf: url, maxPixel: 240),
+                                   brackets: e.bracketFiles.map { $0.map(d.appendingPathComponent) })
         }
         pendingRestoreIDs = captures.map(\.cellID)
         planBuilt = false   // buildPlan rebuilds the matching plan; the IDs re-mark after it
@@ -793,6 +817,7 @@ final class ARCaptureController: NSObject {
     private func updateDrift(_ m: CMDeviceMotion) {
         guard capturing, holdStillActive else {
             driftBaseline = nil; driftVel = .zero; driftPos = .zero
+            driftBias = .zero; driftBiasSamples = 0
             if !capturing {   // keep the last reading on screen during the HDR fuse
                 if captureDriftCM != .zero { captureDriftCM = .zero }
                 if captureTiltDeg != 0 { captureTiltDeg = 0 }
@@ -803,9 +828,17 @@ final class ARCaptureController: NSObject {
         guard let base = driftBaseline else {
             driftBaseline = m.attitude; lastMotionT = m.timestamp; return
         }
+        let raw = SIMD3(m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z) * 9.81
+        // Calibrate the standing accelerometer bias first — integration starts after.
+        if driftBiasSamples < driftBiasCalibration {
+            driftBias += raw; driftBiasSamples += 1
+            if driftBiasSamples == driftBiasCalibration { driftBias /= Double(driftBiasCalibration) }
+            lastMotionT = m.timestamp
+            return
+        }
         let dt = min(0.1, max(0, m.timestamp - lastMotionT)); lastMotionT = m.timestamp
-        let a = SIMD3(m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z) * 9.81
-        driftVel = (driftVel + a * dt) * 0.97
+        let a = raw - driftBias
+        driftVel = (driftVel + a * dt) * 0.95
         driftPos += driftVel * dt
         captureDriftCM = SIMD2(driftPos.x, driftPos.y) * 100
         let att = m.attitude
@@ -829,7 +862,15 @@ final class ARCaptureController: NSObject {
         capturing = false
         cooldown = 20
         lastWasBlurry = false
-        statusText = "Moved too much — frame discarded. Re-aim and it'll recapture."
+        // If the discarded frame was the START frame, nothing is captured yet, so the
+        // frontier is empty and the shutter would have no target — re-arm the start state
+        // so the next shutter tap re-anchors and begins again (no Reset needed).
+        if captures.isEmpty, guideCells.isEmpty {
+            started = false
+            statusText = "Moved too much — tap the shutter to start again."
+        } else {
+            statusText = "Moved too much — frame discarded. Re-aim and it'll recapture."
+        }
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
 
@@ -869,7 +910,7 @@ final class ARCaptureController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [weak self] in
             guard let self, gen == self.captureGen else { return }   // cancelled for movement
             if self.settingsLocked { self.avcam.lockForPanorama() }   // lock focus/exposure/WB
-            if self.hdrMode != .off, self.avcam.supportsBracketing, self.fuseBracket != nil {
+            if self.hdrMode != .off, self.avcam.supportsBracketing {
                 self.avcam.captureBracket(targetID: cellID, biases: self.hdrMode.biases) { [weak self] datas, _ in
                     Task { @MainActor in
                         guard let self, gen == self.captureGen else { return }
@@ -887,33 +928,19 @@ final class ARCaptureController: NSObject {
         }
     }
 
-    /// HDR path: fuse the exposure bracket into one frame, then continue the normal flow.
-    /// The camera is released first so the Metal fuse doesn't stack on the capture session.
+    /// HDR path: keep the RAW bracket frames (EXIF intact). The stitcher composes each
+    /// exposure layer with the same geometry and fuses the canvases at the end — no
+    /// per-frame pre-fusing (which stripped EXIF and broke registration's focal prior).
     private func finishBracketCapture(datas: [Data], cellID: Int, yaw: Double, pitch: Double) async {
-        holdStillActive = false   // photos are in hand — moving during the fuse is harmless
-        guard datas.count >= 2, let fuse = fuseBracket else {
+        guard datas.count >= 2 else {
             finishHybridCapture(data: datas.first, cellID: cellID, yaw: yaw, pitch: pitch); return
         }
-        avcam.stop()
-        statusText = "Fusing HDR…"
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bracket-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        var urls: [URL] = []
-        for (i, d) in datas.enumerated() {
-            let u = dir.appendingPathComponent("ev\(i).heic")
-            if (try? d.write(to: u)) != nil { urls.append(u) }
-        }
-        let gen = captureGen
-        let fused = urls.count >= 2 ? await fuse(urls) : nil
-        guard gen == captureGen else { return }   // movement-cancelled while fusing
-        // Fall back to the middle (0 EV) frame if the fuse fails — never lose the cell.
-        let data = fused.flatMap { try? Data(contentsOf: $0) } ?? datas[datas.count / 2]
-        finishHybridCapture(data: data, cellID: cellID, yaw: yaw, pitch: pitch)
+        finishHybridCapture(data: datas[datas.count / 2], cellID: cellID, yaw: yaw, pitch: pitch,
+                            brackets: datas)
     }
 
-    private func finishHybridCapture(data: Data?, cellID: Int, yaw: Double, pitch: Double) {
+    private func finishHybridCapture(data: Data?, cellID: Int, yaw: Double, pitch: Double,
+                                     brackets: [Data]? = nil) {
         holdStillActive = false
         avcam.stop()        // release the camera
         resumeAR()          // world tracking back on (anchors persist)
@@ -938,8 +965,20 @@ final class ARCaptureController: NSObject {
         // The AVCapture HEIC already carries correct EXIF orientation — save the bytes.
         let url = captureDir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).heic")
         do { try data.write(to: url) } catch { statusText = "Couldn't save the frame."; return }
+        // HDR: keep every raw bracket frame alongside (dark→bright) for layer stitching.
+        var bracketURLs: [URL]?
+        if let brackets, brackets.count >= 2 {
+            var urls: [URL] = []
+            for (i, d) in brackets.enumerated() {
+                let u = captureDir.appendingPathComponent("ar-\(cellID)-e\(i)-\(UUID().uuidString).heic")
+                if (try? d.write(to: u)) != nil { urls.append(u) }
+            }
+            if urls.count == brackets.count { bracketURLs = urls }
+            else { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
+        }
         let thumb = PlatformImage.downsampled(contentsOf: url, maxPixel: 240)
-        captures.append(ARCapturedFrame(cellID: cellID, url: url, yaw: yaw, pitch: pitch, thumbnail: thumb))
+        captures.append(ARCapturedFrame(cellID: cellID, url: url, yaw: yaw, pitch: pitch,
+                                        thumbnail: thumb, brackets: bracketURLs))
         guidance.markCaptured(cellID)
         persistManifest()   // durable → recoverable after a relaunch
         statusText = "Captured \(captures.count) — keep going, or tap Stitch."
