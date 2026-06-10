@@ -927,8 +927,7 @@ final class ARCaptureController: NSObject {
         captureCancelled = true
         holdStillActive = false
         captureGen &+= 1            // stale settle timers / photo completions bail out
-        avcam.stop()
-        resumeAR()
+        avcam.stop { [weak self] in Task { @MainActor in self?.resumeAR() } }
         Task { try? await Task.sleep(nanoseconds: 220_000_000); flash = false }
         capturing = false
         cooldown = 20
@@ -1019,10 +1018,11 @@ final class ARCaptureController: NSObject {
     private func finishHybridCapture(data: Data?, cellID: Int, yaw: Double, pitch: Double,
                                      brackets: [Data]? = nil) {
         holdStillActive = false
-        avcam.stop()        // release the camera
-        resumeAR()          // world tracking back on (anchors persist)
+        // Release the camera, then resume AR only once the format restore has completed —
+        // ARKit's reconfigure crashes if it races our handback (observed twice on device).
+        avcam.stop { [weak self] in Task { @MainActor in self?.resumeAR() } }
         // Fade back from black only once the AR feed is live again (not a frozen frame).
-        Task { try? await Task.sleep(nanoseconds: 220_000_000); flash = false }
+        Task { try? await Task.sleep(nanoseconds: 350_000_000); flash = false }
         defer { capturing = false }
         // Downsampled decode for the blur check — a full 48 MP develop (especially of a
         // ProRAW DNG) would stall the capture pause for seconds; sharpness is relative

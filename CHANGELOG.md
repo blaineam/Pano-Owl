@@ -144,6 +144,12 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Crash fix 2: sequence the handback (round 23c)
+- Round 23b's restore was correct but RACED: it was queued on the capture
+  queue while ARKit was resumed immediately on the main thread, so ARKit could
+  reconfigure before the restore ran (same crash, build 124). AR now resumes
+  only from the stop completion — restore, stop, then ARKit.
+
 ### Crash fix: restore ARKit's camera format on handback (round 23b)
 - Round 23's per-resume format re-apply left the shared camera on OUR 48 MP
   photo format when ARKit took it back — and ARKit's own reconfigure throws an

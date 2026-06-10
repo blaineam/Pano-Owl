@@ -277,7 +277,10 @@ final class CameraSession: NSObject, @unchecked Sendable {
     }
     private var bracketDelegates: [BracketDelegate] = []
 
-    func stop() {
+    /// `done` fires AFTER the format restore + stop complete — resuming ARKit before the
+    /// restore has executed reproduces its setMaxPhotoDimensions crash (the restore is
+    /// queued; an immediate ARKit resume races it).
+    func stop(_ done: (@Sendable () -> Void)? = nil) {
         queue.async { [self] in
             // Hand the camera back the way ARKit left it — its reconfigure throws if the
             // device wakes up on our 48 MP photo format.
@@ -287,6 +290,7 @@ final class CameraSession: NSObject, @unchecked Sendable {
                 dev.unlockForConfiguration()
             }
             if session.isRunning { session.stopRunning() }
+            done?()
         }
     }
 
