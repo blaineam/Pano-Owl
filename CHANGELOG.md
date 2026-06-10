@@ -144,6 +144,23 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Viewer height fix, capture diagnostics, decluttered result (round 22)
+- **The 360 viewer no longer floats the panorama way overhead**: the GPano
+  vertical offset still carried a flip from the retired CIImage export path —
+  the out-of-core compositor writes rows top-down, so an aimed-down band was
+  being pushed ABOVE the horizon ("tiny action figure in a tube"). The band now
+  sits at its true capture elevation.
+- **Capture diagnostics**: every saved frame logs its actual delivered
+  dimensions + the camera configuration (format, still ceiling, ProRAW state,
+  preferred size) to `Documents/capture-diag.log` — pullable off-device, so a
+  "frames are 12 MP again" report comes with the exact evidence. The camera
+  config is also re-asserted after the session starts (belt & braces).
+- **Post-capture grid re-anchor only fires while you're HOLDING**: realigning
+  during a pan rotated the grid along with the pan. It now waits for a steady
+  hold (and gives up after ~6 s).
+- Rotation buttons moved off the Stitch result screen (Adjust already has
+  rotate left/right).
+
 ### Accurate auto-inscribe (round 21b)
 - **Auto-crop finds the true largest black-free rectangle now.** The old mask
   treated every dark pixel as invalid, so shadows / night sky / dark furniture

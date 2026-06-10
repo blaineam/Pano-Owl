@@ -209,6 +209,15 @@ final class ARCaptureController: NSObject {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     /// Durable folder so captured frames survive a crash/relaunch (resume → re-stitch).
     private let captureDir = PendingCaptureStore.dir
+    static func captureDiag(_ msg: String) {
+        guard let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("capture-diag.log") else { return }
+        let line = "\(Date().formatted(date: .omitted, time: .standard)) \(msg)\n"
+        if let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(line.data(using: .utf8) ?? Data()); try? h.close()
+        } else { try? line.data(using: .utf8)?.write(to: url) }
+    }
+
     private func persistManifest() {
         PendingCaptureStore.save(captures.map {
             .init(cellID: $0.cellID, file: $0.url.lastPathComponent, yaw: $0.yaw, pitch: $0.pitch,
@@ -419,6 +428,10 @@ final class ARCaptureController: NSObject {
         guard trackingNormal else { return }              // wait for relocalization
         realignCountdown -= 1
         guard realignCountdown <= 0 else { return }        // let tracking settle a few frames
+        if realignCountdown < -180 { pendingRealignYaw = nil; return }   // gave up (~6s)
+        // Only re-anchor while the user is HOLDING — realigning mid-pan would rotate the
+        // grid along with the pan (the drift would chase them instead of being fixed).
+        guard angularSpeed < 0.025 else { return }
         pendingRealignYaw = nil
         let azCur = atan2(Double(simd_dot(fwd, hRight0)), Double(simd_dot(fwd, hFwd0))) * 180 / .pi
         var d = azCur - cellYaw
@@ -1033,6 +1046,12 @@ final class ARCaptureController: NSObject {
         blurAttempts[cellID] = nil
         lastWasBlurry = !ok
         cooldown = 14
+        // Crash-surviving capture trace: actual delivered dimensions vs the configuration —
+        // pullable off-device (Documents/capture-diag.log) to pin resolution problems.
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let pw = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let ph = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        Self.captureDiag("cell=\(cellID) \(pw)x\(ph) bytes=\(data.count) raw=\(rawCapture) hdr=\(hdrMode.rawValue) [\(avcam.lastConfigSummary)]")
         // The AVCapture file already carries correct EXIF orientation — save the bytes.
         let ext = rawCapture ? "dng" : "heic"
         let url = captureDir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).\(ext)")

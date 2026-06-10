@@ -22,6 +22,9 @@ final class CameraSession: NSObject, @unchecked Sendable {
     private var preferredDimension: (w: Int, h: Int)?
     /// Capture Apple ProRAW DNGs instead of HEIC (true sensor data, ~75 MB per 48 MP frame).
     private var rawCapture = false
+    /// Last applied configuration, for the capture diagnostics log (best-effort read).
+    private(set) var lastConfigSummary = ""
+
 
     func setRAWCapture(_ on: Bool) { queue.async { [self] in rawCapture = on } }
 
@@ -88,6 +91,7 @@ final class CameraSession: NSObject, @unchecked Sendable {
             applyMaxPhotoDimensions()
             session.commitConfiguration()
             session.startRunning()
+            applyMaxPhotoDimensions()   // re-assert on the RUNNING session (belt & braces)
             onReady(present, Double(device?.activeFormat.videoFieldOfView ?? 65))
         }
     }
@@ -155,8 +159,10 @@ final class CameraSession: NSObject, @unchecked Sendable {
         }
         var proRAW = false
         if #available(iOS 14.3, *) { proRAW = photoOutput.isAppleProRAWEnabled }
-        print("CameraSession: format=\(dev.activeFormat.formatDescription.dimensions.width)x\(dev.activeFormat.formatDescription.dimensions.height) " +
-              "stillMax=\(photoOutput.maxPhotoDimensions.width)x\(photoOutput.maxPhotoDimensions.height) proRAW=\(proRAW)")
+        lastConfigSummary = "format=\(dev.activeFormat.formatDescription.dimensions.width)x\(dev.activeFormat.formatDescription.dimensions.height)" +
+            " stillMax=\(photoOutput.maxPhotoDimensions.width)x\(photoOutput.maxPhotoDimensions.height) proRAW=\(proRAW)" +
+            " pref=\(preferredDimension.map { "\($0.w)x\($0.h)" } ?? "nil")"
+        print("CameraSession: \(lastConfigSummary)")
     }
 
     func capture(targetID: Int, onPhoto: @escaping @Sendable (Data?, Int) -> Void) {

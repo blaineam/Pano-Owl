@@ -130,10 +130,11 @@ struct PanoExporter {
         let fullW = Int((2 * Double.pi * sphere.scale).rounded())
         let fullH = Int((Double.pi * sphere.scale).rounded())
         let left = min(max(sphere.originX + fullW / 2, 0), max(fullW - width, 0))
-        // The composited pixels are written vertically flipped (upright), so the
-        // cropped-area top offset is measured from the opposite edge.
-        let topUnflipped = min(max(sphere.originY + fullH / 2, 0), max(fullH - height, 0))
-        let top = max(0, max(fullH, height) - height - topUnflipped)
+        // The out-of-core compositor writes rows top-down in warper coords (y grows
+        // downward from the sphere top), so the cropped-area top offset is direct.
+        // (The old flip here came from the retired CIImage export path — it pushed an
+        // aimed-down band ABOVE the horizon, the "panorama floats way too high" bug.)
+        let top = min(max(sphere.originY + fullH / 2, 0), max(fullH - height, 0))
         return GPanoMetadata(
             fullPanoWidthPixels: max(fullW, width),
             fullPanoHeightPixels: max(fullH, height),
