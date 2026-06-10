@@ -144,6 +144,14 @@ sequenced milestones; this section accumulates until the 2.0.0 App Store release
   (`-PanoOwlTab`, `-PanoOwlDemo 360`) and capture the key scenes — no real photos,
   accounts, or location. Starter set committed under `screenshots/`.
 
+### Crash fix: restore ARKit's camera format on handback (round 23b)
+- Round 23's per-resume format re-apply left the shared camera on OUR 48 MP
+  photo format when ARKit took it back — and ARKit's own reconfigure throws an
+  exception on that (crash log: `ARImageSensor → setMaxPhotoDimensions`,
+  SIGABRT on the ARKit state queue). The handoff is now symmetric: snapshot
+  ARKit's format when we acquire the camera, switch to the 48 MP photo format
+  for the still, and RESTORE ARKit's format before handing the camera back.
+
 ### THE resolution bug: ARKit resets the shared camera between stills (round 23)
 - **Found via the capture log**: the session's FIRST still was a true 8064×6048;
   every later one fell to 4224×2376. The physical camera is SHARED with ARKit,

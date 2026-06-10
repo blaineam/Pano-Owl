@@ -24,6 +24,11 @@ final class CameraSession: NSObject, @unchecked Sendable {
     private var rawCapture = false
     /// Last applied configuration, for the capture diagnostics log (best-effort read).
     private(set) var lastConfigSummary = ""
+    /// The format the camera carried when WE acquired it (i.e. ARKit's video format).
+    /// Restored before handing the camera back — leaving our 48 MP photo format active
+    /// crashes ARKit's own reconfigure (observed: NSException in ARImageSensor →
+    /// setMaxPhotoDimensions on resume).
+    private var externalFormat: AVCaptureDevice.Format?
 
 
     func setRAWCapture(_ on: Bool) { queue.async { [self] in rawCapture = on } }
@@ -85,6 +90,7 @@ final class CameraSession: NSObject, @unchecked Sendable {
             let present = AVCaptureDevice.DiscoverySession(
                 deviceTypes: candidates, mediaType: .video, position: .back).devices.map(\.deviceType)
             if !addInput(preferred) { _ = addInput(.builtInWideAngleCamera) }
+            externalFormat = device?.activeFormat   // ARKit's format — restored on stop()
             if session.canAddOutput(photoOutput) {
                 session.addOutput(photoOutput)
                 photoOutput.maxPhotoQualityPrioritization = .quality
@@ -271,13 +277,25 @@ final class CameraSession: NSObject, @unchecked Sendable {
     }
     private var bracketDelegates: [BracketDelegate] = []
 
-    func stop() { queue.async { [self] in if session.isRunning { session.stopRunning() } } }
+    func stop() {
+        queue.async { [self] in
+            // Hand the camera back the way ARKit left it — its reconfigure throws if the
+            // device wakes up on our 48 MP photo format.
+            if let dev = device, let f = externalFormat, dev.activeFormat !== f,
+               (try? dev.lockForConfiguration()) != nil {
+                dev.activeFormat = f
+                dev.unlockForConfiguration()
+            }
+            if session.isRunning { session.stopRunning() }
+        }
+    }
 
     /// Restart an already-configured session (for the ARKit hybrid: AVCapture is
     /// started only for the brief moment of each still, then stopped).
     func resume(_ done: @escaping @Sendable () -> Void) {
         queue.async { [self] in
             if !session.isRunning { session.startRunning() }
+            externalFormat = device?.activeFormat   // ARKit's format — restored on stop()
             // CRITICAL: the physical camera is SHARED with ARKit, which sets its own
             // ~10 MP 16:9 video format whenever it has the camera. Without re-applying
             // ours on every re-acquire, only the session's FIRST capture is 48 MP and
