@@ -4,7 +4,7 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.0] — 2026-06-11 — STAGED (build 127, not yet submitted)
+## [2.1.0] — 2026-06-11 — STAGED (build 128, not yet submitted)
 
 The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
 capture-mode App Store hero scene.
@@ -37,6 +37,30 @@ capture-mode App Store hero scene.
   regression test that GPS-then-GPano (the export order) keeps both.
 
 ### Fixed
+- **Gyro viewer: level horizon, always (QA build 127)** — panning the 360
+  viewer in gyro mode rotated the horizon. The camera was fed CoreMotion's
+  raw Euler angles (`pitch − 90°, yaw, roll`), so device roll — and the
+  roll/yaw coupling Euler angles develop once the phone isn't perfectly
+  upright — tilted the scene. New gravity-referenced, **roll-locked** math
+  (`PanoViewer.GyroLook`): the attitude **quaternion** rotates the back-camera
+  axis into the Z-vertical reference frame and yaw (pan) + pitch (tilt) are
+  read off that vector; roll never enters and the camera's z-euler is pinned
+  to 0, so the horizon only moves when the device tilts up/down. At the exact
+  poles (look straight up/down) the previous heading is held instead of an
+  unstable `atan2` — no gimbal snap at steep pitch. 9 hermetic fixtures
+  (`GyroLookTests`): pan/tilt mapping, roll-lock under twist, Euler-formula
+  equivalence at zero roll, 89.99° stability, pole fallback, FP clamping.
+- **macOS (Designed-for-iPad) crash switching tabs (QA build 127)** — the
+  Capture tab's controller started ARKit + CoreMotion on every switch into
+  the tab even where world tracking is unsupported; on a Mac, UIKit's
+  CoreMotion shim (`UINSVirtualMotionDevice`) over-resumes a dispatch object
+  on teardown — `BUG IN CLIENT OF LIBDISPATCH` SIGTRAP (confirmed against the
+  06-11 crash report). `ARCaptureController.start()`/`resumeSession()` now
+  hard-gate on `ARWorldTrackingConfiguration.isSupported` (nothing starts:
+  no session, no AVCapture, no CoreMotion), the 360 viewer never touches
+  CoreMotion on Mac (gyro button hidden — there's no real gyro to read), and
+  the Capture tab shows a graceful "Capture Isn't Available on Mac" state
+  pointing to iPhone/iPad capture + Mac stitch/view/export.
 - **visionOS-ready 360 exports** — three metadata bugs:
   - `injectGPano` now uses a lossless metadata-only rewrite
     (`CGImageDestinationCopyImageSource` + merge): no second HEIC encode
@@ -55,6 +79,8 @@ capture-mode App Store hero scene.
 
 ### Release
 - Version 2.0.0 → 2.1.0, build 126 → 127 (both targets).
+- Build 127 → 128 (both targets): gyro roll-lock + macOS tab-switch crash
+  fixes from QA round 2026-06-os26-wave.
 
 ## [2.0.0] — 2026-06-10 — SUBMITTED FOR REVIEW (build 126)
 
