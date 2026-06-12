@@ -363,11 +363,15 @@ public struct Stitcher: Sendable {
         // Metadata injection rewrites via CGImageSource/Destination, which would re-realize the
         // whole image — skip it for the gigapixel TIFF path (it would defeat the streaming).
         if finalURL == outURL {
+            // GPS first: it re-encodes via ImageIO, and running it AFTER the XMP pass
+            // used to strip the just-written GPano packet — the export lost its 360
+            // tag whenever a geotag was present. injectGPano is a lossless
+            // metadata-only rewrite (CopyImageSource + merge), so it goes last.
+            if !request.geoTag.isEmpty { PanoExporter.injectGPS(request.geoTag, into: outURL) }
             if let sphere {
                 try? PanoExporter.injectEquirectGPano(into: outURL, width: canvasW, height: canvasH,
                                                       sphere: sphere, heading: request.geoTag.headingDegrees)
             }
-            if !request.geoTag.isEmpty { PanoExporter.injectGPS(request.geoTag, into: outURL) }
         }
 
         report(.export, 1.0, "Done")

@@ -154,7 +154,9 @@ struct PanoExporter {
     }
 
     /// Write GPS (lat/lon/alt) EXIF into the file. Reliable for HEIC/JPEG; PNG GPS
-    /// support is best-effort.
+    /// support is best-effort. Re-encodes via ImageIO, so it MERGES the source's
+    /// existing properties (EXIF/TIFF/etc.) instead of stripping them — and must
+    /// run BEFORE `injectGPano` (which is a lossless metadata-only rewrite).
     static func injectGPS(_ geo: PanoGeoTag, into url: URL) {
         guard let lat = geo.latitude, let lon = geo.longitude,
               let src = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -174,16 +176,24 @@ struct PanoExporter {
             gps[kCGImagePropertyGPSImgDirection] = h
             gps[kCGImagePropertyGPSImgDirectionRef] = "T"
         }
+        // Keep whatever properties the encoder wrote (EXIF dims, color model…)
+        // and add GPS — replacing the dict wholesale would strip them.
+        var props = (CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]) ?? [:]
+        props[kCGImagePropertyGPSDictionary] = gps
         guard let dst = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else { return }
-        CGImageDestinationAddImage(dst, image, [kCGImagePropertyGPSDictionary: gps] as CFDictionary)
+        CGImageDestinationAddImage(dst, image, props as CFDictionary)
         CGImageDestinationFinalize(dst)
     }
 
-    /// Embed GPano fields as XMP by re-encoding the file with image metadata.
+    /// Embed the GPano fields as XMP via a **lossless metadata-only rewrite**
+    /// (`CGImageDestinationCopyImageSource` + merge): pixel data is copied, not
+    /// re-encoded (no second HEIC generation loss), and every existing property —
+    /// EXIF pixel dimensions, GPS, color profile — survives. This is what makes
+    /// visionOS panorama environments / Photos / web viewers treat the export as
+    /// a 360: ProjectionType + Full/CroppedArea dims + (optional) full pose.
     static func injectGPano(_ meta: GPanoMetadata, into url: URL) throws {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let type = CGImageSourceGetType(src),
-              let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
+              let type = CGImageSourceGetType(src) else { return }
 
         let md = CGImageMetadataCreateMutable()
         let ns = GPanoMetadata.namespaceURI as CFString
@@ -199,10 +209,25 @@ struct PanoExporter {
         set("CroppedAreaImageHeightPixels", String(meta.croppedAreaImageHeightPixels))
         set("CroppedAreaLeftPixels", String(meta.croppedAreaLeftPixels))
         set("CroppedAreaTopPixels", String(meta.croppedAreaTopPixels))
+        // Full pose, per the Photo Sphere spec (heading 0–360 from North, pitch
+        // -90…90, roll level-horizon 0). Previously only heading was written.
         if let h = meta.poseHeadingDegrees { set("PoseHeadingDegrees", String(h)) }
+        if let p = meta.posePitchDegrees { set("PosePitchDegrees", String(p)) }
+        if let r = meta.poseRollDegrees { set("PoseRollDegrees", String(r)) }
 
-        guard let dst = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else { return }
-        CGImageDestinationAddImageAndMetadata(dst, image, md, nil)
-        CGImageDestinationFinalize(dst)
+        let tmp = url.deletingLastPathComponent()
+            .appendingPathComponent(".gpano-\(UUID().uuidString).\(url.pathExtension)")
+        guard let dst = CGImageDestinationCreateWithURL(tmp as CFURL, type, 1, nil) else { return }
+        let options: [CFString: Any] = [
+            kCGImageDestinationMergeMetadata: true,   // keep existing EXIF/XMP, add GPano
+            kCGImageDestinationMetadata: md,
+        ]
+        var err: Unmanaged<CFError>?
+        guard CGImageDestinationCopyImageSource(dst, src, options as CFDictionary, &err) else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw PanoError.io("Couldn't write GPano metadata: "
+                + ((err?.takeRetainedValue()).map { String(describing: $0) } ?? "unknown"))
+        }
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
     }
 }
