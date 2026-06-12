@@ -4,7 +4,7 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.0] — 2026-06-12 — STAGED (build 132, not yet submitted)
+## [2.1.0] — 2026-06-12 — STAGED (build 133, not yet submitted)
 
 The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
 capture-mode App Store hero scene.
@@ -36,23 +36,18 @@ capture-mode App Store hero scene.
   written, injected, and read back through `CGImageSource` metadata — plus a
   regression test that GPS-then-GPano (the export order) keeps both.
 
-### Known issue — BUILD 132 SHIPPED WITHOUT THE BACKGROUND-GPU ENTITLEMENT
-- The true-background path is fully implemented and tested, but the uploaded
-  binary does **not** carry
-  `com.apple.developer.background-tasks.continued-processing.gpu`: the App ID
-  capability **BACKGROUND_GPU_ACCESS is already enabled** on
-  `com.blainemiller.OwlPano`, but enabling it **invalidated the App Store
-  provisioning profile**, and the local-ci ASC API key lacks
-  cloud-signing/provisioning permission to regenerate it ("Cloud signing
-  permission error"). **Runtime behavior in build 132:** the GPU-aware
-  routing detects the missing entitlement and background invocations fall
-  back to the build-131 foreground hop — nothing breaks, but the shortcut
-  still opens Pano Owl. **To get true background in build 133:** regenerate
-  the iOS App Store profile (portal → Profiles, or grant the API key
-  "Access to certificates, identifiers & profiles" / cloud-managed
-  distribution and re-run local-ci), restore the entitlement key in
-  `PanoOwl/Resources/PanoOwl.entitlements`, and flip
-  `ContinuedStitchRunner.hasGPUEntitlement` back to `true`.
+### Fixed (build 133)
+- **Background-GPU entitlement restored** — build 132 shipped without
+  `com.apple.developer.background-tasks.continued-processing.gpu` because
+  enabling the BACKGROUND_GPU_ACCESS capability on the App ID invalidated the
+  App Store provisioning profile and the local-ci ASC API key lacked
+  cloud-signing permission to regenerate it; background Shortcuts invocations
+  fell back to the build-131 foreground hop. Build 133 regenerates the
+  profile, restores the entitlement key in
+  `PanoOwl/Resources/PanoOwl.entitlements`, and flips
+  `ContinuedStitchRunner.hasGPUEntitlement` back to `true` — the background
+  Shortcuts stitch now runs with no app opening and a live system progress
+  pill.
 
 ### Fixed
 - **Shortcuts `Stitch Panorama` runs TRULY in the background — no more
