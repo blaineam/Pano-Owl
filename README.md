@@ -25,13 +25,13 @@ memory budget while preserving the bit depth of RAW sources.
 - **In-app 360 viewer**, Photos import, drag-to-correct distortion, auto horizon
   leveling, and auto + adjustable crop. **Video → panorama** keyframe extraction.
 - **Shortcuts (App Intents, v2.1)** — `Stitch Panorama` runs the real engine
-  from the Shortcuts app (image files in → finished panorama out), plus
-  `Get Export Presets` and curated `Get/Set Setting`. The engine needs the
-  GPU, so the shortcut briefly opens Pano Owl; small photo sets stitch inline
-  and return the file directly, while big sets continue in the background as
-  an iOS 26 continued-processing task (system progress pill, background-GPU
-  entitlement) — the shortcut finishes immediately and the panorama lands in
-  your Photos library + Files, announced by a notification.
+  from the Shortcuts app, plus `Get Export Presets` and curated
+  `Get/Set Setting`. Stitching runs ENTIRELY in the background — the shortcut
+  submits an iOS 26 continued-processing task (system progress pill,
+  background-GPU entitlement so Metal keeps running) and finishes instantly,
+  without ever opening Pano Owl; the panorama lands in your Photos library +
+  Files, announced by a notification. Run it from inside Pano Owl with a
+  small photo set to get the finished file returned directly for chaining.
 - **visionOS-ready exports (v2.1)** — the full GPano set (projection,
   Full/CroppedArea dims, complete pose) embedded via a lossless metadata
   rewrite that preserves EXIF and GPS, so Photos, web viewers, and visionOS

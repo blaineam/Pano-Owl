@@ -14,8 +14,10 @@ import PanoCore
 ///
 /// All *decisions* live in `PanoCore.ContinuedStitchPolicy` (hermetically
 /// tested); this type is the thin BackgroundTasks/Photos/UserNotifications
-/// glue around them. Submission requires the app to be FOREGROUND — callers
-/// must come through `IntentForegroundGate` first.
+/// glue around them. Submission does NOT require the app process to be
+/// foreground: `BGContinuedProcessingTaskRequest` is created "on behalf of
+/// the currently foregrounded app" — the *invoking* context (Shortcuts) —
+/// so the background-launched intent process submits directly (build 132).
 enum ContinuedStitchRunner {
 
     /// One handed-off stitch. The job directory owns the materialized input
@@ -34,8 +36,17 @@ enum ContinuedStitchRunner {
     /// `com.apple.developer.background-tasks.continued-processing.gpu`
     /// entitlement (PanoOwl.entitlements). If a signing path ever drops it,
     /// the policy ladder recovers at runtime: the GPU submission comes back
-    /// `notPermitted` and is retried without the resource.
+    /// `notPermitted` and the run falls back (foreground keeps a CPU-only
+    /// task; background hops forward instead — a CPU-only continued task
+    /// can't run Metal).
     static let hasGPUEntitlement = true
+
+    /// True when a background submission can actually carry the Metal stitch:
+    /// the device supports the background-GPU resource AND the binary has the
+    /// entitlement. Drives `ContinuedStitchPolicy.entryRoute(gpuAvailable:)`.
+    static var gpuResourceAvailable: Bool {
+        hasGPUEntitlement && BGTaskScheduler.supportedResources.contains(.gpu)
+    }
 
     private static var bundleID: String {
         Bundle.main.bundleIdentifier ?? "com.blainemiller.OwlPano"
@@ -79,11 +90,14 @@ enum ContinuedStitchRunner {
         case registrationFailed
     }
 
-    /// Register + submit the continued-processing task for `job`. Must be
-    /// called with the app foregrounded (post-`IntentForegroundGate`).
+    /// Register + submit the continued-processing task for `job` — callable
+    /// from the background-launched intent process (the request is associated
+    /// with the invoking foreground context, not this process).
+    /// `isForeground` shapes the recovery ladder: only a foreground run may
+    /// drop the GPU ask (the user keeping the app open keeps Metal alive).
     /// Throws when every rung of the policy ladder is exhausted — the caller
-    /// then runs the stitch inline (bounded) instead.
-    static func submit(_ job: Job) throws {
+    /// then falls back (foreground: bounded inline; background: hop first).
+    static func submit(_ job: Job, isForeground: Bool) throws {
         let identifier = ContinuedStitchPolicy.taskIdentifier(bundleID: bundleID, token: job.id)
 
         // Register BEFORE submitting. Continued-processing registrations are
@@ -114,7 +128,8 @@ enum ContinuedStitchRunner {
                 return
             } catch {
                 guard let next = ContinuedStitchPolicy.nextAttempt(after: attempt,
-                                                                   failure: .init(error)) else {
+                                                                   failure: .init(error),
+                                                                   canRunWithoutGPU: isForeground) else {
                     throw error
                 }
                 attempt = next

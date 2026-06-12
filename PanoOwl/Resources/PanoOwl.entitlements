@@ -2,9 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- iOS 26 continued-processing GPU access: lets the Metal stitch keep
-	     running inside a BGContinuedProcessingTask after the app backgrounds
-	     (Shortcuts "Stitch Panorama" handoff, build 131). -->
+	<!-- iOS 26 continued-processing GPU access: lets the Metal stitch run
+	     inside a BGContinuedProcessingTask while the app process is
+	     backgrounded — required for requiredResources = .gpu. This is the
+	     ONLY continued-processing entitlement; the base mechanism is the
+	     Info.plist BGTaskSchedulerPermittedIdentifiers wildcard
+	     (com.blainemiller.OwlPano.stitch.*) + UIBackgroundModes processing.
+	     Shortcuts "Stitch Panorama" true-background stitch, build 132. -->
 	<key>com.apple.developer.background-tasks.continued-processing.gpu</key>
 	<true/>
 </dict>

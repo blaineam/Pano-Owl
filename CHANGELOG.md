@@ -4,7 +4,7 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.0] — 2026-06-12 — STAGED (build 131, not yet submitted)
+## [2.1.0] — 2026-06-12 — STAGED (build 132, not yet submitted)
 
 The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
 capture-mode App Store hero scene.
@@ -37,6 +37,33 @@ capture-mode App Store hero scene.
   regression test that GPS-then-GPano (the export order) keeps both.
 
 ### Fixed
+- **Shortcuts `Stitch Panorama` runs TRULY in the background — no more
+  foreground hop (QA build 132)** — build 131 still opened Pano Owl before
+  submitting the continued-processing task, on the assumption the submission
+  required the foregrounded app. The iOS 26 SDK headers say otherwise:
+  `BGContinuedProcessingTaskRequest(identifier:title:subtitle:)` creates the
+  request "on behalf of the currently foregrounded app" — the *invoking*
+  context (the Shortcuts app the user is touching), not the submitting
+  process — so the background-launched intent process may submit directly.
+  Background invocations now submit the `BGContinuedProcessingTask`
+  (`requiredResources = .gpu` + the
+  `com.apple.developer.background-tasks.continued-processing.gpu`
+  entitlement keeps Metal running) for EVERY job size — Metal can never run
+  inline in a background-launched process (the build-129 failure) — and the
+  shortcut finishes instantly without Pano Owl ever opening; the system pill
+  tracks real pipeline progress and the panorama lands in Photos + Files +
+  a notification. Foreground invocations (run from inside the app) keep the
+  build-131 split: ≤ 6 frames inline returning the file, bigger continued.
+  The `IntentForegroundGate` hop survives strictly as the fallback when the
+  scheduler refuses every submission shape — and the routing/ladder are now
+  GPU-aware: a background invocation submits ONLY when the background-GPU
+  resource is actually available (device support + entitlement), and a
+  background `.gpu` rejection is terminal (hop fallback) instead of
+  degrading to a CPU-only task that would die exactly like build 129 inside
+  the pill; foreground submissions still tolerate dropping the GPU ask. New
+  `ContinuedStitchPolicy.entryRoute` / `fallbackAfterExhaustedSubmission` /
+  mode-aware `nextAttempt(canRunWithoutGPU:)` own the decisions — 19
+  hermetic policy tests (82 total, coverage 64.81% ≥ 63 gate).
 - **Shortcuts `Stitch Panorama`: big jobs hand off to an iOS 26
   continued-processing task (QA build 131)** — build 130's foreground hop
   landed (the app came forward) but an 18 × 12 MP stitch still died with "an

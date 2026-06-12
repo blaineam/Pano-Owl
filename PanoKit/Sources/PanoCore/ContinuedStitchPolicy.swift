@@ -18,10 +18,61 @@ import Foundation
 ///                   Shortcuts immediately, and deliver the panorama to the
 ///                   Photos library + a local notification when it finishes.
 ///
-/// `IntentForegroundGate` still runs FIRST — continued-processing tasks can
-/// only be submitted on behalf of the *foregrounded* app, so the hop remains
-/// the entry ticket; this policy decides what happens once we're forward.
+/// Build 132 (TRUE background): `BGContinuedProcessingTaskRequest` is created
+/// "on behalf of the currently foregrounded app" — the *invoking* context
+/// (Shortcuts) — NOT the submitting process, so the background-launched app
+/// process may submit directly. The foreground hop (`IntentForegroundGate`)
+/// is therefore no longer the entry ticket; it is strictly the FALLBACK for
+/// when the scheduler refuses every submission shape.
 public enum ContinuedStitchPolicy {
+
+    // MARK: Entry routing (where does a stitch run, given the process mode?)
+
+    /// The first decision of a stitch intent run, before any file
+    /// materialization or engine work.
+    public enum EntryRoute: Equatable, Sendable {
+        /// Submit a `BGContinuedProcessingTask` right where we are — no
+        /// foreground hop. Works from the background-launched intent process.
+        case continued
+        /// Stitch inside `perform()` and return the file (fast path; only
+        /// safe when the process is foreground — Metal dies backgrounded).
+        case inline
+        /// Neither is possible here (no continued-processing support while
+        /// backgrounded): hop to the foreground first, then stitch inline.
+        case foregroundHop
+    }
+
+    /// Background invocations NEVER stitch inline (build 129: iOS reclaims
+    /// background GPU work — Metal dies), so every background job submits a
+    /// continued-processing task, even small ones. Foreground invocations
+    /// keep the build-131 split: small inline (Shortcuts gets the file back
+    /// for chaining), big continued.
+    ///
+    /// `gpuAvailable` = device supports the background-GPU resource AND the
+    /// binary carries the `continued-processing.gpu` entitlement. A Metal
+    /// stitch inside a CPU-only continued task in a backgrounded process is
+    /// doomed (exactly build 129, just inside the pill), so background
+    /// invocations without GPU availability hop to the foreground instead.
+    /// Foreground submissions tolerate a CPU-only task: the engine keeps the
+    /// GPU for as long as the user stays in the app.
+    public static func entryRoute(isForeground: Bool,
+                                  imageCount: Int,
+                                  supportsContinuedProcessing: Bool,
+                                  gpuAvailable: Bool,
+                                  inlineThreshold: Int = inlineImageThreshold) -> EntryRoute {
+        if isForeground {
+            guard supportsContinuedProcessing else { return .inline }
+            return imageCount <= inlineThreshold ? .inline : .continued
+        }
+        return (supportsContinuedProcessing && gpuAvailable) ? .continued : .foregroundHop
+    }
+
+    /// Where to go when the scheduler refused every rung of the submission
+    /// ladder. Foreground → bounded inline (build 130 behavior); background →
+    /// the inline run still needs the foreground hop first.
+    public static func fallbackAfterExhaustedSubmission(isForeground: Bool) -> EntryRoute {
+        isForeground ? .inline : .foregroundHop
+    }
 
     // MARK: Routing
 
@@ -107,20 +158,30 @@ public enum ContinuedStitchPolicy {
     }
 
     /// The recovery ladder. Returns the next submission to try, or `nil` when
-    /// submission should stop and the stitch must run inline (bounded — the
-    /// foreground hop already happened, so this is exactly build 130's
-    /// behavior as the last resort).
+    /// submission should stop and the caller falls back
+    /// (`fallbackAfterExhaustedSubmission`).
     ///
-    ///   gpu rejected (`notPermitted`)        → drop the GPU resource
+    ///   gpu rejected (`notPermitted`)        → drop the GPU resource, but
+    ///                                          ONLY when the workload can
+    ///                                          survive without it (see
+    ///                                          `canRunWithoutGPU`)
     ///   busy under `.fail`                   → retry with `.queue`
-    ///   busy under `.queue` / anything else  → give up, run inline
+    ///   busy under `.queue` / anything else  → give up, fall back
+    ///
+    /// `canRunWithoutGPU`: a foreground submission tolerates a CPU-only task
+    /// (the engine keeps the GPU while the user stays in the app); a
+    /// BACKGROUND submission must not drop the GPU ask — a Metal stitch in a
+    /// CPU-only continued task is guaranteed to die (build 129 inside the
+    /// pill), so the hop fallback is strictly better.
     public static func nextAttempt(after attempt: Attempt,
-                                   failure: SubmissionFailure) -> Attempt? {
+                                   failure: SubmissionFailure,
+                                   canRunWithoutGPU: Bool) -> Attempt? {
         switch failure {
         case .notPermitted:
             // Only the GPU resource is recoverable; without it, notPermitted
             // means the identifier/user settings — resubmitting can't help.
-            return attempt.useGPU ? Attempt(useGPU: false, queued: attempt.queued) : nil
+            return (attempt.useGPU && canRunWithoutGPU)
+                ? Attempt(useGPU: false, queued: attempt.queued) : nil
         case .immediateRunIneligible:
             return attempt.queued ? nil : Attempt(useGPU: attempt.useGPU, queued: true)
         case .tooManyPendingTaskRequests, .unavailable, .other:
