@@ -4,7 +4,7 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.0] — 2026-06-12 — STAGED (build 133, not yet submitted)
+## [2.1.0] — 2026-06-12 — STAGED (build 134, not yet submitted)
 
 The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
 capture-mode App Store hero scene.
@@ -43,11 +43,38 @@ capture-mode App Store hero scene.
   App Store provisioning profile and the local-ci ASC API key lacked
   cloud-signing permission to regenerate it; background Shortcuts invocations
   fell back to the build-131 foreground hop. Build 133 regenerates the
-  profile, restores the entitlement key in
-  `PanoOwl/Resources/PanoOwl.entitlements`, and flips
-  `ContinuedStitchRunner.hasGPUEntitlement` back to `true` — the background
-  Shortcuts stitch now runs with no app opening and a live system progress
-  pill.
+  profile (new "Pano Owl App Store" profile created via the ASC API), restores
+  the entitlement key in `PanoOwl/Resources/PanoOwl.entitlements`, and flips
+  `ContinuedStitchRunner.hasGPUEntitlement` back to `true`.
+
+### Fixed (build 134)
+- **Shortcuts stitch works again on device — hop-first routing** — device QA
+  on build 133 falsified the build-132 premise: the BGTaskScheduler daemon
+  (`dasd`) only accepts a continued-processing submission from the
+  FOREGROUNDED app ("Foregrounded apps (…) don't include expected
+  identifier"), and sometimes rejects silently — `submit()` returns success
+  but the launch handler never fires (Apple forums 807370/801126,
+  FB21052216). A Shortcuts run foregrounds *Shortcuts*, so a
+  background-launched intent process can never submit directly; on device
+  this surfaced as the app hopping forward anyway and the big-job inline run
+  dying to the Shortcuts `perform()` timeout, with no pill and no progress.
+  Build 134: background invocations hop forward first
+  (`continueInForeground`), then follow the foreground split — ≤ 6 photos
+  stitch inline and return the file, bigger jobs submit the
+  `BGContinuedProcessingTask` from the now-foregrounded app (system progress
+  pill, prompt return, delivery to Photos + Files + notification). The
+  runner registers on the main queue and arms a 2-second watchdog that
+  converts silent daemon rejections into the bounded inline fallback
+  (cancelling the zombie request; a late-firing handler retires without
+  double-stitching). Submission requests the `.gpu` resource whenever
+  `BGTaskScheduler.supportedResources` allows — note that in iOS 26 that is
+  **iPad M3+ only** (DTS-confirmed; no iPhone reports background-GPU
+  support), so on iPhone the task carries a CPU request and the stitch
+  survives as long as the user stays in the app, with a notification if iOS
+  expires it. New `IntentStitch` os_log category logs the route decision,
+  `supportedResources`, every submission attempt, and watchdog outcomes for
+  on-device diagnosis. `ContinuedStitchPolicy` entry routing reworked +
+  re-pinned in tests (hop-always for background, watchdog policy).
 
 ### Fixed
 - **Shortcuts `Stitch Panorama` runs TRULY in the background — no more

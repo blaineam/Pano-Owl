@@ -1,6 +1,7 @@
 #if os(iOS)
 import BackgroundTasks
 import Foundation
+import os
 import Photos
 import UserNotifications
 import PanoCore
@@ -14,11 +15,15 @@ import PanoCore
 ///
 /// All *decisions* live in `PanoCore.ContinuedStitchPolicy` (hermetically
 /// tested); this type is the thin BackgroundTasks/Photos/UserNotifications
-/// glue around them. Submission does NOT require the app process to be
-/// foreground: `BGContinuedProcessingTaskRequest` is created "on behalf of
-/// the currently foregrounded app" — the *invoking* context (Shortcuts) —
-/// so the background-launched intent process submits directly (build 132).
+/// glue around them. Submission REQUIRES the app to be foregrounded: the
+/// scheduler daemon rejects requests from apps that aren't among the
+/// foregrounded ones — sometimes silently, with submit() returning success
+/// and the launch handler never firing (Apple forums 807370/801126) — which
+/// is why `submit` registers on the main queue and arms a fired-within-
+/// deadline watchdog on `.fail`-strategy submissions.
 enum ContinuedStitchRunner {
+
+    static let log = Logger(subsystem: "com.blainemiller.OwlPano", category: "IntentStitch")
 
     /// One handed-off stitch. The job directory owns the materialized input
     /// frames and the engine's output; it is deleted when the task finishes
@@ -39,9 +44,13 @@ enum ContinuedStitchRunner {
     /// scheduler would reject.
     static let hasGPUEntitlement = true
 
-    /// True when a background submission can actually carry the Metal stitch:
-    /// the device supports the background-GPU resource AND the binary has the
-    /// entitlement. Drives `ContinuedStitchPolicy.entryRoute(gpuAvailable:)`.
+    /// True when a submitted task may carry the Metal stitch after the user
+    /// leaves the app: the device supports the background-GPU resource AND
+    /// the binary has the entitlement. Shapes the submission request (the
+    /// ladder's GPU rung) — routing no longer depends on it. As of iOS 26
+    /// `supportedResources.contains(.gpu)` is false on every iPhone (iPad
+    /// M3+ only — DTS-confirmed, forums 801229/816774); check the
+    /// IntentStitch os_log category on device for ground truth.
     static var gpuResourceAvailable: Bool {
         hasGPUEntitlement && BGTaskScheduler.supportedResources.contains(.gpu)
     }
@@ -86,33 +95,86 @@ enum ContinuedStitchRunner {
         /// `register(forTaskWithIdentifier:)` refused — identifier outside the
         /// Info.plist wildcard.
         case registrationFailed
+        /// submit() returned success but the launch handler never fired within
+        /// the watchdog deadline — the daemon silently rejected the request
+        /// (typically: the app wasn't the foregrounded one at submit time).
+        case handlerNeverFired
     }
 
-    /// Register + submit the continued-processing task for `job` — callable
-    /// from the background-launched intent process (the request is associated
-    /// with the invoking foreground context, not this process).
-    /// `isForeground` shapes the recovery ladder: only a foreground run may
-    /// drop the GPU ask (the user keeping the app open keeps Metal alive).
-    /// Throws when every rung of the policy ladder is exhausted — the caller
-    /// then falls back (foreground: bounded inline; background: hop first).
-    static func submit(_ job: Job, isForeground: Bool) throws {
-        let identifier = ContinuedStitchPolicy.taskIdentifier(bundleID: bundleID, token: job.id)
+    /// Tracks whether a submitted task's launch handler actually fired —
+    /// the silent-rejection daemon bug leaves submissions in limbo otherwise.
+    /// Transitions are one-way: waiting → fired (handler runs the job) or
+    /// waiting → abandoned (watchdog expired; a late-firing handler must
+    /// complete the task immediately and do NO work — the caller already
+    /// fell back to the inline path).
+    private final class HandlerState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var state = State.waiting
+        enum State { case waiting, fired, abandoned }
 
-        // Register BEFORE submitting. Continued-processing registrations are
-        // exempt from the register-before-didFinishLaunching rule; the
-        // identifier is unique per job because registering the same one twice
-        // kills the app.
-        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+        /// waiting → fired. False means the watchdog got there first.
+        func markFired() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard state == .waiting else { return false }
+            state = .fired
+            return true
+        }
+
+        /// waiting → abandoned. False means the handler got there first.
+        func markAbandoned() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard state == .waiting else { return false }
+            state = .abandoned
+            return true
+        }
+
+        var hasFired: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return state == .fired
+        }
+    }
+
+    /// Register + submit the continued-processing task for `job`. MUST be
+    /// called with the app foregrounded — the scheduler daemon rejects
+    /// submissions from non-foregrounded apps (the build-132/133 QA failure),
+    /// so callers route through `IntentForegroundGate` first. The GPU
+    /// resource is requested whenever the device + entitlement allow it;
+    /// rejection drops to a CPU request (safe: the submission context is
+    /// foreground, so Metal stays alive while the user stays in the app).
+    /// Throws when the ladder is exhausted or the watchdog catches a silent
+    /// rejection — the caller falls back to the bounded inline run.
+    static func submit(_ job: Job) async throws {
+        let identifier = ContinuedStitchPolicy.taskIdentifier(bundleID: bundleID, token: job.id)
+        let state = HandlerState()
+
+        // Register BEFORE submitting, on the main queue (the DTS-sample
+        // shape). Continued-processing registrations are exempt from the
+        // register-before-didFinishLaunching rule; the identifier is unique
+        // per job because registering the same one twice kills the app.
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
+            guard state.markFired() else {
+                // Watchdog already abandoned this submission; the stitch is
+                // running inline. Retire the zombie task without working.
+                log.warning("launch handler fired AFTER watchdog abandonment — completing without work")
+                task.setTaskCompleted(success: false)
+                return
+            }
             guard let task = task as? BGContinuedProcessingTask else {
                 task.setTaskCompleted(success: false)
                 return
             }
+            log.info("launch handler fired for \(identifier, privacy: .public)")
             run(job, task: task)
         }
-        guard registered else { throw SubmitError.registrationFailed }
+        guard registered else {
+            log.error("register refused for \(identifier, privacy: .public) — identifier outside the Info.plist wildcard?")
+            throw SubmitError.registrationFailed
+        }
 
+        let supportsGPU = BGTaskScheduler.supportedResources.contains(.gpu)
+        log.info("submitting \(identifier, privacy: .public): supportedResources.gpu=\(supportsGPU) entitlement=\(hasGPUEntitlement)")
         var attempt = ContinuedStitchPolicy.firstAttempt(
-            deviceSupportsGPU: BGTaskScheduler.supportedResources.contains(.gpu),
+            deviceSupportsGPU: supportsGPU,
             hasGPUEntitlement: hasGPUEntitlement)
         while true {
             let request = BGContinuedProcessingTaskRequest(
@@ -123,16 +185,44 @@ enum ContinuedStitchRunner {
             request.requiredResources = attempt.useGPU ? .gpu : []
             do {
                 try BGTaskScheduler.shared.submit(request)
+                log.info("submit accepted (gpu=\(attempt.useGPU) queued=\(attempt.queued))")
+                try await confirmHandlerFired(identifier: identifier, attempt: attempt, state: state)
                 return
+            } catch let error as SubmitError {
+                throw error
             } catch {
+                let failure = ContinuedStitchPolicy.SubmissionFailure(error)
+                log.error("submit rejected (gpu=\(attempt.useGPU) queued=\(attempt.queued)): \(String(describing: failure), privacy: .public) — \(error.localizedDescription, privacy: .public)")
                 guard let next = ContinuedStitchPolicy.nextAttempt(after: attempt,
-                                                                   failure: .init(error),
-                                                                   canRunWithoutGPU: isForeground) else {
+                                                                   failure: failure,
+                                                                   canRunWithoutGPU: true) else {
                     throw error
                 }
                 attempt = next
             }
         }
+    }
+
+    /// The silent-rejection watchdog: a `.fail`-strategy submission either
+    /// starts within ~a second or was rejected — but the daemon bug swallows
+    /// the rejection (submit returns success, the handler never fires). Wait
+    /// out the policy deadline; on expiry cancel the request and throw so the
+    /// caller falls back. Queued submissions are exempt (waiting is their
+    /// entire point).
+    private static func confirmHandlerFired(identifier: String,
+                                            attempt: ContinuedStitchPolicy.Attempt,
+                                            state: HandlerState) async throws {
+        guard ContinuedStitchPolicy.shouldWatchdog(attempt) else { return }
+        let deadline = ContinuousClock.now + .seconds(ContinuedStitchPolicy.handlerWatchdogSeconds)
+        while ContinuousClock.now < deadline {
+            if state.hasFired { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        if state.hasFired { return }
+        guard state.markAbandoned() else { return }   // handler won the race
+        log.error("launch handler never fired within \(ContinuedStitchPolicy.handlerWatchdogSeconds)s — silent daemon rejection; cancelling \(identifier, privacy: .public)")
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        throw SubmitError.handlerNeverFired
     }
 
     // MARK: Running

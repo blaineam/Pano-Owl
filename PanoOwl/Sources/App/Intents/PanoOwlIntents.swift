@@ -52,19 +52,21 @@ extension ExportPresetOption: AppEnum {
 ///   - build 131: CONTINUED-PROCESSING handoff — Shortcuts won't wait out a
 ///     multi-minute `perform()`, so big jobs submitted an iOS 26
 ///     `BGContinuedProcessingTask` after the hop.
-///   - build 132 (current): TRUE BACKGROUND — `BGContinuedProcessingTaskRequest`
-///     is created "on behalf of the currently foregrounded app" (the invoking
-///     context, e.g. Shortcuts), NOT the submitting process, so a
-///     background-launched intent may submit it directly. Background runs now
-///     submit the task (GPU resource +
-///     `com.apple.developer.background-tasks.continued-processing.gpu`
-///     entitlement) WITHOUT opening Pano Owl: system progress pill, real
-///     stitch progress, panorama delivered to Photos + Files + notification.
-///     Foreground runs keep the build-131 split (small inline → file returned
-///     to Shortcuts; big → continued task). The foreground hop
-///     (`IntentForegroundGate`) survives ONLY as the fallback when the
-///     scheduler refuses every submission shape.
-///     `ContinuedStitchPolicy` (PanoCore) owns the routing/recovery
+///   - build 132/133: TRUE BACKGROUND attempt — read the SDK header note
+///     ("on behalf of the currently foregrounded app") as permission for the
+///     background-launched intent process to submit directly. Device QA
+///     falsified it: the scheduler daemon checks that the SUBMITTING app is
+///     foregrounded and rejects otherwise ("Foregrounded apps (…) don't
+///     include expected identifier"), sometimes silently — submit() returns,
+///     the launch handler never fires (Apple forums 807370/801126).
+///   - build 134 (current): HOP-FIRST — background invocations hop forward
+///     via `continueInForeground`, THEN follow the foreground split: small
+///     inline (file returned to Shortcuts), big → submit the continued task
+///     from the now-foregrounded app (system pill, prompt return, panorama
+///     to Photos + Files + notification). The GPU resource is requested
+///     whenever `BGTaskScheduler.supportedResources` allows; a watchdog in
+///     the runner converts silent daemon rejections into the bounded inline
+///     fallback. `ContinuedStitchPolicy` (PanoCore) owns the routing/recovery
 ///     decisions; `ContinuedStitchRunner` is the glue.
 struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
     static let title: LocalizedStringResource = "Stitch Panorama"
@@ -74,10 +76,10 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         resultValueName: "Panorama")
 
     #if os(iOS)
-    /// Background is the PRIMARY mode (the continued-processing task is
-    /// submitted without ever opening the app); `.foreground(.dynamic)` is
-    /// kept so the fallback hop is still possible when the scheduler refuses
-    /// every submission shape.
+    /// `.background` lets the intent start without the app; `.foreground(
+    /// .dynamic)` enables the hop every background run needs (the scheduler
+    /// daemon only accepts continued-processing submissions from the
+    /// foregrounded app, and Metal only runs foregrounded).
     static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
     #endif
 
@@ -129,48 +131,48 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
     }
 
     #if os(iOS)
-    /// TRUE background path (build 132): the continued-processing request is
-    /// created on behalf of the *invoking* foreground context (Shortcuts), so
-    /// the background-launched intent process submits it directly — no
-    /// foreground hop, no app opening, system progress pill. The hop survives
-    /// only as the fallback when the scheduler refuses every submission shape.
+    /// Hop-first path (build 134): the scheduler daemon only accepts a
+    /// continued-processing submission from the FOREGROUNDED app — a
+    /// Shortcuts invocation foregrounds Shortcuts, so the background-launched
+    /// intent process can never submit directly (the build-132/133 QA
+    /// failure: silent rejection, no pill, then the Shortcuts timeout kills
+    /// `perform()`). Background invocations therefore hop forward first, then
+    /// follow the foreground split: small inline (file back to Shortcuts),
+    /// big → submit the continued task (system pill, prompt return).
     private func runOnIOS() async throws -> (IntentFile?, IntentDialog) {
         let isForeground = systemContext.currentMode == .foreground
+        ContinuedStitchRunner.log.info("stitch intent: mode=\(isForeground ? "foreground" : "background", privacy: .public) images=\(images.count) supportedResources.gpu=\(ContinuedStitchRunner.gpuResourceAvailable)")
 
         switch ContinuedStitchPolicy.entryRoute(isForeground: isForeground,
                                                 imageCount: images.count,
-                                                supportsContinuedProcessing: true,
-                                                gpuAvailable: ContinuedStitchRunner.gpuResourceAvailable) {
+                                                supportsContinuedProcessing: true) {
         case .continued:
-            if handOffToContinuedProcessing(isForeground: isForeground) {
+            if await handOffToContinuedProcessing() {
                 return (nil, handoffDialog)
             }
-            // Scheduler refused every submission shape — fall back.
-            switch ContinuedStitchPolicy.fallbackAfterExhaustedSubmission(isForeground: isForeground) {
-            case .inline, .continued:
-                return (try await stitchInline(), "Panorama stitched.")
-            case .foregroundHop:
-                return try await hopForegroundAndStitchInline()
-            }
+            // Scheduler refused every submission shape — bounded inline run.
+            return (try await stitchInline(), "Panorama stitched.")
         case .inline:
             return (try await stitchInline(), "Panorama stitched.")
         case .foregroundHop:
-            return try await hopForegroundAndStitchInline()
+            return try await hopForegroundThenRun()
         }
     }
 
     private var handoffDialog: IntentDialog {
-        "Stitching \(images.count) photos in the background — watch the progress in the Dynamic Island / status bar. The finished panorama lands in your Photos library (Pano Owl's Library tab) and you'll get a notification."
+        "Stitching \(images.count) photos — watch the progress in the Dynamic Island / status bar. The finished panorama lands in your Photos library (Pano Owl's Library tab) and you'll get a notification."
     }
 
     /// Materialize the job and submit the `BGContinuedProcessingTask` (GPU
-    /// resource, recovery ladder inside the runner). Returns `false` when the
-    /// scheduler refused every submission shape — the caller falls back.
-    private func handOffToContinuedProcessing(isForeground: Bool) -> Bool {
+    /// resource when available, recovery ladder + silent-rejection watchdog
+    /// inside the runner). Only called with the app foregrounded. Returns
+    /// `false` when the scheduler refused every submission shape — the
+    /// caller falls back to the bounded inline run.
+    private func handOffToContinuedProcessing() async -> Bool {
         do {
             let job = try materializeJob()
             do {
-                try ContinuedStitchRunner.submit(job, isForeground: isForeground)
+                try await ContinuedStitchRunner.submit(job)
             } catch {
                 try? FileManager.default.removeItem(at: job.directory)
                 throw error
@@ -179,29 +181,37 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
             progress.completedUnitCount = 100
             return true
         } catch {
+            ContinuedStitchRunner.log.error("continued-processing handoff failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
     }
 
-    /// Last-resort path (build 130 behavior): bring the app forward via
-    /// `continueInForeground`, then stitch inline (bounded).
-    /// `IntentForegroundGate` (PanoCore) is the tested policy behind it.
-    private func hopForegroundAndStitchInline() async throws -> (IntentFile?, IntentDialog) {
+    /// Background invocation: bring the app forward via `continueInForeground`
+    /// (`IntentForegroundGate` is the tested policy behind it), then re-route
+    /// exactly like a foreground run — big jobs submit the continued task
+    /// (system pill), small jobs stitch inline and return the file.
+    private func hopForegroundThenRun() async throws -> (IntentFile?, IntentDialog) {
         let mode = systemContext.currentMode
-        let file = try await IntentForegroundGate.run(
+        return try await IntentForegroundGate.run(
             isForeground: mode == .foreground,
             canContinueInForeground: mode.canContinueInForeground,
             requestForeground: {
                 try await continueInForeground(
-                    "Pano Owl needs to open to stitch — the background stitcher is unavailable right now and the engine runs on the GPU, which iOS reserves for the foreground app.",
+                    "Pano Owl needs to open to stitch — iOS only lets the stitcher start from the open app.",
                     alwaysConfirm: false)
             },
             refusalError: {
                 needsToContinueInForegroundError(
-                    "Open Pano Owl to stitch — the background stitcher is unavailable right now and the engine runs on the GPU, which iOS reserves for the foreground app.")
+                    "Allow “Open When Run” for this action — iOS only lets Pano Owl's stitcher start from the open app.")
             },
-            work: { try await stitchInline() })
-        return (file, "Panorama stitched.")
+            work: {
+                if ContinuedStitchPolicy.route(imageCount: images.count,
+                                               supportsContinuedProcessing: true) == .continued,
+                   await handOffToContinuedProcessing() {
+                    return (nil, handoffDialog)
+                }
+                return (try await stitchInline(), "Panorama stitched.")
+            })
     }
 
     /// Copy the incoming files into a durable job directory and build the

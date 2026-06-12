@@ -11,61 +11,68 @@ import Foundation
 /// keeps the system pill from stalling (stalled tasks get force-expired).
 struct ContinuedStitchPolicyTests {
 
-    // MARK: Entry routing (build 132 — TRUE background)
+    // MARK: Entry routing (build 134 — hop-first)
 
-    /// THE build-132 contract: a background invocation submits the
-    /// continued-processing task directly — no foreground hop, no app
-    /// opening — regardless of job size (Metal can never run inline in a
-    /// background-launched process; build 129's failure).
-    @Test func backgroundInvocationsAlwaysSubmitContinuedProcessing() {
+    /// THE build-134 contract: a background invocation ALWAYS hops — it can
+    /// neither stitch inline (build 129: Metal dies in a background-launched
+    /// process) nor submit a continued-processing task (the daemon rejects
+    /// submissions from apps that aren't foregrounded — the build-132/133
+    /// "silent rejection" QA failure), regardless of job size or support.
+    @Test func backgroundInvocationsAlwaysHopForeground() {
         for count in [2, ContinuedStitchPolicy.inlineImageThreshold, 18, 50] {
-            #expect(ContinuedStitchPolicy.entryRoute(isForeground: false,
-                                                     imageCount: count,
-                                                     supportsContinuedProcessing: true,
-                                                     gpuAvailable: true) == .continued,
-                    "\(count) frames in the background must submit, never stitch inline")
+            for supports in [true, false] {
+                #expect(ContinuedStitchPolicy.entryRoute(isForeground: false,
+                                                         imageCount: count,
+                                                         supportsContinuedProcessing: supports) == .foregroundHop,
+                        "\(count) frames in the background must hop, never stitch or submit where they are")
+            }
         }
     }
 
     /// Foreground keeps the build-131 split: small inline (file returned to
-    /// Shortcuts for chaining), big continued.
+    /// Shortcuts for chaining), big continued. The post-hop re-route uses
+    /// `route(imageCount:supportsContinuedProcessing:)` — same split, pinned
+    /// in the Routing section below.
     @Test func foregroundKeepsInlineFastPathForSmallJobs() {
         #expect(ContinuedStitchPolicy.entryRoute(isForeground: true,
                                                  imageCount: ContinuedStitchPolicy.inlineImageThreshold,
-                                                 supportsContinuedProcessing: true,
-                                                 gpuAvailable: true) == .inline)
+                                                 supportsContinuedProcessing: true) == .inline)
         #expect(ContinuedStitchPolicy.entryRoute(isForeground: true,
                                                  imageCount: ContinuedStitchPolicy.inlineImageThreshold + 1,
-                                                 supportsContinuedProcessing: true,
-                                                 gpuAvailable: true) == .continued)
+                                                 supportsContinuedProcessing: true) == .continued)
     }
 
-    /// No continued-processing support: foreground stitches inline; a
-    /// background process must hop forward first — it can never run Metal
-    /// where it is.
-    @Test func withoutContinuedProcessingBackgroundMustHop() {
+    /// No continued-processing support in the foreground → inline, never an
+    /// unsubmittable handoff.
+    @Test func withoutContinuedProcessingForegroundRunsInline() {
         #expect(ContinuedStitchPolicy.entryRoute(isForeground: true,
                                                  imageCount: 50,
-                                                 supportsContinuedProcessing: false,
-                                                 gpuAvailable: true) == .inline)
-        #expect(ContinuedStitchPolicy.entryRoute(isForeground: false,
-                                                 imageCount: 2,
-                                                 supportsContinuedProcessing: false,
-                                                 gpuAvailable: true) == .foregroundHop)
+                                                 supportsContinuedProcessing: false) == .inline)
     }
 
-    /// Exhausted submission ladder: foreground falls straight to the bounded
-    /// inline run; background still needs the hop before any inline run.
-    @Test func exhaustedSubmissionFallsBackByMode() {
-        #expect(ContinuedStitchPolicy.fallbackAfterExhaustedSubmission(isForeground: true) == .inline)
-        #expect(ContinuedStitchPolicy.fallbackAfterExhaustedSubmission(isForeground: false) == .foregroundHop)
+    /// Exhausted submission ladder: submission only ever happens from the
+    /// foreground now, so the fallback is always the bounded inline run —
+    /// and NEVER another submission (that would loop).
+    @Test func exhaustedSubmissionFallsBackInline() {
+        #expect(ContinuedStitchPolicy.fallbackAfterExhaustedSubmission() == .inline)
     }
 
-    /// The fallback NEVER recurses into another submission — that would loop.
-    @Test func fallbackNeverResubmits() {
-        for fg in [true, false] {
-            #expect(ContinuedStitchPolicy.fallbackAfterExhaustedSubmission(isForeground: fg) != .continued)
-        }
+    // MARK: Launch-handler watchdog
+
+    /// Immediate (`.fail`) submissions are watchdogged — the daemon's silent
+    /// rejection (submit returns success, the launch handler never fires;
+    /// FB21052216) leaves them in limbo otherwise. Queued submissions are
+    /// exempt: waiting in the scheduler's queue is their entire point.
+    @Test func watchdogCoversImmediateButNotQueuedSubmissions() {
+        #expect(ContinuedStitchPolicy.shouldWatchdog(.init(useGPU: true, queued: false)))
+        #expect(ContinuedStitchPolicy.shouldWatchdog(.init(useGPU: false, queued: false)))
+        #expect(!ContinuedStitchPolicy.shouldWatchdog(.init(useGPU: true, queued: true)))
+        #expect(!ContinuedStitchPolicy.shouldWatchdog(.init(useGPU: false, queued: true)))
+        // The deadline must comfortably exceed the daemon's documented <1s
+        // start guarantee for `.fail` submissions, and stay far inside the
+        // patience of a user who just watched the app open to stitch.
+        #expect(ContinuedStitchPolicy.handlerWatchdogSeconds >= 1.5)
+        #expect(ContinuedStitchPolicy.handlerWatchdogSeconds <= 5)
     }
 
     // MARK: Routing
@@ -145,19 +152,13 @@ struct ContinuedStitchPolicyTests {
                                                   canRunWithoutGPU: false) == nil)
     }
 
-    /// Background invocation without GPU availability (device unsupported or
-    /// entitlement absent) must hop, never submit a doomed CPU-only task.
-    @Test func backgroundWithoutGPUAvailabilityHopsForeground() {
-        #expect(ContinuedStitchPolicy.entryRoute(isForeground: false,
-                                                 imageCount: 18,
-                                                 supportsContinuedProcessing: true,
-                                                 gpuAvailable: false) == .foregroundHop)
-        // Foreground is unaffected: big jobs still submit (CPU-only is fine
-        // while the user stays in the app).
+    /// GPU availability never changes the routing — it only shapes the
+    /// submission request (the ladder's GPU rung). Big foreground jobs submit
+    /// either way: a CPU-request task is fine while the user stays in the app.
+    @Test func bigForegroundJobsSubmitRegardlessOfGPU() {
         #expect(ContinuedStitchPolicy.entryRoute(isForeground: true,
                                                  imageCount: 18,
-                                                 supportsContinuedProcessing: true,
-                                                 gpuAvailable: false) == .continued)
+                                                 supportsContinuedProcessing: true) == .continued)
     }
 
     /// notPermitted WITHOUT the GPU resource is terminal — identifier or user

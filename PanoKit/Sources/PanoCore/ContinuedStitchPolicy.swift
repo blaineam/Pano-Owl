@@ -18,12 +18,19 @@ import Foundation
 ///                   Shortcuts immediately, and deliver the panorama to the
 ///                   Photos library + a local notification when it finishes.
 ///
-/// Build 132 (TRUE background): `BGContinuedProcessingTaskRequest` is created
-/// "on behalf of the currently foregrounded app" — the *invoking* context
-/// (Shortcuts) — NOT the submitting process, so the background-launched app
-/// process may submit directly. The foreground hop (`IntentForegroundGate`)
-/// is therefore no longer the entry ticket; it is strictly the FALLBACK for
-/// when the scheduler refuses every submission shape.
+/// Build 134 (hop-first, daemon reality): build 132 read the SDK header note
+/// — the request is created "on behalf of the currently foregrounded app" —
+/// as permission for a background-launched intent process to submit directly.
+/// On-device the scheduler daemon (`dasd`) enforces the opposite: it checks
+/// that the SUBMITTING app is among the foregrounded apps and rejects
+/// otherwise — "Foregrounded apps (…) don't include expected identifier" —
+/// sometimes silently (submit returns, the launch handler never fires;
+/// Apple forums 807370/801126, FB21052216). A Shortcuts invocation
+/// foregrounds *Shortcuts*, not Pano Owl, so a background submission can
+/// never start. Submission is therefore only attempted from the foreground:
+/// background invocations hop forward first (`IntentForegroundGate`), then
+/// follow the foreground split — and the silent-rejection bug is covered by
+/// a fired-within-deadline watchdog on the launch handler.
 public enum ContinuedStitchPolicy {
 
     // MARK: Entry routing (where does a stitch run, given the process mode?)
@@ -31,47 +38,54 @@ public enum ContinuedStitchPolicy {
     /// The first decision of a stitch intent run, before any file
     /// materialization or engine work.
     public enum EntryRoute: Equatable, Sendable {
-        /// Submit a `BGContinuedProcessingTask` right where we are — no
-        /// foreground hop. Works from the background-launched intent process.
+        /// Submit a `BGContinuedProcessingTask` from the FOREGROUND app
+        /// process (the only place the daemon accepts one).
         case continued
         /// Stitch inside `perform()` and return the file (fast path; only
         /// safe when the process is foreground — Metal dies backgrounded).
         case inline
-        /// Neither is possible here (no continued-processing support while
-        /// backgrounded): hop to the foreground first, then stitch inline.
+        /// Backgrounded: hop to the foreground first, then re-route with
+        /// `route(imageCount:supportsContinuedProcessing:)` — big jobs
+        /// submit the continued task, small jobs stitch inline.
         case foregroundHop
     }
 
-    /// Background invocations NEVER stitch inline (build 129: iOS reclaims
-    /// background GPU work — Metal dies), so every background job submits a
-    /// continued-processing task, even small ones. Foreground invocations
-    /// keep the build-131 split: small inline (Shortcuts gets the file back
-    /// for chaining), big continued.
-    ///
-    /// `gpuAvailable` = device supports the background-GPU resource AND the
-    /// binary carries the `continued-processing.gpu` entitlement. A Metal
-    /// stitch inside a CPU-only continued task in a backgrounded process is
-    /// doomed (exactly build 129, just inside the pill), so background
-    /// invocations without GPU availability hop to the foreground instead.
-    /// Foreground submissions tolerate a CPU-only task: the engine keeps the
-    /// GPU for as long as the user stays in the app.
+    /// Background invocations ALWAYS hop: they can neither stitch inline
+    /// (build 129: iOS reclaims background GPU work — Metal dies) nor submit
+    /// a continued-processing task (the daemon rejects submissions from apps
+    /// that aren't foregrounded — the build-132/133 QA failure). Foreground
+    /// invocations keep the build-131 split: small inline (Shortcuts gets the
+    /// file back for chaining), big continued.
     public static func entryRoute(isForeground: Bool,
                                   imageCount: Int,
                                   supportsContinuedProcessing: Bool,
-                                  gpuAvailable: Bool,
                                   inlineThreshold: Int = inlineImageThreshold) -> EntryRoute {
-        if isForeground {
-            guard supportsContinuedProcessing else { return .inline }
-            return imageCount <= inlineThreshold ? .inline : .continued
-        }
-        return (supportsContinuedProcessing && gpuAvailable) ? .continued : .foregroundHop
+        guard isForeground else { return .foregroundHop }
+        guard supportsContinuedProcessing else { return .inline }
+        return imageCount <= inlineThreshold ? .inline : .continued
     }
 
     /// Where to go when the scheduler refused every rung of the submission
-    /// ladder. Foreground → bounded inline (build 130 behavior); background →
-    /// the inline run still needs the foreground hop first.
-    public static func fallbackAfterExhaustedSubmission(isForeground: Bool) -> EntryRoute {
-        isForeground ? .inline : .foregroundHop
+    /// ladder. Submission only ever happens from the foreground now, so the
+    /// answer is always the bounded inline run (build 130 behavior) — never
+    /// another submission (that would loop).
+    public static func fallbackAfterExhaustedSubmission() -> EntryRoute {
+        .inline
+    }
+
+    // MARK: Launch-handler watchdog
+
+    /// How long after a successful immediate (`.fail` strategy) submission
+    /// the launch handler may take to fire before the submission is treated
+    /// as silently rejected (the daemon bug above: submit returns success,
+    /// the handler never runs, no error anywhere). Queued submissions are
+    /// exempt — waiting in the scheduler's queue is their entire point.
+    public static let handlerWatchdogSeconds: TimeInterval = 2.0
+
+    /// True when `attempt` should be abandoned if its launch handler hasn't
+    /// fired within `handlerWatchdogSeconds`.
+    public static func shouldWatchdog(_ attempt: Attempt) -> Bool {
+        !attempt.queued
     }
 
     // MARK: Routing
