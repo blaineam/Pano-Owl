@@ -11,20 +11,26 @@ import Foundation
 /// keeps the system pill from stalling (stalled tasks get force-expired).
 struct ContinuedStitchPolicyTests {
 
-    // MARK: Entry routing (build 134 — hop-first)
+    // MARK: Entry routing (build 135 — background CPU inline + hop-first for big jobs)
 
-    /// THE build-134 contract: a background invocation ALWAYS hops — it can
-    /// neither stitch inline (build 129: Metal dies in a background-launched
-    /// process) nor submit a continued-processing task (the daemon rejects
-    /// submissions from apps that aren't foregrounded — the build-132/133
-    /// "silent rejection" QA failure), regardless of job size or support.
-    @Test func backgroundInvocationsAlwaysHopForeground() {
-        for count in [2, ContinuedStitchPolicy.inlineImageThreshold, 18, 50] {
-            for supports in [true, false] {
+    /// A background invocation NEVER submits a continued-processing task from
+    /// where it is (the daemon rejects submissions from apps that aren't
+    /// foregrounded — the build-132/133 "silent rejection" QA failure). Small
+    /// jobs stitch inline on the CPU backend (legal background work — no hop,
+    /// no app opening); big jobs hop forward first.
+    @Test func backgroundSmallJobsStitchInlineBigJobsHop() {
+        for supports in [true, false] {
+            for count in [2, ContinuedStitchPolicy.inlineImageThreshold] {
+                #expect(ContinuedStitchPolicy.entryRoute(isForeground: false,
+                                                         imageCount: count,
+                                                         supportsContinuedProcessing: supports) == .inline,
+                        "\(count) frames in the background should stitch inline on CPU")
+            }
+            for count in [ContinuedStitchPolicy.inlineImageThreshold + 1, 18, 50] {
                 #expect(ContinuedStitchPolicy.entryRoute(isForeground: false,
                                                          imageCount: count,
                                                          supportsContinuedProcessing: supports) == .foregroundHop,
-                        "\(count) frames in the background must hop, never stitch or submit where they are")
+                        "\(count) frames in the background must hop — never submit where they are")
             }
         }
     }

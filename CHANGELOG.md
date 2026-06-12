@@ -67,6 +67,14 @@ capture-mode App Store hero scene.
   device (registration is the only hard requirement). Legacy unused Phase-A/B
   compositor paths deleted. PanoKit coverage 72.77% — ratchet raised 63 → 70.
 
+- **Small Shortcuts stitches run FULLY in the background — no app opening at
+  all** — with the CPU backend in place, a background invocation of ≤ 6
+  photos now stitches inline (CPU) right in the background-launched intent
+  process and returns the file to Shortcuts: build 129 only ruled out
+  *Metal* there, and CPU image work is exactly what iOS permits. "Open When
+  Run" is now only needed for bigger sets (a background intent's runtime
+  budget can't fit them — they hop + submit the continued task as before),
+  and the refusal message says so.
 - **Owl progress screen for Shortcuts stitches** — when an intent-initiated
   stitch runs in the foregrounded app (the hop, or a shortcut run with the
   app open), Pano Owl now overlays the owl progress screen (`OwlProgressView`

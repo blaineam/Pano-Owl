@@ -41,28 +41,36 @@ public enum ContinuedStitchPolicy {
         /// Submit a `BGContinuedProcessingTask` from the FOREGROUND app
         /// process (the only place the daemon accepts one).
         case continued
-        /// Stitch inside `perform()` and return the file (fast path; only
-        /// safe when the process is foreground — Metal dies backgrounded).
+        /// Stitch inside `perform()` and return the file (fast path).
+        /// Foreground runs use Metal; a BACKGROUND run uses the CPU compute
+        /// backend (Metal dies in a background-launched process — build 129;
+        /// CPU work is what iOS permits there), so no hop and no app opening.
         case inline
-        /// Backgrounded: hop to the foreground first, then re-route with
-        /// `route(imageCount:supportsContinuedProcessing:)` — big jobs
-        /// submit the continued task, small jobs stitch inline.
+        /// Background with a big job: hop to the foreground first, then
+        /// re-route with `route(imageCount:supportsContinuedProcessing:)` —
+        /// big jobs submit the continued task, small jobs stitch inline.
         case foregroundHop
     }
 
-    /// Background invocations ALWAYS hop: they can neither stitch inline
-    /// (build 129: iOS reclaims background GPU work — Metal dies) nor submit
-    /// a continued-processing task (the daemon rejects submissions from apps
-    /// that aren't foregrounded — the build-132/133 QA failure). Foreground
-    /// invocations keep the build-131 split: small inline (Shortcuts gets the
-    /// file back for chaining), big continued.
+    /// Background invocations can neither run Metal inline (build 129: iOS
+    /// reclaims background GPU work) nor submit a continued-processing task
+    /// (the daemon rejects submissions from apps that aren't foregrounded —
+    /// the build-132/133 QA failure). What they CAN do is CPU work: a small
+    /// job stitches inline on the CPU backend right in the background-
+    /// launched process — no hop, no app opening, file returned to Shortcuts.
+    /// Big jobs exceed the runtime a background intent is granted, so they
+    /// hop forward and submit the continued task from the foreground.
+    /// Foreground invocations keep the build-131 split: small inline (Metal,
+    /// Shortcuts gets the file back for chaining), big continued.
     public static func entryRoute(isForeground: Bool,
                                   imageCount: Int,
                                   supportsContinuedProcessing: Bool,
                                   inlineThreshold: Int = inlineImageThreshold) -> EntryRoute {
-        guard isForeground else { return .foregroundHop }
-        guard supportsContinuedProcessing else { return .inline }
-        return imageCount <= inlineThreshold ? .inline : .continued
+        if isForeground {
+            guard supportsContinuedProcessing else { return .inline }
+            return imageCount <= inlineThreshold ? .inline : .continued
+        }
+        return imageCount <= inlineThreshold ? .inline : .foregroundHop
     }
 
     /// Where to go when the scheduler refused every rung of the submission

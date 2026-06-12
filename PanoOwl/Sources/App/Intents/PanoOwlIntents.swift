@@ -59,15 +59,23 @@ extension ExportPresetOption: AppEnum {
 ///     foregrounded and rejects otherwise ("Foregrounded apps (…) don't
 ///     include expected identifier"), sometimes silently — submit() returns,
 ///     the launch handler never fires (Apple forums 807370/801126).
-///   - build 134 (current): HOP-FIRST — background invocations hop forward
-///     via `continueInForeground`, THEN follow the foreground split: small
+///   - build 134: HOP-FIRST — background invocations hop forward via
+///     `continueInForeground`, THEN follow the foreground split: small
 ///     inline (file returned to Shortcuts), big → submit the continued task
 ///     from the now-foregrounded app (system pill, prompt return, panorama
 ///     to Photos + Files + notification). The GPU resource is requested
 ///     whenever `BGTaskScheduler.supportedResources` allows; a watchdog in
 ///     the runner converts silent daemon rejections into the bounded inline
-///     fallback. `ContinuedStitchPolicy` (PanoCore) owns the routing/recovery
-///     decisions; `ContinuedStitchRunner` is the glue.
+///     fallback.
+///   - build 135 (current): CPU COMPUTE BACKEND — the engine's composite
+///     pipeline runs on CPU when the task got no GPU grant (every iPhone),
+///     so the continued stitch survives the user leaving the app. And small
+///     BACKGROUND invocations now stitch inline on CPU right in the
+///     background-launched process — no hop, no app opening (build 129 only
+///     ruled out *Metal* there); only big jobs still hop (a background
+///     intent's runtime budget can't fit them). `ContinuedStitchPolicy`
+///     (PanoCore) owns the routing/recovery decisions; `ContinuedStitchRunner`
+///     is the glue.
 struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
     static let title: LocalizedStringResource = "Stitch Panorama"
     static let description = IntentDescription(
@@ -153,7 +161,10 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
             // Scheduler refused every submission shape — bounded inline run.
             return (try await stitchInline(), "Panorama stitched.")
         case .inline:
-            return (try await stitchInline(), "Panorama stitched.")
+            // Background runs stitch on the CPU backend: Metal dies in a
+            // background-launched process (build 129), but CPU work is what
+            // iOS permits there — no hop, no app opening, file returned.
+            return (try await stitchInline(compute: isForeground ? .metal : .cpu), "Panorama stitched.")
         case .foregroundHop:
             return try await hopForegroundThenRun()
         }
@@ -197,12 +208,12 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
             canContinueInForeground: mode.canContinueInForeground,
             requestForeground: {
                 try await continueInForeground(
-                    "Pano Owl needs to open to stitch — iOS only lets the stitcher start from the open app.",
+                    "Stitching this many photos needs Pano Owl open — iOS only lets the background stitcher start from the open app.",
                     alwaysConfirm: false)
             },
             refusalError: {
                 needsToContinueInForegroundError(
-                    "Allow “Open When Run” for this action — iOS only lets Pano Owl's stitcher start from the open app.")
+                    "This many photos needs Pano Owl open to stitch — allow “Open When Run” for this action, or stitch up to \(ContinuedStitchPolicy.inlineImageThreshold) photos fully in the background.")
             },
             work: {
                 if ContinuedStitchPolicy.route(imageCount: images.count,
@@ -244,7 +255,7 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
     /// on iOS (Metal needs the foreground), and only for jobs small enough to
     /// finish within Shortcuts' patience (or as the bounded last-resort
     /// fallback when the continued-processing submission is rejected).
-    private func stitchInline() async throws -> IntentFile {
+    private func stitchInline(compute: ComputeBackend = .metal) async throws -> IntentFile {
         // Materialize the incoming files where the engine can read them.
         let work = FileManager.default.temporaryDirectory
             .appendingPathComponent("PanoOwlIntent-\(UUID().uuidString)", isDirectory: true)
@@ -259,8 +270,10 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
 
         progress.totalUnitCount = 100
         let progressRef = progress
+        var options = stitchOptions
+        options.compute = compute
         let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
-                                    options: stitchOptions,
+                                    options: options,
                                     outputDirectory: work.appendingPathComponent("out", isDirectory: true))
         // The intent runs in the app process — when it's foregrounded (the
         // hop, or a shortcut run with the app open) the owl progress screen
