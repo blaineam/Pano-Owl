@@ -74,11 +74,19 @@ struct OutOfCoreCompositor {
     /// `encodeOutput: false` (HDR layers) leaves the composed canvas as the `.raw16` sibling of
     /// `outputURL` and skips the image encode — the caller fuses the layer raws afterwards.
     /// Forces the out-of-core path so the raw file always exists.
+    /// A source's warp map: per pano pixel, where to sample the source.
+    /// `step` is the grid pitch in canvas pixels — 1 for the full-resolution
+    /// maps the Metal path uses; the CPU path uses subsampled grids (the
+    /// projection is smooth, so bilinear interpolation recovers full-res
+    /// coordinates) so ALL sources' maps stay resident instead of a 256 MB
+    /// map thrashing the cache on every tile.
+    typealias WarpMap = (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int, step: Int)
+
     func compositeStreaming(jobs: [WarpJob], canvasW: Int, canvasH: Int, bitDepth: BitDepth,
                             textureBudget: Int, mapBudget: Int, multiBand: Bool = false, deghost: Bool = false,
                             encodeOutput: Bool = true, xmpPacket: Data? = nil,
                             loadSource: (Int) -> (source: Source, width: Int, height: Int)?,
-                            loadMap: ((Int) -> (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int)?)?,
+                            loadMap: ((Int) -> WarpMap?)?,
                             report: (Double) -> Void,
                             to outputURL: URL) throws -> (w: Int, h: Int) {
         precondition(encodeOutput || !inMemory, "encodeOutput:false requires the out-of-core path (raw file)")
@@ -129,18 +137,25 @@ struct OutOfCoreCompositor {
             }
             return (l.source, l.width, l.height)
         }
-        var mapCache: [Int: (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int, bytes: Int)] = [:]
+        var mapCache: [Int: (map: WarpMap, bytes: Int)] = [:]
         var mapOrder: [Int] = [], mapBytes = 0
-        func map(_ i: Int) -> (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int)? {
-            if let e = mapCache[i] { mapOrder.removeAll { $0 == i }; mapOrder.append(i); return (e.x, e.y, e.w, e.h, e.cx, e.cy) }
+        func map(_ i: Int) -> WarpMap? {
+            if let e = mapCache[i] { mapOrder.removeAll { $0 == i }; mapOrder.append(i); return e.map }
             guard let m = loadMap?(i) else { return nil }
             let bytes = m.x.count * 8
-            mapCache[i] = (m.x, m.y, m.w, m.h, m.cx, m.cy, bytes); mapOrder.append(i); mapBytes += bytes
+            mapCache[i] = (m, bytes); mapOrder.append(i); mapBytes += bytes
             while mapBytes > mapBudget, mapOrder.count > 1, let old = mapOrder.first {
                 mapOrder.removeFirst(); if let e = mapCache.removeValue(forKey: old) { mapBytes -= e.bytes }
             }
-            return (m.x, m.y, m.w, m.h, m.cx, m.cy)
+            return m
         }
+
+        // Fine-grained progress: the system force-expires continued-processing
+        // tasks that look stalled, and a CPU compose can spend MINUTES per
+        // tile column — so report per tile (and per source within a tile on
+        // the CPU branches), never per column.
+        let totalTiles = max(1, ((canvasW + tileSize - 1) / tileSize) * ((canvasH + tileSize - 1) / tileSize))
+        var doneTiles = 0
 
         // Column-major tile order: a source loaded for an x-band is reused down its
         // whole height before it's evicted (good cache locality for wide panoramas).
@@ -151,10 +166,11 @@ struct OutOfCoreCompositor {
             while ty < canvasH {
                 let th = min(tileSize, canvasH - ty)
                 try Task.checkCancellation()   // user aborted the stitch → stop promptly
+                let tileBase = Double(doneTiles) / Double(totalTiles)
                 try autoreleasepool {
                     let hits = jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), (tx, ty, tw, th)) }
                     if hits.isEmpty { return }
-                    Stitcher.diag("  tile \(tx),\(ty) \(tw)x\(th) hits=\(hits.count) inMem=\(inMemory) cpu=\(pipes == nil) fp=\(Stitcher.footprintBytes() / 1_048_576)MB texCacheMB=\(texBytes / 1_048_576) mapCacheMB=\(mapBytes / 1_048_576)")
+                    Stitcher.diag("  tile \(tx),\(ty) \(tw)x\(th) hits=\(hits.count) inMem=\(inMemory) cpu=\(pipes == nil) fp=\(Stitcher.footprintBytes() / 1_048_576)MB avail=\(Stitcher.availMB())MB texCacheMB=\(texBytes / 1_048_576) mapCacheMB=\(mapBytes / 1_048_576)")
 
                     if multiBand {
                         // Process the tile + a halo so the low-frequency band is
@@ -228,7 +244,8 @@ struct OutOfCoreCompositor {
                             // same order, CPUCompute mirrors of the same kernels.
                             var lowAcc = CPUCompute.makeTile(width: pw, height: ph)
                             var highAcc = CPUCompute.makeTile(width: pw, height: ph)
-                            for job in hits {
+                            for (jn, job) in hits.enumerated() {
+                                defer { report(tileBase + Double(jn + 1) / Double(hits.count) / Double(totalTiles)) }
                                 guard case .cpu(let src)? = source(job.index)?.0 else { continue }
                                 var color = CPUCompute.makeTile(width: pw, height: ph)
                                 if let hInv = job.hInv {
@@ -315,7 +332,8 @@ struct OutOfCoreCompositor {
                     } else {
                         // CPU twin of the Metal feather tile above.
                         var accum = CPUCompute.makeTile(width: tw, height: th)
-                        for job in hits {
+                        for (jn, job) in hits.enumerated() {
+                            defer { report(tileBase + Double(jn + 1) / Double(hits.count) / Double(totalTiles)) }
                             guard case .cpu(let src)? = source(job.index)?.0 else { continue }
                             if let hInv = job.hInv {
                                 CPUCompute.warpAccumulateHomography(src: src, accum: &accum, tw: tw, th: th,
@@ -338,10 +356,11 @@ struct OutOfCoreCompositor {
                                          canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
                     }
                 }
+                doneTiles += 1
+                report(Double(doneTiles) / Double(totalTiles))
                 ty += th
             }
             tx += tw
-            report(Double(tx) / Double(canvasW))
         }
 
         // Release the source + warp-map caches (can be ~GB) BEFORE the encode, which
@@ -364,20 +383,61 @@ struct OutOfCoreCompositor {
 
     // MARK: - Map slicing (shared by both backends)
 
+    /// Full-resolution extent of a map in canvas pixels. A step-1 map covers
+    /// [cx, cx+w). A subsampled grid's points span (w-1)·step+1 px, plus one
+    /// extra step of EXTRAPOLATION margin per side (see `sampleMap`) so the
+    /// border ring the coarser corner rounding loses is recovered — without
+    /// it, each source's footprint shrinks ≤ step px and the canvas's outer
+    /// edges go black versus the full-map path.
+    private static func mapExtent(_ m: WarpMap) -> (x: Int, y: Int, w: Int, h: Int) {
+        m.step == 1
+            ? (m.cx, m.cy, m.w, m.h)
+            : (m.cx - m.step, m.cy - m.step, (m.w + 1) * m.step + 1, (m.h + 1) * m.step + 1)
+    }
+
+    /// Sample a (possibly subsampled) map at full-res canvas coords. The map
+    /// values are raw warper source coordinates — smooth across the grid — so
+    /// bilinear interpolation between grid points recovers the full-res map
+    /// (measured ≤ 0.04 px at step 8), and one step of linear extrapolation
+    /// past the grid border recovers the ring the coarser corner rounding
+    /// lost. Out of extent is "no source" (-1); coordinates the warp kernels
+    /// reject by source bounds behave exactly like the full map's.
+    @inline(__always)
+    private static func sampleMap(_ m: WarpMap, canvasX: Int, canvasY: Int) -> (Float, Float) {
+        if m.step == 1 {
+            let fx = canvasX - m.cx, fy = canvasY - m.cy
+            guard fx >= 0, fx < m.w, fy >= 0, fy < m.h else { return (-1, -1) }
+            let i = fy * m.w + fx
+            return (m.x[i], m.y[i])
+        }
+        guard m.w >= 2, m.h >= 2 else { return (-1, -1) }
+        let gx = Float(canvasX - m.cx) / Float(m.step)
+        let gy = Float(canvasY - m.cy) / Float(m.step)
+        guard gx >= -1, gy >= -1, gx <= Float(m.w), gy <= Float(m.h) else { return (-1, -1) }
+        // Clamp the CELL (not the coordinate): tx/ty may leave [0,1] at the
+        // borders, turning the bilinear blend into a linear extrapolation.
+        let x0 = min(max(Int(gx.rounded(.down)), 0), m.w - 2)
+        let y0 = min(max(Int(gy.rounded(.down)), 0), m.h - 2)
+        let x1 = x0 + 1, y1 = y0 + 1
+        let tx = gx - Float(x0), ty = gy - Float(y0)
+        let r0 = y0 * m.w, r1 = y1 * m.w
+        let xv = (m.x[r0 + x0] * (1 - tx) + m.x[r0 + x1] * tx) * (1 - ty)
+               + (m.x[r1 + x0] * (1 - tx) + m.x[r1 + x1] * tx) * ty
+        let yv = (m.y[r0 + x0] * (1 - tx) + m.y[r0 + x1] * tx) * (1 - ty)
+               + (m.y[r1 + x0] * (1 - tx) + m.y[r1 + x1] * tx) * ty
+        return (xv, yv)
+    }
+
     /// Re-window a source's warp map into the padded tile (pw×ph at px0,py0),
-    /// -1 (no source) outside the map's own rect. Mirrors the Metal multiband
-    /// slice loop exactly.
-    private static func sliceMap(_ m: (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int),
-                                 px0: Int, py0: Int, pw: Int, ph: Int) -> ([Float], [Float]) {
+    /// -1 (no source) outside the map's extent. Mirrors the Metal multiband
+    /// slice loop; subsampled maps are bilinearly upsampled here.
+    private static func sliceMap(_ m: WarpMap, px0: Int, py0: Int, pw: Int, ph: Int) -> ([Float], [Float]) {
         var xs = [Float](repeating: -1, count: pw * ph), ys = [Float](repeating: -1, count: pw * ph)
         for ry in 0..<ph {
-            let fy = (py0 + ry) - m.cy
-            if fy >= 0, fy < m.h {
-                let srow = fy * m.w, drow = ry * pw
-                for rx in 0..<pw {
-                    let fx = (px0 + rx) - m.cx
-                    if fx >= 0, fx < m.w { xs[drow + rx] = m.x[srow + fx]; ys[drow + rx] = m.y[srow + fx] }
-                }
+            let drow = ry * pw
+            for rx in 0..<pw {
+                let (x, y) = sampleMap(m, canvasX: px0 + rx, canvasY: py0 + ry)
+                xs[drow + rx] = x; ys[drow + rx] = y
             }
         }
         return (xs, ys)
@@ -385,18 +445,21 @@ struct OutOfCoreCompositor {
 
     /// Intersect a source's warp map with the (tx,ty,tw,th) tile and copy out
     /// the overlapping window. nil when they don't overlap. `ox/oy` is the
-    /// window's origin within the tile. Mirrors the Metal feather-path slice.
-    private static func intersectMap(_ m: (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int),
-                                     tx: Int, ty: Int, tw: Int, th: Int)
+    /// window's origin within the tile. Mirrors the Metal feather-path slice;
+    /// subsampled maps are bilinearly upsampled here.
+    private static func intersectMap(_ m: WarpMap, tx: Int, ty: Int, tw: Int, th: Int)
         -> (xs: [Float], ys: [Float], iw: Int, ih: Int, ox: Int, oy: Int)? {
-        let ix = max(tx, m.cx), iy = max(ty, m.cy)
-        let iw = min(tx + tw, m.cx + m.w) - ix, ih = min(ty + th, m.cy + m.h) - iy
+        let ext = mapExtent(m)
+        let ix = max(tx, ext.x), iy = max(ty, ext.y)
+        let iw = min(tx + tw, ext.x + ext.w) - ix, ih = min(ty + th, ext.y + ext.h) - iy
         guard iw > 0, ih > 0 else { return nil }
-        let offX = ix - m.cx, offY = iy - m.cy
         var xs = [Float](repeating: -1, count: iw * ih), ys = [Float](repeating: -1, count: iw * ih)
         for ry in 0..<ih {
-            let s = (offY + ry) * m.w + offX, d = ry * iw
-            for rx in 0..<iw { xs[d + rx] = m.x[s + rx]; ys[d + rx] = m.y[s + rx] }
+            let d = ry * iw
+            for rx in 0..<iw {
+                let (x, y) = sampleMap(m, canvasX: ix + rx, canvasY: iy + ry)
+                xs[d + rx] = x; ys[d + rx] = y
+            }
         }
         return (xs, ys, iw, ih, ix - tx, iy - ty)
     }

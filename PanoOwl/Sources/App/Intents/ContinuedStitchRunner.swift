@@ -249,7 +249,10 @@ enum ContinuedStitchRunner {
     }
 
     private static func run(_ job: Job, task: BGContinuedProcessingTask, gpuGranted: Bool) {
-        task.progress.totalUnitCount = 100
+        // 1000 units, not 100: the scheduler force-expires tasks that look
+        // stalled, and a multi-minute CPU compose moving 80→100 starves the
+        // pill of visible unit changes. Finer units = steady forward motion.
+        task.progress.totalUnitCount = 1000
         task.progress.completedUnitCount = 0
         let box = TaskBox(task)
         // In-app twin of the pill: when the hop opened Pano Owl, the owl
@@ -276,7 +279,7 @@ enum ContinuedStitchRunner {
                 let results = try await PanoEngine().stitch(request) { p in
                     // Never rewind the pill — stalled/regressing tasks get
                     // force-expired by the scheduler.
-                    let units = ContinuedStitchPolicy.progressUnits(fraction: p.fraction)
+                    let units = ContinuedStitchPolicy.progressUnits(fraction: p.fraction, total: 1000)
                     if units > progress.completedUnitCount { progress.completedUnitCount = units }
                     let stage = p.detail ?? p.stage.rawValue.capitalized
                     box.task.updateTitle(String(localized: "Stitching panorama"), subtitle: stage)
@@ -287,7 +290,7 @@ enum ContinuedStitchRunner {
                 }
                 try Task.checkCancellation()
                 let destination = try await deliver(pano.outputURL)
-                box.task.progress.completedUnitCount = 100
+                box.task.progress.completedUnitCount = 1000
                 await notify(title: String(localized: "Panorama ready"),
                              body: destination)
                 box.task.setTaskCompleted(success: true)
@@ -304,7 +307,13 @@ enum ContinuedStitchRunner {
                 box.task.setTaskCompleted(success: false)
             }
         }
-        task.expirationHandler = { work.cancel() }
+        task.expirationHandler = {
+            // Pin the kill reason for QA: expiration = the SYSTEM (or the
+            // user via the pill) stopped the task — distinct from an engine
+            // error or a jetsam (which never runs this handler).
+            log.warning("continued task EXPIRED (system/user) — cancelling stitch")
+            work.cancel()
+        }
     }
 
     // MARK: Delivery

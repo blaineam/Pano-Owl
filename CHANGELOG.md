@@ -75,6 +75,25 @@ capture-mode App Store hero scene.
   Run" is now only needed for bigger sets (a background intent's runtime
   budget can't fit them — they hop + submit the continued task as before),
   and the refusal message says so.
+- **Background CPU stitch survives past "Blending" — subsampled warp maps +
+  per-tile progress** — device QA: the background continued-processing
+  stitch died around "Blending 16%" while the same job ran farther
+  foregrounded. Two background-specific killers fixed: (1) a full-res warp
+  map is ~256 MB for a 32 MP footprint — bigger than the whole map cache, so
+  EVERY tile rebuilt every overlapping source's map (a quarter-gigabyte
+  allocation churn per tile, fatal under the backgrounded jetsam ceiling).
+  CPU runs now build maps at scale/8 — grid point (i,j) is exactly full-res
+  pixel (corner+i, corner+j)·8 (same pano angle), values are scale-
+  independent source coordinates — ~4 MB per source, all resident, built
+  once, bilinearly recovered at slice time (measured ≤ 0.04 px shift) with
+  one grid-step of border extrapolation so footprint edges match the
+  full-map path. (2) compose progress reported once per tile COLUMN —
+  minutes of pill silence on CPU, and the scheduler force-expires tasks
+  that look stalled. Progress now reports per tile and per source within a
+  tile, and the pill runs on 1000 units so forward motion stays visible
+  through a multi-minute blend. Plus: per-tile diag now logs live available
+  memory (pins jetsam vs expiration), and the expiration handler logs when
+  the system/user stops the task.
 - **Shortcuts photos are copied BEFORE the foreground hop** — device QA
   showed intermittent "Could not create sandbox read extension … Operation
   not permitted" on the Shortcuts-staged photos (PhotoData/OutgoingTemp):

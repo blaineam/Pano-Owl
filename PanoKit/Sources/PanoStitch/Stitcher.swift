@@ -606,10 +606,23 @@ public struct Stitcher: Sendable {
         let finalScale = scale
         let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
                                           gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
-        let loadMap: (Int) -> (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int)? = { idx in
+        // CPU runs build SUBSAMPLED warp maps: at scale/step, grid point
+        // (i, j) is the pano direction of full-scale pixel ((corner+i)·step,
+        // (corner+j)·step) EXACTLY (same angle), and the stored values are
+        // source coordinates (scale-independent) — so an 8×-subsampled grid
+        // is the full map minus smooth in-between values the compositor
+        // recovers bilinearly. A full 32 MP footprint map is ~256 MB (it
+        // thrashed the cache on EVERY tile and its rebuild churn is what a
+        // backgrounded task gets jetsam-killed for); the grid is ~4 MB, so
+        // every source's map stays resident and is built exactly once.
+        let isCPUCompose: Bool = { if case .cpu = compositor.compute { return true }; return false }()
+        let mapStep = isCPUCompose ? 8 : 1
+        let loadMap: (Int) -> OutOfCoreCompositor.WarpMap? = { idx in
             guard let m = try? CVBackend.buildWarpMaps(cameras: [fullCameras[idx]], sizes: [fullSizes[idx]],
-                                                       projection: proj, scale: finalScale).first, m.valid else { return nil }
-            return (m.xmap, m.ymap, m.mapW, m.mapH, m.cornerX - minX, m.cornerY - minY)
+                                                       projection: proj, scale: finalScale / Double(mapStep)).first,
+                  m.valid else { return nil }
+            return (m.xmap, m.ymap, m.mapW, m.mapH,
+                    m.cornerX * mapStep - minX, m.cornerY * mapStep - minY, mapStep)
         }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         // The streaming BigTIFF can't be metadata-rewritten afterwards (that would realize
