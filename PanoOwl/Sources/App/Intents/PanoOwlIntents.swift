@@ -45,12 +45,28 @@ extension ExportPresetOption: AppEnum {
 /// Stitch overlapping photos into a panorama, straight from Shortcuts — the same
 /// PanoKit engine the Stitch tab uses, returned as a file. Long-running: reports
 /// real pipeline progress (register → warp → blend → export).
+///
+/// FOREGROUND intent (design call, 2026-06-12): stitching runs Metal, and iOS
+/// kills GPU work in the background-launched app process a Shortcuts run uses —
+/// build 129 QA: the shortcut "died after a short while with an unknown error".
+/// Declared `.foreground(.dynamic)` (the iOS 26 successor to the now-deprecated
+/// `ForegroundContinuableIntent`): parameter validation may run backgrounded,
+/// but before ANY engine work the intent hops to the foreground via
+/// `continueInForeground` — `perform()` then resumes in the foregrounded app,
+/// so progress keeps reporting and the finished file is still returned.
+/// `IntentForegroundGate` (PanoCore) is the host-testable policy behind it.
 struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
     static let title: LocalizedStringResource = "Stitch Panorama"
     static let description = IntentDescription(
-        "Stitches two or more overlapping photos into a panorama and returns the finished image file.",
+        "Stitches two or more overlapping photos into a panorama and returns the finished image file. Opens Pano Owl to stitch — the engine needs the GPU, which iOS reserves for the foreground app.",
         categoryName: "Stitching",
         resultValueName: "Panorama")
+
+    #if os(iOS)
+    /// Background start is allowed only for validation; the Metal stitch
+    /// dynamically continues in the foreground (gate below, before heavy work).
+    static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    #endif
 
     @Parameter(title: "Photos",
                description: "Two or more overlapping photos (in any order).",
@@ -88,6 +104,35 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
             throw PanoIntentError.needMoreImages
         }
 
+        #if os(iOS)
+        // Foreground gate — BEFORE any file materialization or engine (Metal)
+        // work. `continueInForeground` suspends until the app is actually
+        // forward; perform() resumes right here afterwards, so pipeline
+        // progress keeps reporting and the finished file is still returned.
+        let mode = systemContext.currentMode
+        return try await IntentForegroundGate.run(
+            isForeground: mode == .foreground,
+            canContinueInForeground: mode.canContinueInForeground,
+            requestForeground: {
+                try await continueInForeground(
+                    "Pano Owl needs to open to stitch — the engine runs on the GPU, which iOS reserves for the foreground app.",
+                    alwaysConfirm: false)
+            },
+            refusalError: {
+                needsToContinueInForegroundError(
+                    "Open Pano Owl to stitch — the engine runs on the GPU, which iOS reserves for the foreground app.")
+            },
+            work: { try await stitch() })
+        #else
+        // Native macOS: background GPU work isn't reclaimed the way iOS does,
+        // so the stitch may run without foregrounding the app.
+        return try await stitch()
+        #endif
+    }
+
+    /// The heavy half of `perform()` — only ever entered through
+    /// `IntentForegroundGate` on iOS (Metal needs the foreground).
+    private func stitch() async throws -> some IntentResult & ReturnsValue<IntentFile> {
         // Materialize the incoming files where the engine can read them.
         let work = FileManager.default.temporaryDirectory
             .appendingPathComponent("PanoOwlIntent-\(UUID().uuidString)", isDirectory: true)

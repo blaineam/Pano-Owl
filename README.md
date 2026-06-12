@@ -27,6 +27,9 @@ memory budget while preserving the bit depth of RAW sources.
 - **Shortcuts (App Intents, v2.1)** — `Stitch Panorama` runs the real engine
   from the Shortcuts app (image files in → finished panorama file out, with
   live progress), plus `Get Export Presets` and curated `Get/Set Setting`.
+  Stitching is a *foreground* intent: the engine needs the GPU (iOS reserves
+  it for the foreground app), so the shortcut opens Pano Owl, stitches in-app,
+  and still returns the finished file.
 - **visionOS-ready exports (v2.1)** — the full GPano set (projection,
   Full/CroppedArea dims, complete pose) embedded via a lossless metadata
   rewrite that preserves EXIF and GPS, so Photos, web viewers, and visionOS
