@@ -4,7 +4,7 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.0] — 2026-06-11 — STAGED (build 128, not yet submitted)
+## [2.1.0] — 2026-06-12 — STAGED (build 129, not yet submitted)
 
 The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
 capture-mode App Store hero scene.
@@ -37,6 +37,27 @@ capture-mode App Store hero scene.
   regression test that GPS-then-GPano (the export order) keeps both.
 
 ### Fixed
+- **macOS (D4iPad): SIGSEGV on fast Library↔Stitch tab switching (QA
+  build 129)** — a *second*, distinct tab-switch crash (two 06-12 .ips):
+  `EXC_BAD_ACCESS` in `objc_release` ←
+  `_dispatch_source_handler_dispose` ← `_dispatch_source_cancel_callout`,
+  with the main thread blocked in `CMMotionManager` dealloc mid-SwiftUI
+  body update. Build 128 gated *starting* CoreMotion, but the managers were
+  still *created*: SwiftUI evaluates `@State` default values on every view
+  init and discards them, so each tab switch built and released a throwaway
+  `ARCaptureController` — and with it a `CMMotionManager`, whose Mac
+  virtual-motion shim (`UINSVirtualMotionDevice`) owns dispatch sources
+  torn down *asynchronously*; rapid create/release churn raced that
+  teardown into a freed handler block. Two-part fix: (1) `MotionGate`
+  (PanoCore) is now the only way to obtain a `CMMotionManager` and returns
+  **nil on a Mac** — the shim is never instantiated anywhere (AR capture,
+  legacy capture, 360 viewer); (2) `ARCaptureController.shared` — the
+  capture controller is a process singleton, so view-init churn allocates
+  nothing and capture lifecycle teardown can't re-enter. Reproduced the
+  128 crash locally with an AX tab-switch driver (dies < 10 rounds, same
+  frames); build 129 survives 100 rounds / 200 switches. 5 hermetic
+  `MotionGateTests` pin the gate (churn-shaped denial on Mac, creation on
+  device).
 - **Gyro viewer: level horizon, always (QA build 127)** — panning the 360
   viewer in gyro mode rotated the horizon. The camera was fed CoreMotion's
   raw Euler angles (`pitch − 90°, yaw, roll`), so device roll — and the
