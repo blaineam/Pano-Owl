@@ -50,9 +50,15 @@ struct ARCaptureView: View {
                     if cam.canResume { resumePrompt }
                 } else {
                     PanoTheme.backgroundGradient.opacity(0.2).ignoresSafeArea()
-                    ContentUnavailableView("AR Not Supported",
-                        systemImage: "arkit",
-                        description: Text("This device doesn’t support world-tracked capture."))
+                    if ProcessInfo.processInfo.isiOSAppOnMac {
+                        ContentUnavailableView("Capture Isn’t Available on Mac",
+                            systemImage: "camera.viewfinder",
+                            description: Text("Macs don’t have the rear camera + ARKit tracking capture needs. Shoot on your iPhone or iPad, then stitch, view, and export here."))
+                    } else {
+                        ContentUnavailableView("AR Not Supported",
+                            systemImage: "arkit",
+                            description: Text("This device doesn’t support world-tracked capture."))
+                    }
                 }
             }
             .navigationTitle("Capture")

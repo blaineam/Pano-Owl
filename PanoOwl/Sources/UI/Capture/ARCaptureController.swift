@@ -253,6 +253,16 @@ final class ARCaptureController: NSObject {
     }
 
     func start() {
+        // Hard capability gate: on a Mac running the iOS app Designed-for-iPad
+        // there's no rear camera and no world tracking, yet start() still ran on
+        // every switch INTO the Capture tab (the unsupported-AR placeholder only
+        // changed the view). That ran an unsupported ARKit configuration AND —
+        // the actual macOS QA crash, 2026-06-11 .ips — start/stop-churned
+        // CoreMotion, whose Mac shim (`UINSVirtualMotionDevice`) over-resumes a
+        // dispatch object in dealloc: "BUG IN CLIENT OF LIBDISPATCH" SIGTRAP on
+        // tab switches. No AR support → start nothing (session, AVCapture,
+        // CoreMotion); the view shows its "not available on Mac" state instead.
+        guard Self.isSupported else { return }
         loadPhotoResolutions()
         let config = makeConfig()
         session.delegate = self
@@ -331,6 +341,7 @@ final class ARCaptureController: NSObject {
     /// Re-enter the saved session: relocalize into the saved world map and restore the
     /// frame-of-reference + captured frames so the overlay lines up and you can continue.
     func resumeSession() {
+        guard Self.isSupported else { return }   // no ARKit (e.g. Mac D4iPad) → never run the session
         guard let state = PendingCaptureStore.loadState(),
               let data = try? Data(contentsOf: PendingCaptureStore.worldMapURL),
               let map = try? NSKeyedUnarchiver.unarchivedObject(ofClass: ARWorldMap.self, from: data) else { return }

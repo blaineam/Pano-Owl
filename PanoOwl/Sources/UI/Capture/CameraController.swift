@@ -633,7 +633,9 @@ final class CameraController: NSObject {
     // MARK: - Motion → guidance → auto-capture
 
     private func startMotion() {
-        guard motion.isDeviceMotionAvailable else { return }
+        // Mac (D4iPad) has no real motion hardware, and UIKit's CoreMotion shim
+        // (UINSVirtualMotionDevice) crashes on teardown — never start it there.
+        guard !ProcessInfo.processInfo.isiOSAppOnMac, motion.isDeviceMotionAvailable else { return }
         motion.deviceMotionUpdateInterval = 1.0 / 30.0
         motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] m, _ in
             guard let self, let m else { return }
