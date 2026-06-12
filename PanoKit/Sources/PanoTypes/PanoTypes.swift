@@ -46,6 +46,18 @@ public struct PanoSourceImage: Identifiable, Sendable, Hashable {
     }
 }
 
+/// Where the per-pixel composite work (warp/blend) runs. Registration, seams,
+/// exposure gains, and warp-map GEOMETRY are OpenCV (CPU) on both backends.
+///   - `.metal`: the GPU pipeline — fastest, but iOS reclaims GPU work the
+///     moment the process leaves the foreground (unless the continued-
+///     processing task was granted the background-GPU resource, iPad M3+).
+///   - `.cpu`: the same compositor math on CPU buffers — slower, but legal in
+///     a CPU-only `BGContinuedProcessingTask`, so a background stitch runs to
+///     completion after the user leaves the app.
+public enum ComputeBackend: String, Sendable, Codable, Equatable {
+    case metal, cpu
+}
+
 /// Everything that tunes a stitch job.
 public struct StitchOptions: Sendable, Codable, Equatable {
     public var projection: PanoProjection
@@ -59,6 +71,16 @@ public struct StitchOptions: Sendable, Codable, Equatable {
     /// Split a mixed image set into multiple panoramas (connected components of
     /// the match graph). Costs an extra match pass, so it's opt-in.
     public var detectMultiplePanoramas: Bool
+    /// Runtime compute choice — NOT persisted (omitted from CodingKeys): a
+    /// stored preset must never pin a stitch to a backend; the caller decides
+    /// per run (e.g. the continued-processing runner picks `.cpu` when the
+    /// task was granted no GPU).
+    public var compute: ComputeBackend = .metal
+
+    private enum CodingKeys: String, CodingKey {
+        case projection, geometry, bitDepth, hdrMerge, deghost,
+             exposureCompensation, autoCrop, matchConfidence, detectMultiplePanoramas
+    }
 
     public init(projection: PanoProjection = .spherical,
                 geometry: CaptureGeometry = .rotational,

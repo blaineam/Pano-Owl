@@ -1,0 +1,456 @@
+import Foundation
+import simd
+import PanoTypes
+
+/// CPU mirror of the Metal composite kernels (Shaders.metal) — same math,
+/// same constants, same sampling conventions — so a stitch can run inside a
+/// CPU-only `BGContinuedProcessingTask` (iOS reclaims background GPU work;
+/// no iPhone is granted the background-GPU resource in iOS 26). Parity with
+/// the GPU path is pinned by `CPUBackendTests`.
+///
+/// Working layout matches the GPU exactly:
+///   - sources: RGBA8, premultiplied-last, top-left origin (the same bytes
+///     `ImageIngest` uploads to the Metal texture)
+///   - tile accumulators: RGBA float32, (sum(rgb·w), sum(w)) premultiplied
+///   - samplers: texel centers at i+0.5, bilinear, clamp_to_edge
+///
+/// Every kernel parallelizes over output rows (`concurrentPerform`) — each
+/// output pixel is written by exactly one iteration, so no synchronization.
+enum CPUCompute {
+
+    /// A decoded source frame — the CPU stand-in for the Metal source texture.
+    struct Image {
+        let pixels: [UInt8]   // rgba8, w*h*4, top-left origin
+        let width: Int
+        let height: Int
+    }
+
+    /// One RGBA float32 working tile (accumulator or resolved color).
+    typealias Tile = [Float]
+
+    static func makeTile(width: Int, height: Int) -> Tile {
+        Tile(repeating: 0, count: width * height * 4)
+    }
+
+    // MARK: Sampling (Metal sampler conventions)
+
+    /// Bilinear sample of an RGBA8 image at pixel coordinate (x, y) with texel
+    /// centers at i+0.5 and clamp_to_edge — `sampler(coord::pixel,
+    /// filter::linear, address::clamp_to_edge)`.
+    @inline(__always)
+    private static func sampleBilinear(_ px: UnsafePointer<UInt8>, _ w: Int, _ h: Int,
+                                       _ x: Float, _ y: Float) -> SIMD4<Float> {
+        let fx = x - 0.5, fy = y - 0.5
+        let x0f = fx.rounded(.down), y0f = fy.rounded(.down)
+        let tx = fx - x0f, ty = fy - y0f
+        let x0 = min(max(Int(x0f), 0), w - 1), y0 = min(max(Int(y0f), 0), h - 1)
+        let x1 = min(x0 + 1, w - 1), y1 = min(y0 + 1, h - 1)
+        @inline(__always) func texel(_ xi: Int, _ yi: Int) -> SIMD4<Float> {
+            let i = (yi * w + xi) * 4
+            return SIMD4(Float(px[i]), Float(px[i + 1]), Float(px[i + 2]), Float(px[i + 3])) / 255
+        }
+        let top = texel(x0, y0) * (1 - tx) + texel(x1, y0) * tx
+        let bot = texel(x0, y1) * (1 - tx) + texel(x1, y1) * tx
+        return top * (1 - ty) + bot * ty
+    }
+
+    /// Bilinear sample of an RGBA float tile at pixel coordinate (same texel-
+    /// center convention), clamp_to_edge.
+    @inline(__always)
+    private static func sampleTileBilinear(_ t: UnsafePointer<Float>, _ w: Int, _ h: Int,
+                                           _ x: Float, _ y: Float) -> SIMD4<Float> {
+        let fx = x - 0.5, fy = y - 0.5
+        let x0f = fx.rounded(.down), y0f = fy.rounded(.down)
+        let tx = fx - x0f, ty = fy - y0f
+        let x0 = min(max(Int(x0f), 0), w - 1), y0 = min(max(Int(y0f), 0), h - 1)
+        let x1 = min(x0 + 1, w - 1), y1 = min(y0 + 1, h - 1)
+        @inline(__always) func texel(_ xi: Int, _ yi: Int) -> SIMD4<Float> {
+            let i = (yi * w + xi) * 4
+            return SIMD4(t[i], t[i + 1], t[i + 2], t[i + 3])
+        }
+        let top = texel(x0, y0) * (1 - tx) + texel(x1, y0) * tx
+        let bot = texel(x0, y1) * (1 - tx) + texel(x1, y1) * tx
+        return top * (1 - ty) + bot * ty
+    }
+
+    @inline(__always)
+    private static func parallelRows(_ height: Int, _ body: @escaping (Int) -> Void) {
+        if height >= 16 {
+            DispatchQueue.concurrentPerform(iterations: height, execute: body)
+        } else {
+            for y in 0..<height { body(y) }
+        }
+    }
+
+    // MARK: warp_accumulate_homography
+
+    /// Warp one source into the (tw×th) accumulator via an inverse homography,
+    /// premultiplied by the edge-feather weight, and add.
+    static func warpAccumulateHomography(src: Image, accum: inout Tile, tw: Int, th: Int,
+                                         hInv: simd_float3x3, canvasOrigin: SIMD2<Int32>,
+                                         srcW: Int, srcH: Int,
+                                         feather: Float, weightExponent: Float) {
+        src.pixels.withUnsafeBufferPointer { sp in
+            accum.withUnsafeMutableBufferPointer { ap in
+                let s = sp.baseAddress!, a = ap.baseAddress!
+                let sw = src.width, sh = src.height
+                parallelRows(th) { gy in
+                    for gx in 0..<tw {
+                        let ref = SIMD3(Float(gx) + Float(canvasOrigin.x),
+                                        Float(gy) + Float(canvasOrigin.y), 1)
+                        let p = hInv * ref
+                        if p.z == 0 { continue }
+                        let uv = SIMD2(p.x / p.z, p.y / p.z)
+                        if uv.x < 0 || uv.y < 0 || uv.x > Float(srcW - 1) || uv.y > Float(srcH - 1) { continue }
+                        let dEdge = min(min(uv.x, Float(srcW - 1) - uv.x),
+                                        min(uv.y, Float(srcH - 1) - uv.y))
+                        var w = min(max(dEdge / max(feather, 1), 0), 1)
+                        w = pow(w, max(weightExponent, 1))
+                        if w <= 0 { continue }
+                        let c = sampleBilinear(s, sw, sh, uv.x, uv.y)
+                        let i = (gy * tw + gx) * 4
+                        a[i] += c.x * w; a[i + 1] += c.y * w; a[i + 2] += c.z * w; a[i + 3] += w
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: warp_maps_accumulate
+
+    /// Resample one source into the accumulator using OpenCV warp maps (per
+    /// pano pixel: where to sample the source; <0 ⇒ no source). The map region
+    /// is (regionW×regionH) placed at `tileOrigin` within the (accW×accH)
+    /// accumulator — mirroring WarpMapParams.
+    static func warpMapsAccumulate(src: Image, accum: inout Tile, accW: Int, accH: Int,
+                                   xs: [Float], ys: [Float], regionW: Int, regionH: Int,
+                                   tileOrigin: SIMD2<Int32>, srcW: Int, srcH: Int,
+                                   feather: Float, weightExponent: Float) {
+        src.pixels.withUnsafeBufferPointer { sp in
+            accum.withUnsafeMutableBufferPointer { ap in
+                xs.withUnsafeBufferPointer { xp in
+                    ys.withUnsafeBufferPointer { yp in
+                        let s = sp.baseAddress!, a = ap.baseAddress!
+                        let mx = xp.baseAddress!, my = yp.baseAddress!
+                        let sw = src.width, sh = src.height
+                        parallelRows(regionH) { gy in
+                            let cy = Int(tileOrigin.y) + gy
+                            if cy < 0 || cy >= accH { return }
+                            for gx in 0..<regionW {
+                                let cx = Int(tileOrigin.x) + gx
+                                if cx < 0 || cx >= accW { continue }
+                                let m = gy * regionW + gx
+                                let sx = mx[m], sy = my[m]
+                                if sx < 0 || sy < 0 || sx > Float(srcW - 1) || sy > Float(srcH - 1) { continue }
+                                let dEdge = min(min(sx, Float(srcW - 1) - sx),
+                                                min(sy, Float(srcH - 1) - sy))
+                                var w = min(max(dEdge / max(feather, 1), 0), 1)
+                                w = pow(w, max(weightExponent, 1))
+                                if w <= 0 { continue }
+                                let c = sampleBilinear(s, sw, sh, sx, sy)
+                                let i = (cy * accW + cx) * 4
+                                a[i] += c.x * w; a[i + 1] += c.y * w; a[i + 2] += c.z * w; a[i + 3] += w
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: normalize_accum
+
+    /// Resolve a weighted accumulator to straight-alpha, with the same 0.01
+    /// confidence floor that kills the feather-tail border ring.
+    static func normalizeAccum(_ accum: inout Tile, width: Int, height: Int) {
+        accum.withUnsafeMutableBufferPointer { ap in
+            let a = ap.baseAddress!
+            parallelRows(height) { y in
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    let w = a[i + 3]
+                    if w > 0.01 {
+                        a[i] /= w; a[i + 1] /= w; a[i + 2] /= w; a[i + 3] = 1
+                    } else {
+                        a[i] = 0; a[i + 1] = 0; a[i + 2] = 0; a[i + 3] = 0
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: warp_color_homography / warp_color_maps
+
+    /// Warp a source into a straight (rgb, centralityWeight) color tile — the
+    /// two-band path's per-source input. The weight is the centrality ramp
+    /// (0 at frame edge → 1 at centre), NOT a saturating feather (see the
+    /// Metal kernel's deghost tie-break comment).
+    static func warpColorHomography(src: Image, dst: inout Tile, tw: Int, th: Int,
+                                    hInv: simd_float3x3, canvasOrigin: SIMD2<Int32>,
+                                    srcW: Int, srcH: Int) {
+        src.pixels.withUnsafeBufferPointer { sp in
+            dst.withUnsafeMutableBufferPointer { dp in
+                let s = sp.baseAddress!, d = dp.baseAddress!
+                let sw = src.width, sh = src.height
+                let halfMin = max(0.5 * Float(min(srcW, srcH)), 1)
+                parallelRows(th) { gy in
+                    for gx in 0..<tw {
+                        let i = (gy * tw + gx) * 4
+                        let ref = SIMD3(Float(gx) + Float(canvasOrigin.x),
+                                        Float(gy) + Float(canvasOrigin.y), 1)
+                        let p = hInv * ref
+                        let uv = SIMD2(p.x / p.z, p.y / p.z)
+                        if p.z == 0 || uv.x < 0 || uv.y < 0
+                            || uv.x > Float(srcW - 1) || uv.y > Float(srcH - 1) {
+                            d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0
+                            continue
+                        }
+                        let dEdge = min(min(uv.x, Float(srcW - 1) - uv.x),
+                                        min(uv.y, Float(srcH - 1) - uv.y))
+                        let w = min(max(dEdge / halfMin, 0), 1)
+                        let c = sampleBilinear(s, sw, sh, uv.x, uv.y)
+                        d[i] = c.x; d[i + 1] = c.y; d[i + 2] = c.z; d[i + 3] = w
+                    }
+                }
+            }
+        }
+    }
+
+    /// Map variant of `warpColorHomography` — xs/ys are sized tw×th (the
+    /// compositor slices the source map to the padded tile before calling).
+    static func warpColorMaps(src: Image, dst: inout Tile, tw: Int, th: Int,
+                              xs: [Float], ys: [Float], srcW: Int, srcH: Int) {
+        src.pixels.withUnsafeBufferPointer { sp in
+            dst.withUnsafeMutableBufferPointer { dp in
+                xs.withUnsafeBufferPointer { xp in
+                    ys.withUnsafeBufferPointer { yp in
+                        let s = sp.baseAddress!, d = dp.baseAddress!
+                        let mx = xp.baseAddress!, my = yp.baseAddress!
+                        let sw = src.width, sh = src.height
+                        let halfMin = max(0.5 * Float(min(srcW, srcH)), 1)
+                        parallelRows(th) { gy in
+                            for gx in 0..<tw {
+                                let i = (gy * tw + gx) * 4
+                                let sx = mx[gy * tw + gx], sy = my[gy * tw + gx]
+                                if sx < 0 || sy < 0 || sx > Float(srcW - 1) || sy > Float(srcH - 1) {
+                                    d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0
+                                    continue
+                                }
+                                let dEdge = min(min(sx, Float(srcW - 1) - sx),
+                                                min(sy, Float(srcH - 1) - sy))
+                                let w = min(max(dEdge / halfMin, 0), 1)
+                                let c = sampleBilinear(s, sw, sh, sx, sy)
+                                d[i] = c.x; d[i + 1] = c.y; d[i + 2] = c.z; d[i + 3] = w
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: downsample_box
+
+    /// Box-downsample a color tile's rgb by `factor` → the low-frequency band.
+    static func downsampleBox(src: Tile, sw: Int, sh: Int,
+                              dst: inout Tile, dw: Int, dh: Int, factor: Int) {
+        src.withUnsafeBufferPointer { sp in
+            dst.withUnsafeMutableBufferPointer { dp in
+                let s = sp.baseAddress!, d = dp.baseAddress!
+                let f = max(factor, 1)
+                parallelRows(dh) { gy in
+                    for gx in 0..<dw {
+                        var sum = SIMD3<Float>(); var n: Float = 0
+                        for dy in 0..<f {
+                            let sy = gy * f + dy
+                            if sy >= sh { break }
+                            for dx in 0..<f {
+                                let sx = gx * f + dx
+                                if sx >= sw { break }
+                                let i = (sy * sw + sx) * 4
+                                sum += SIMD3(s[i], s[i + 1], s[i + 2]); n += 1
+                            }
+                        }
+                        let i = (gy * dw + gx) * 4
+                        let v = n > 0 ? sum / n : SIMD3<Float>()
+                        d[i] = v.x; d[i + 1] = v.y; d[i + 2] = v.z; d[i + 3] = 1
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: band_accumulate / band_accumulate_deghost
+
+    /// Split a warped color tile into low/high bands and accumulate. The low
+    /// band is the bilinear-upsampled `lowSmall` (normalized-coords sampler);
+    /// high = color − low, accumulated with the sharpened weight.
+    static func bandAccumulate(color: Tile, tw: Int, th: Int,
+                               lowSmall: Tile, lw: Int, lh: Int,
+                               lowAcc: inout Tile, highAcc: inout Tile, exponent: Float) {
+        color.withUnsafeBufferPointer { cp in
+            lowSmall.withUnsafeBufferPointer { lp in
+                lowAcc.withUnsafeMutableBufferPointer { lap in
+                    highAcc.withUnsafeMutableBufferPointer { hap in
+                        let c = cp.baseAddress!, lo = lp.baseAddress!
+                        let la = lap.baseAddress!, ha = hap.baseAddress!
+                        parallelRows(th) { gy in
+                            for gx in 0..<tw {
+                                let i = (gy * tw + gx) * 4
+                                let w = c[i + 3]
+                                if w <= 0 { continue }
+                                // normalized-coords sampler: uv·size in pixel space
+                                let px = (Float(gx) + 0.5) / Float(tw) * Float(lw)
+                                let py = (Float(gy) + 0.5) / Float(th) * Float(lh)
+                                let low = sampleTileBilinear(lo, lw, lh, px, py)
+                                let high = SIMD3(c[i], c[i + 1], c[i + 2]) - SIMD3(low.x, low.y, low.z)
+                                let wHigh = pow(w, max(exponent, 1))
+                                la[i] += low.x * w; la[i + 1] += low.y * w; la[i + 2] += low.z * w; la[i + 3] += w
+                                ha[i] += high.x * wHigh; ha[i + 1] += high.y * wHigh; ha[i + 2] += high.z * wHigh; ha[i + 3] += wHigh
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deghost accumulate: low band blends with the steep (pow 8) centrality
+    /// weight; the high band is winner-take-all (`highBest` keeps the single
+    /// strongest source's detail).
+    static func bandAccumulateDeghost(color: Tile, tw: Int, th: Int,
+                                      lowSmall: Tile, lw: Int, lh: Int,
+                                      lowAcc: inout Tile, highBest: inout Tile) {
+        color.withUnsafeBufferPointer { cp in
+            lowSmall.withUnsafeBufferPointer { lp in
+                lowAcc.withUnsafeMutableBufferPointer { lap in
+                    highBest.withUnsafeMutableBufferPointer { hbp in
+                        let c = cp.baseAddress!, lo = lp.baseAddress!
+                        let la = lap.baseAddress!, hb = hbp.baseAddress!
+                        parallelRows(th) { gy in
+                            for gx in 0..<tw {
+                                let i = (gy * tw + gx) * 4
+                                let w = c[i + 3]
+                                if w <= 0 { continue }
+                                let px = (Float(gx) + 0.5) / Float(tw) * Float(lw)
+                                let py = (Float(gy) + 0.5) / Float(th) * Float(lh)
+                                let low = sampleTileBilinear(lo, lw, lh, px, py)
+                                let high = SIMD3(c[i], c[i + 1], c[i + 2]) - SIMD3(low.x, low.y, low.z)
+                                let wl = pow(w, 8)
+                                la[i] += low.x * wl; la[i + 1] += low.y * wl; la[i + 2] += low.z * wl; la[i + 3] += wl
+                                if w > hb[i + 3] {
+                                    hb[i] = high.x; hb[i + 1] = high.y; hb[i + 2] = high.z; hb[i + 3] = w
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: band_resolve / band_resolve_deghost
+
+    static func bandResolve(lowAcc: Tile, highAcc: Tile, dst: inout Tile, width: Int, height: Int) {
+        lowAcc.withUnsafeBufferPointer { lp in
+            highAcc.withUnsafeBufferPointer { hp in
+                dst.withUnsafeMutableBufferPointer { dp in
+                    let lo = lp.baseAddress!, hi = hp.baseAddress!, d = dp.baseAddress!
+                    parallelRows(height) { y in
+                        for x in 0..<width {
+                            let i = (y * width + x) * 4
+                            let lw = lo[i + 3]
+                            if lw > 0.01 {
+                                let hw = hi[i + 3]
+                                let hx: Float = hw > 0.01 ? hi[i] / hw : 0
+                                let hy: Float = hw > 0.01 ? hi[i + 1] / hw : 0
+                                let hz: Float = hw > 0.01 ? hi[i + 2] / hw : 0
+                                d[i] = lo[i] / lw + hx; d[i + 1] = lo[i + 1] / lw + hy
+                                d[i + 2] = lo[i + 2] / lw + hz; d[i + 3] = 1
+                            } else {
+                                d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static func bandResolveDeghost(lowAcc: Tile, highBest: Tile, dst: inout Tile, width: Int, height: Int) {
+        lowAcc.withUnsafeBufferPointer { lp in
+            highBest.withUnsafeBufferPointer { hp in
+                dst.withUnsafeMutableBufferPointer { dp in
+                    let lo = lp.baseAddress!, hi = hp.baseAddress!, d = dp.baseAddress!
+                    parallelRows(height) { y in
+                        for x in 0..<width {
+                            let i = (y * width + x) * 4
+                            if hi[i + 3] > 0, lo[i + 3] > 0.01 {
+                                let lw = lo[i + 3]
+                                d[i] = lo[i] / lw + hi[i]; d[i + 1] = lo[i + 1] / lw + hi[i + 1]
+                                d[i + 2] = lo[i + 2] / lw + hi[i + 2]; d[i + 3] = 1
+                            } else {
+                                d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: scale_rgb / scale_rgb_map (exposure compensation, in place)
+
+    /// Multiply a source's RGB in place by a per-channel gain — `scale_rgb`.
+    /// (rgba8: float, scale, clamp, round — the Metal write to rgba8Unorm.)
+    static func applyGain(_ image: inout Image, gain: SIMD3<Float>) {
+        guard gain != SIMD3<Float>(1, 1, 1) else { return }
+        var px = image.pixels
+        let w = image.width, h = image.height
+        px.withUnsafeMutableBufferPointer { bp in
+            let p = bp.baseAddress!
+            parallelRows(h) { y in
+                for x in 0..<w {
+                    let i = (y * w + x) * 4
+                    p[i] = UInt8((min(max(Float(p[i]) / 255 * gain.x, 0), 1) * 255).rounded())
+                    p[i + 1] = UInt8((min(max(Float(p[i + 1]) / 255 * gain.y, 0), 1) * 255).rounded())
+                    p[i + 2] = UInt8((min(max(Float(p[i + 2]) / 255 * gain.z, 0), 1) * 255).rounded())
+                }
+            }
+        }
+        image = Image(pixels: px, width: w, height: h)
+    }
+
+    /// Spatially-varying gain from a grid×grid RGB map (bilinear, normalized
+    /// coords) — `scale_rgb_map`.
+    static func applyGainMap(_ image: inout Image, map: [Float], grid: Int) {
+        guard map.count >= grid * grid * 3 else { return }
+        // Pack RGB → RGBA float tile so the shared sampler applies (alpha unused).
+        var gainTile = makeTile(width: grid, height: grid)
+        for c in 0..<(grid * grid) {
+            gainTile[c * 4] = map[c * 3]
+            gainTile[c * 4 + 1] = map[c * 3 + 1]
+            gainTile[c * 4 + 2] = map[c * 3 + 2]
+            gainTile[c * 4 + 3] = 1
+        }
+        var px = image.pixels
+        let w = image.width, h = image.height
+        gainTile.withUnsafeBufferPointer { gp in
+            px.withUnsafeMutableBufferPointer { bp in
+                let g = gp.baseAddress!, p = bp.baseAddress!
+                parallelRows(h) { y in
+                    for x in 0..<w {
+                        let ux = (Float(x) + 0.5) / Float(w) * Float(grid)
+                        let uy = (Float(y) + 0.5) / Float(h) * Float(grid)
+                        let gain = sampleTileBilinear(g, grid, grid, ux, uy)
+                        let i = (y * w + x) * 4
+                        p[i] = UInt8((min(max(Float(p[i]) / 255 * gain.x, 0), 1) * 255).rounded())
+                        p[i + 1] = UInt8((min(max(Float(p[i + 1]) / 255 * gain.y, 0), 1) * 255).rounded())
+                        p[i + 2] = UInt8((min(max(Float(p[i + 2]) / 255 * gain.z, 0), 1) * 255).rounded())
+                    }
+                }
+            }
+        }
+        image = Image(pixels: px, width: w, height: h)
+    }
+}

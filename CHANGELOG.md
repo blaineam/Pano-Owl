@@ -4,7 +4,7 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.0] — 2026-06-12 — STAGED (build 134, not yet submitted)
+## [2.1.0] — 2026-06-12 — STAGED (build 135, not yet submitted)
 
 The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
 capture-mode App Store hero scene.
@@ -46,6 +46,26 @@ capture-mode App Store hero scene.
   profile (new "Pano Owl App Store" profile created via the ASC API), restores
   the entitlement key in `PanoOwl/Resources/PanoOwl.entitlements`, and flips
   `ContinuedStitchRunner.hasGPUEntitlement` back to `true`.
+
+### Added (build 135)
+- **CPU compute backend — background Shortcuts stitches now run to
+  completion on iPhone** — full CPU port of the out-of-core compositor
+  (`CPUCompute` mirrors every Metal composite kernel: homography + warp-map
+  feather accumulate, normalize, two-band split/resolve, deghost
+  winner-take-all, exposure gain/gain-map), selected per run via
+  `StitchOptions.compute` (runtime-only — never persisted). The tile loop,
+  LRU caches, IO, raw16/BigTIFF streaming, and encode are SHARED between
+  backends, so features can't drift: same unbounded gigapixel canvas, same
+  HDR layer fuse, same deghost, no caps. The continued-processing runner
+  picks the backend from what the scheduler actually GRANTED: background-GPU
+  resource (iPad M3+) → Metal; CPU-only task (every iPhone) → CPU compositor
+  — slower, but iOS lets it keep running after the user leaves the app, with
+  real progress in the system pill and the panorama delivered to
+  Photos + Files + notification. Parity pinned by `CPUBackendTests` (planar,
+  spherical warp-map, and deghost outputs match Metal within sampling
+  tolerance; identical canvas). Engine "online" no longer requires a Metal
+  device (registration is the only hard requirement). Legacy unused Phase-A/B
+  compositor paths deleted. PanoKit coverage 72.77% — ratchet raised 63 → 70.
 
 ### Fixed (build 134)
 - **Shortcuts stitch works again on device — hop-first routing** — device QA

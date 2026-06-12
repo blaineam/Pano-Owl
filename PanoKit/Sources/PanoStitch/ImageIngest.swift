@@ -8,9 +8,11 @@ import PanoTypes
 /// CGImage feeds both Vision registration and the GPU source texture, so their
 /// pixel coordinate systems are identical (no flips between stages).
 struct ImageIngest {
-    let device: MTLDevice
+    /// nil on the CPU backend — every texture method then throws, and callers
+    /// use `loadFullCPU` instead.
+    let device: MTLDevice?
 
-    init(device: MTLDevice) {
+    init(device: MTLDevice?) {
         self.device = device
     }
 
@@ -55,6 +57,14 @@ struct ImageIngest {
         return (tex, cg.width, cg.height)
     }
 
+    /// CPU-backend twin of `loadFullTexture`: the SAME decode (same cap, same
+    /// RGBA8 layout and top-left orientation the texture upload uses), returned
+    /// as a plain buffer for the CPU compositor.
+    func loadFullCPU(url: URL, cap: Int = 16384) throws -> CPUCompute.Image {
+        let cg = try loadWorkingCGImage(url: url, maxLongSide: cap)
+        return CPUCompute.Image(pixels: try decodeRGBA8(from: cg), width: cg.width, height: cg.height)
+    }
+
     /// Oriented full working size (px) WITHOUT decoding pixels — capped to the
     /// same limit `loadFullTexture` uses so geometry matches the warp texture.
     func fullWorkingSize(url: URL, cap: Int = 16384) -> (w: Int, h: Int)? {
@@ -82,6 +92,25 @@ struct ImageIngest {
     /// matching the CGImage that registration aligned against.
     func makeTexture(from cgImage: CGImage) throws -> MTLTexture {
         let w = cgImage.width, h = cgImage.height
+        let data = try decodeRGBA8(from: cgImage)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
+                                                            width: w, height: h, mipmapped: false)
+        desc.usage = [.shaderRead, .shaderWrite]   // shaderWrite: in-place exposure-gain pass
+        desc.storageMode = .shared
+        guard let tex = device?.makeTexture(descriptor: desc) else {
+            throw PanoError.io("Couldn't allocate source texture.")
+        }
+        data.withUnsafeBytes { raw in
+            tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
+                        withBytes: raw.baseAddress!, bytesPerRow: w * 4)
+        }
+        return tex
+    }
+
+    /// Deterministic RGBA8 decode (premultipliedLast + byteOrder32Big, top-left
+    /// origin) — the single source of truth both backends load pixels through.
+    private func decodeRGBA8(from cgImage: CGImage) throws -> [UInt8] {
+        let w = cgImage.width, h = cgImage.height
         let bytesPerRow = w * 4
         var data = [UInt8](repeating: 0, count: bytesPerRow * h)
         let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
@@ -93,18 +122,6 @@ struct ImageIngest {
         ctx.translateBy(x: 0, y: CGFloat(h))   // top-left origin: texel (0,0) = top row
         ctx.scaleBy(x: 1, y: -1)
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm,
-                                                            width: w, height: h, mipmapped: false)
-        desc.usage = [.shaderRead, .shaderWrite]   // shaderWrite: in-place exposure-gain pass
-        desc.storageMode = .shared
-        guard let tex = device.makeTexture(descriptor: desc) else {
-            throw PanoError.io("Couldn't allocate source texture.")
-        }
-        data.withUnsafeBytes { raw in
-            tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0,
-                        withBytes: raw.baseAddress!, bytesPerRow: bytesPerRow)
-        }
-        return tex
+        return data
     }
 }

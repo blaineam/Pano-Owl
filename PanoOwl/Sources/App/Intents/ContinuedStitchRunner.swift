@@ -143,9 +143,22 @@ enum ContinuedStitchRunner {
     /// foreground, so Metal stays alive while the user stays in the app).
     /// Throws when the ladder is exhausted or the watchdog catches a silent
     /// rejection — the caller falls back to the bounded inline run.
+    /// What the scheduler actually granted the accepted submission — read by
+    /// the launch handler (which fires only after acceptance) to pick the
+    /// stitch's compute backend.
+    private final class GrantBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _useGPU = false
+        var useGPU: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return _useGPU }
+            set { lock.lock(); defer { lock.unlock() }; _useGPU = newValue }
+        }
+    }
+
     static func submit(_ job: Job) async throws {
         let identifier = ContinuedStitchPolicy.taskIdentifier(bundleID: bundleID, token: job.id)
         let state = HandlerState()
+        let grant = GrantBox()
 
         // Register BEFORE submitting, on the main queue (the DTS-sample
         // shape). Continued-processing registrations are exempt from the
@@ -163,8 +176,8 @@ enum ContinuedStitchRunner {
                 task.setTaskCompleted(success: false)
                 return
             }
-            log.info("launch handler fired for \(identifier, privacy: .public)")
-            run(job, task: task)
+            log.info("launch handler fired for \(identifier, privacy: .public) gpuGranted=\(grant.useGPU)")
+            run(job, task: task, gpuGranted: grant.useGPU)
         }
         guard registered else {
             log.error("register refused for \(identifier, privacy: .public) — identifier outside the Info.plist wildcard?")
@@ -183,6 +196,7 @@ enum ContinuedStitchRunner {
                 subtitle: String(localized: "\(job.imageURLs.count) photos — starting…"))
             request.strategy = attempt.queued ? .queue : .fail
             request.requiredResources = attempt.useGPU ? .gpu : []
+            grant.useGPU = attempt.useGPU   // the handler fires only after acceptance
             do {
                 try BGTaskScheduler.shared.submit(request)
                 log.info("submit accepted (gpu=\(attempt.useGPU) queued=\(attempt.queued))")
@@ -234,7 +248,7 @@ enum ContinuedStitchRunner {
         init(_ task: BGContinuedProcessingTask) { self.task = task }
     }
 
-    private static func run(_ job: Job, task: BGContinuedProcessingTask) {
+    private static func run(_ job: Job, task: BGContinuedProcessingTask, gpuGranted: Bool) {
         task.progress.totalUnitCount = 100
         task.progress.completedUnitCount = 0
         let box = TaskBox(task)
@@ -242,8 +256,15 @@ enum ContinuedStitchRunner {
         let work = Task(priority: .userInitiated) {
             defer { try? FileManager.default.removeItem(at: job.directory) }
             do {
+                // Compute backend follows the GRANT, not the device: a Metal
+                // stitch inside a CPU-only task dies the moment the user
+                // leaves the app (build 129), so without the background-GPU
+                // resource the engine runs its CPU compositor — slower, but
+                // it survives backgrounding and finishes under the pill.
+                var options = job.options
+                options.compute = gpuGranted ? .metal : .cpu
                 let request = StitchRequest(images: job.imageURLs.map { PanoSourceImage(url: $0) },
-                                            options: job.options,
+                                            options: options,
                                             outputDirectory: job.directory.appendingPathComponent("out", isDirectory: true))
                 let progress = box.task.progress
                 let results = try await PanoEngine().stitch(request) { p in

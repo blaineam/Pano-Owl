@@ -135,9 +135,11 @@ public struct Stitcher: Sendable {
     public init() {}
 
     public static var backendDescription: String {
-        CVBackend.isOnline ? "\(CVBackend.description) + Metal (out-of-core)" : "Metal (registration offline)"
+        CVBackend.isOnline ? "\(CVBackend.description) + Metal/CPU (out-of-core)" : "Metal/CPU (registration offline)"
     }
-    public static var isOnline: Bool { MTLCreateSystemDefaultDevice() != nil && CVBackend.isOnline }
+    /// Registration (OpenCV) is the only hard requirement — the composite runs
+    /// on Metal when a device exists and on the CPU backend otherwise.
+    public static var isOnline: Bool { CVBackend.isOnline }
 
     public func run(_ request: StitchRequest,
                     progress: (@Sendable (StitchProgress) -> Void)?) async throws -> [PanoResult] {
@@ -145,9 +147,19 @@ public struct Stitcher: Sendable {
             progress?(StitchProgress(stage: stage, fraction: f, detail: d))
         }
         try validate(request)
-        Self.diag("STAGE run-start: frames=\(request.images.count) proj=\(request.options.geometry) dirs=\(request.sourceDirections != nil) avail=\(Self.availMB())MB", reset: true)
-        let ctx = try MetalContext()
-        let ingest = ImageIngest(device: ctx.device)
+        // Compute backend: honour the explicit option; fall back to CPU when no
+        // Metal device is creatable (e.g. some background-launched contexts).
+        let compute: OutOfCoreCompositor.Compute
+        if request.options.compute == .cpu {
+            compute = .cpu
+        } else if let ctx = try? MetalContext() {
+            compute = .metal(ctx)
+        } else {
+            compute = .cpu
+        }
+        let isCPU: Bool = { if case .cpu = compute { return true }; return false }()
+        Self.diag("STAGE run-start: frames=\(request.images.count) proj=\(request.options.geometry) dirs=\(request.sourceDirections != nil) compute=\(isCPU ? "cpu" : "metal") avail=\(Self.availMB())MB", reset: true)
+        let ingest = ImageIngest(device: { if case .metal(let c) = compute { return c.device }; return nil }())
         let urls = request.images.map(\.url)
 
         // 1) Registration images (small, bounded).
@@ -245,7 +257,7 @@ public struct Stitcher: Sendable {
         let workDir = request.outputDirectory.appendingPathComponent(".work-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
-        var compositor = OutOfCoreCompositor(ctx: ctx)
+        var compositor = OutOfCoreCompositor(compute: compute)
         compositor.tileSize = compositorTileSize
         compositor.chunkSize = warpChunkSize
         #if os(iOS)
@@ -325,7 +337,7 @@ public struct Stitcher: Sendable {
         var projResult: (w: Int, h: Int, sphere: PanoExporter.SphereInfo?)?
         if wantsProjection, let reg = registration, reg.hasCameraGeometry {
             do {
-                projResult = try composeProjection(ctx: ctx, ingest: ingest, compositor: &compositor,
+                projResult = try composeProjection(ingest: ingest, compositor: &compositor,
                                                    urls: usedIdx.map { urls[$0] },
                                                    exposureLayers: usedLayers,
                                                    heading: request.geoTag.headingDegrees,
@@ -346,7 +358,7 @@ public struct Stitcher: Sendable {
         if let r = projResult {
             canvasW = r.w; canvasH = r.h; sphere = r.sphere
         } else {
-            let r = try composePlanar(ctx: ctx, ingest: ingest, compositor: &compositor,
+            let r = try composePlanar(ingest: ingest, compositor: &compositor,
                                       urls: usedIdx.map { urls[$0] },
                                       homographies: usedIdx.map { planarHomographies[$0] },
                                       fullSizes: fullSizes, fScales: fScales,
@@ -418,7 +430,7 @@ public struct Stitcher: Sendable {
 
     // MARK: - Planar compose (full-res homography, streamed)
 
-    private func composePlanar(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
+    private func composePlanar(ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
                                urls: [URL], homographies: [simd_float3x3], fullSizes: [(w: Int, h: Int)],
                                fScales: [Double], deghost: Bool, gains: [SIMD3<Float>],
                                gainMaps: [[Float]], gainGrid: Int, bitDepth: BitDepth, texBudget: Int, outURL: URL,
@@ -454,18 +466,37 @@ public struct Stitcher: Sendable {
                                         feather: feather, weightExponent: exponent, hInv: fullH[i].inverse,
                                         canvasRefOrigin: SIMD2(Int32(minX), Int32(minY)))
         }
-        let cap = fullFrameCap
-        let loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
-            guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
-            self.applyExposure(f.texture, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, ctx: ctx)
-            return (f.texture, f.width, f.height)
-        }
+        let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
+                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
-                                              textureBudget: texBudget, mapBudget: 0, multiBand: multiBand, deghost: deghost, loadTexture: loadTexture,
+                                              textureBudget: texBudget, mapBudget: 0, multiBand: multiBand, deghost: deghost, loadSource: loadSource,
                                               loadMap: nil, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
                                               to: outURL)
         return (canvasW, canvasH)
+    }
+
+    /// Per-backend source loader for the streaming compositor: decode the frame
+    /// (same RGBA8 pixels either way), apply exposure compensation, and wrap it
+    /// in the backend's representation.
+    private func makeSourceLoader(compute: OutOfCoreCompositor.Compute, ingest: ImageIngest, urls: [URL],
+                                  gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int)
+        -> (Int) -> (source: OutOfCoreCompositor.Source, width: Int, height: Int)? {
+        let cap = fullFrameCap
+        switch compute {
+        case .metal(let ctx):
+            return { idx in
+                guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
+                self.applyExposure(f.texture, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, ctx: ctx)
+                return (.metal(f.texture), f.width, f.height)
+            }
+        case .cpu:
+            return { idx in
+                guard var img = try? ingest.loadFullCPU(url: urls[idx], cap: cap) else { return nil }
+                self.applyExposureCPU(&img, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
+                return (.cpu(img), img.width, img.height)
+            }
+        }
     }
 
     /// True when warped footprints + the output canvas fit the in-memory budget, so
@@ -491,7 +522,7 @@ public struct Stitcher: Sendable {
 
     // MARK: - Projection compose (equirectangular / cylindrical, streamed)
 
-    private func composeProjection(ctx: MetalContext, ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
+    private func composeProjection(ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
                                    urls: [URL], exposureLayers: [[URL]]? = nil, heading: Double? = nil,
                                    cameras: [CVBackend.CVCamera], fullSizes: [(w: Int, h: Int)],
                                    fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
@@ -566,13 +597,9 @@ public struct Stitcher: Sendable {
             OutOfCoreCompositor.WarpJob(footprint: rects[n], index: i, srcW: fullSizes[i].w, srcH: fullSizes[i].h,
                                         feather: feather, weightExponent: exponent, hInv: nil, canvasRefOrigin: SIMD2(0, 0))
         }
-        let cap = fullFrameCap
         let finalScale = scale
-        let loadTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
-            guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
-            self.applyExposure(f.texture, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, ctx: ctx)
-            return (f.texture, f.width, f.height)
-        }
+        let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
+                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
         let loadMap: (Int) -> (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int)? = { idx in
             guard let m = try? CVBackend.buildWarpMaps(cameras: [fullCameras[idx]], sizes: [fullSizes[idx]],
                                                        projection: proj, scale: finalScale).first, m.valid else { return nil }
@@ -595,14 +622,11 @@ public struct Stitcher: Sendable {
             var layerRaws: [URL] = []
             for (li, layerURLs) in layers.enumerated() {
                 let layerOut = outURL.deletingPathExtension().appendingPathExtension("layer\(li).heic")
-                let loadLayerTexture: (Int) -> (texture: MTLTexture, width: Int, height: Int)? = { idx in
-                    guard let f = try? ingest.loadFullTexture(url: layerURLs[idx], cap: cap) else { return nil }
-                    self.applyExposure(f.texture, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, ctx: ctx)
-                    return (f.texture, f.width, f.height)
-                }
+                let loadLayerSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: layerURLs,
+                                                       gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
                 _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                                       textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost,
-                                                      encodeOutput: false, loadTexture: loadLayerTexture, loadMap: loadMap,
+                                                      encodeOutput: false, loadSource: loadLayerSource, loadMap: loadMap,
                                                       report: { f in
                                                           let g = (Double(li) + f) / Double(layers.count)
                                                           report(.compose, 0.8 + 0.15 * g, "Exposure \(li + 1)/\(layers.count) — \(Int(f * 100))%")
@@ -622,7 +646,7 @@ public struct Stitcher: Sendable {
         } else {
             _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                                   textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost,
-                                                  xmpPacket: tiffXMP, loadTexture: loadTexture,
+                                                  xmpPacket: tiffXMP, loadSource: loadSource,
                                                   loadMap: loadMap, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
                                                   to: outURL)
         }
@@ -660,6 +684,17 @@ public struct Stitcher: Sendable {
             applyGainMap(tex, map: gainMaps[idx], grid: gainGrid, ctx: ctx)
         } else if idx < gains.count {
             applyGain(tex, gain: gains[idx], ctx: ctx)
+        }
+    }
+
+    /// CPU-backend twin of `applyExposure` — identical map-else-scalar routing,
+    /// CPUCompute mirrors of the same kernels.
+    private func applyExposureCPU(_ img: inout CPUCompute.Image, idx: Int, gains: [SIMD3<Float>],
+                                  gainMaps: [[Float]], gainGrid: Int) {
+        if idx < gainMaps.count, gainMaps[idx].contains(where: { abs($0 - 1) > 1e-4 }) {
+            CPUCompute.applyGainMap(&img, map: gainMaps[idx], grid: gainGrid)
+        } else if idx < gains.count {
+            CPUCompute.applyGain(&img, gain: gains[idx])
         }
     }
 

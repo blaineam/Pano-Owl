@@ -25,9 +25,9 @@
 set -euo pipefail
 
 # ── The ratchet. Only raise, never lower. ──
-# Measured 63.97% Sources coverage on 2026-06-11 (after the GPano ImageIO
-# round-trip fixtures + normalize_fuse HDR fix landed for 2.1.0).
-MIN_COVERAGE="${MIN_COVERAGE:-63}"
+# Measured 72.77% Sources coverage on 2026-06-12 (after the CPU compositor
+# backend + parity tests landed for 2.1.0 build 135).
+MIN_COVERAGE="${MIN_COVERAGE:-70}"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/PanoKit"
