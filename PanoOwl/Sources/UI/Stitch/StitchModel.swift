@@ -29,7 +29,10 @@ final class StitchModel {
     }
 
     var phase: Phase = .idle
-    var options = StitchOptions(projection: .spherical, geometry: .rotational)
+    /// Seeded from the curated stitch defaults (Settings / Shortcuts
+    /// Get-Setting/Set-Setting) — unchanged users get the long-standing
+    /// spherical/rotational/16-bit/auto-crop defaults.
+    var options = StitchDefaults.initialOptions()
     var pickerItems: [PhotosPickerItem] = []
     var resultURL: URL?
     var resultImage: PlatformImage?
