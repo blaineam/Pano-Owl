@@ -4,7 +4,7 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.0] — 2026-06-12 — STAGED (build 130, not yet submitted)
+## [2.1.0] — 2026-06-12 — STAGED (build 131, not yet submitted)
 
 The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
 capture-mode App Store hero scene.
@@ -37,6 +37,30 @@ capture-mode App Store hero scene.
   regression test that GPS-then-GPano (the export order) keeps both.
 
 ### Fixed
+- **Shortcuts `Stitch Panorama`: big jobs hand off to an iOS 26
+  continued-processing task (QA build 131)** — build 130's foreground hop
+  landed (the app came forward) but an 18 × 12 MP stitch still died with "an
+  unknown error": Shortcuts won't wait out a multi-minute `perform()`, and
+  the GPU is reclaimed again the moment the user leaves the app. Now, after
+  the (unchanged) `IntentForegroundGate` hop, small jobs (≤ 6 frames) stitch
+  inline and return the file exactly as before, while bigger jobs submit a
+  `BGContinuedProcessingTask` — the system progress pill shows live pipeline
+  stages, the new `com.apple.developer.background-tasks.continued-processing.gpu`
+  entitlement keeps Metal running after backgrounding, and the intent returns
+  *immediately* with a clear dialog instead of an error (output file is now
+  optional: nil for handed-off jobs). The finished panorama is delivered to
+  the Photos library (the Library tab) plus a durable copy in Files › On My
+  iPhone › Pano Owl › Panoramas (`UIFileSharingEnabled`), announced by a
+  local notification; expiration cancels cleanly — the job directory is the
+  only home of partial output, so nothing corrupt can land in Photos/Files.
+  All decisions live in `ContinuedStitchPolicy` (PanoCore, 12 hermetic
+  tests): the inline/continued routing threshold, per-job task identifiers
+  under the Info.plist wildcard `com.blainemiller.OwlPano.stitch.*`, the
+  submission recovery ladder (GPU rejected → drop the GPU resource; busy
+  under `.fail` → retry `.queue`; exhausted → bounded inline run, i.e.
+  build 130 behavior), and the monotonic, garbage-clamped progress mapping
+  (stalled pills get force-expired by the scheduler). `ContinuedStitchRunner`
+  is the thin BackgroundTasks/Photos/UserNotifications glue.
 - **PanoOwlMac compiles again** (dev-only target; PLATFORMS="ios" in CI, the
   Mac app has never shipped). Two project.yml fixes: macOS deployment target
   raised 14.0 → 15.0 — the App Intents `@Parameter(supportedContentTypes:)`
