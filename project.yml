@@ -50,14 +50,24 @@ targets:
         CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl.entitlements
 
   # ---------- Native macOS app (multiplatform SwiftUI, shares PanoKit) ----------
+  # Floor is 15.0: the App Intents @Parameter(supportedContentTypes:) init the
+  # Shortcuts intents use does not exist on macOS 14.
   PanoOwlMac:
     type: application
     platform: macOS
-    deploymentTarget: "14.0"
+    deploymentTarget: "15.0"
     sources:
       - path: PanoOwl/Sources
         excludes:
-          - "UI/Capture/**"        # camera capture is iOS-only
+          # Camera capture is iOS-only — but PendingCaptureStore.swift stays in:
+          # it is plain Foundation and the shared StitchView reads it.
+          - "UI/Capture/ARCaptureController.swift"
+          - "UI/Capture/ARCaptureView.swift"
+          - "UI/Capture/CameraController.swift"
+          - "UI/Capture/CameraPreview.swift"
+          - "UI/Capture/CaptureConfig.swift"
+          - "UI/Capture/CaptureView.swift"
+          - "UI/Capture/DemoCaptureView.swift"
       - path: PanoOwl/Resources/Assets.xcassets
     resources:
       - path: PanoOwl/Resources/Assets.xcassets
@@ -73,7 +83,7 @@ targets:
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         MARKETING_VERSION: "2.1.0"
         CURRENT_PROJECT_VERSION: "130"
-        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        MACOSX_DEPLOYMENT_TARGET: "15.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES

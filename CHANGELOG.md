@@ -37,6 +37,13 @@ capture-mode App Store hero scene.
   regression test that GPS-then-GPano (the export order) keeps both.
 
 ### Fixed
+- **PanoOwlMac compiles again** (dev-only target; PLATFORMS="ios" in CI, the
+  Mac app has never shipped). Two project.yml fixes: macOS deployment target
+  raised 14.0 → 15.0 — the App Intents `@Parameter(supportedContentTypes:)`
+  init the Shortcuts intents use does not exist on macOS 14 — and the
+  `UI/Capture/**` exclude narrowed to the individual capture-UI files so the
+  Mac target keeps `PendingCaptureStore.swift` (plain Foundation, read by the
+  shared `StitchView`). iOS target untouched.
 - **Shortcuts `Stitch Panorama` is now a FOREGROUND intent (QA build 130)** —
   running the shortcut "died after a short while with an unknown error":
   app-target App Intents run in the app process, which Shortcuts launches in
