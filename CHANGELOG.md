@@ -4,6 +4,58 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [2.1.0] — 2026-06-11 — STAGED (build 127, not yet submitted)
+
+The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
+capture-mode App Store hero scene.
+
+### Added
+- **Stitch App Intents (Shortcuts)**: `Stitch Panorama` takes image files,
+  projection (spherical / cylindrical / planar), an export preset, Reduce
+  Ghosting and Auto-Crop — runs the real PanoKit engine long-running with live
+  pipeline progress and returns the finished panorama as a file. Plus
+  `Get Export Presets` and curated `Get Setting` / `Set Setting` actions
+  (stitch defaults only — no secrets). Static App Shortcut; **no**
+  `updateAppShortcutParameters()` at launch (it races Spotlight indexing and
+  the intents vanish). `Metadata.appintents` verified in the built app with
+  all four actions extracted.
+- **Curated stitch defaults** (`StitchDefaults`, UserDefaults-backed): default
+  projection / deghost / auto-crop / export preset now seed the Stitch tab and
+  are the only settings Shortcuts can read or write.
+- **Capture-mode screenshot scene** (`-PanoOwlDemo capture`): a deterministic
+  stub of the AR capture screen for App Store shots — the "camera feed" is a
+  SceneKit rectilinear reprojection into the canonical demo 360, the purple
+  alignment dots + snap ring come from the REAL `CapturePlan`/`CaptureGuidance`
+  grid (50°×64° FOV, 360° sweep — the live controller's exact plan) projected
+  with a matching pinhole model, and one captured frame hangs anchored at its
+  sphere orientation (a CPU rectilinear crop of the panorama at that cell).
+  Scenes reordered: 01-capture (hero) / 02-viewer / 03-library / 04-stitch.
+- **Engine coverage gate** (`Scripts/coverage-check.sh`): PanoKit Sources line
+  coverage ratchet (min 63%; measured 63.97%), Phase-B pattern.
+- **GPano ImageIO fixture round-trips** (`MetadataFileTests`): HEIC + PNG files
+  written, injected, and read back through `CGImageSource` metadata — plus a
+  regression test that GPS-then-GPano (the export order) keeps both.
+
+### Fixed
+- **visionOS-ready 360 exports** — three metadata bugs:
+  - `injectGPano` now uses a lossless metadata-only rewrite
+    (`CGImageDestinationCopyImageSource` + merge): no second HEIC encode
+    (generation loss) and the export's existing EXIF/properties survive.
+  - GPS injection ran AFTER the XMP pass and re-encoded the image, **stripping
+    the just-written GPano packet** — geotagged exports lost their 360 tag.
+    GPS now runs first (and merges the source properties instead of replacing
+    them), GPano last.
+  - `PosePitchDegrees` / `PoseRollDegrees` were serialized by the XMP string
+    builder but never written by the ImageIO path; the full pose now lands.
+- **HDR exposure fusion came out dark**: `normalize_accum`'s 0.01 confidence
+  floor (a feather-blend ring fix from build 119) zeroed the fuse's tiny
+  quality-product weights (~1e-3/pixel) to black. The fuse now resolves through
+  a floorless `normalize_fuse` kernel; the blend path keeps its floor.
+  `HDRTests.fuseBrackets` (mean luminance mid-range) passes again.
+
+### Release
+- Version 2.0.0 → 2.1.0, build 126 → 127 (both targets).
+
 ## [2.0.0] — 2026-06-10 — SUBMITTED FOR REVIEW (build 126)
 
 Pano Owl 2.0, the complete Metal/SwiftUI rebuild, was submitted to App Store

@@ -24,6 +24,13 @@ memory budget while preserving the bit depth of RAW sources.
   Vision Pro.
 - **In-app 360 viewer**, Photos import, drag-to-correct distortion, auto horizon
   leveling, and auto + adjustable crop. **Video → panorama** keyframe extraction.
+- **Shortcuts (App Intents, v2.1)** — `Stitch Panorama` runs the real engine
+  from the Shortcuts app (image files in → finished panorama file out, with
+  live progress), plus `Get Export Presets` and curated `Get/Set Setting`.
+- **visionOS-ready exports (v2.1)** — the full GPano set (projection,
+  Full/CroppedArea dims, complete pose) embedded via a lossless metadata
+  rewrite that preserves EXIF and GPS, so Photos, web viewers, and visionOS
+  panorama environments recognize every export as a 360.
 
 ## Architecture
 

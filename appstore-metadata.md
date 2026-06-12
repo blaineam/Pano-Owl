@@ -30,7 +30,11 @@ RELIABLE STITCHING
 VIEW & SHARE
 • Immersive in-app 360 viewer — look around by dragging or moving your device. Partial panoramas occupy exactly their slice of the sphere.
 • Open any panorama from your photo library to view in 360.
-• Exports carry standard 360 metadata (GPano), so they render correctly in web viewers, the Photos app, and on Apple Vision Pro.
+• visionOS-ready exports: the complete 360 metadata set (GPano projection, dimensions, and pose) is embedded losslessly with EXIF and GPS intact — Photos, web viewers, and Apple Vision Pro panorama environments recognize every export as a 360.
+
+AUTOMATE WITH SHORTCUTS
+• Stitch panoramas straight from the Shortcuts app: photos in, finished panorama file out — with projection, export preset, ghost reduction, and auto-crop options, and live progress while it runs.
+• Script your defaults with Get/Set Setting and discover output options with Get Export Presets.
 
 PERFECT IT
 • One-tap auto-crop finds the largest clean rectangle — no black edges, ever.
@@ -46,14 +50,12 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-Pano Owl 2.0 is a complete rebuild.
+Pano Owl 2.1 brings Shortcuts and visionOS-ready exports.
 
-• Brand-new Metal stitching engine — streams gigapixel panoramas with no resolution cap, far beyond what fits in memory.
-• Capture at the full 48 MP of your camera — or in Apple ProRAW (DNG) for true sensor data. HDR brackets stitch as full exposure layers into a 16-bit result.
-• AR-guided capture with a world-anchored target grid, auto-capture, a live hold-still meter that discards moved frames, and on-device blur detection.
-• Planar capture on walls, floors, and ceilings; Rig Guide mode draws a grid sized to your DSLR/mirrorless lens.
-• True 360° spherical (equirectangular) output with GPano metadata — immersive viewing in-app, on the web, and on Apple Vision Pro. Partial panoramas sit exactly where you shot them.
-• One-tap auto-crop, horizon straightening, drag-to-correct distortion, video-to-panorama, and GPS + heading on every export.
+• Stitch from the Shortcuts app: photos in, finished panorama file out — choose projection, export preset, ghost reduction, and auto-crop, and watch live progress while the engine runs.
+• New Shortcuts actions: Get Export Presets, plus Get/Set Setting for your stitch defaults.
+• visionOS-ready 360 exports: the complete GPano metadata set (now including full pose) is embedded losslessly — EXIF and GPS are preserved exactly, and geotagged panoramas no longer lose their 360 tag.
+• Fixed HDR exposure fusion coming out too dark.
 
 Thanks for flying with Pano Owl.
 
