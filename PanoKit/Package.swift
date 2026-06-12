@@ -107,7 +107,7 @@ let package = Package(
 
         .testTarget(
             name: "PanoKitTests",
-            dependencies: ["PanoCore", "PanoStitch", "PanoMetadata", "PanoTypes"],
+            dependencies: ["PanoCore", "PanoStitch", "PanoMetadata", "PanoViewer", "PanoTypes"],
             path: "Tests/PanoKitTests"
         ),
     ],

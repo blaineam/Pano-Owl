@@ -1,8 +1,10 @@
 import SwiftUI
 import SceneKit
 import PanoCore
+import PanoViewer
 #if os(iOS)
 import CoreMotion
+import simd
 #endif
 
 /// Immersive equirectangular viewer: maps the panorama onto the inside of a sphere
@@ -34,9 +36,14 @@ struct Pano360View: View {
 
             HStack(spacing: 12) {
                 #if os(iOS)
-                Button { useGyro.toggle() } label: {
-                    Image(systemName: useGyro ? "gyroscope" : "hand.draw")
-                        .padding(10).background(.ultraThinMaterial, in: Circle())
+                // No gyro on a Mac running the iOS app (Designed-for-iPad): UIKit's
+                // CoreMotion shim (UINSVirtualMotionDevice) crashes on teardown
+                // (libdispatch over-resume) and there's no real gyro to read anyway.
+                if !ProcessInfo.processInfo.isiOSAppOnMac {
+                    Button { useGyro.toggle() } label: {
+                        Image(systemName: useGyro ? "gyroscope" : "hand.draw")
+                            .padding(10).background(.ultraThinMaterial, in: Circle())
+                    }
                 }
                 #endif
                 Button { dismiss() } label: {
@@ -108,6 +115,9 @@ private struct SphereSceneView: PlatformViewRepresentable {
         let cameraNode = SCNNode()
         #if os(iOS)
         private let motion = CMMotionManager()
+        /// Last gyro yaw — reused as the heading when the camera points straight
+        /// up/down (yaw is undefined at the poles, so we hold course).
+        private var lastGyroYaw = 0.0
         #endif
 
         func makeScene(image: PlatformImage) -> SCNScene {
@@ -134,13 +144,22 @@ private struct SphereSceneView: PlatformViewRepresentable {
         func setGyro(_ on: Bool) {
             #if os(iOS)
             if on {
-                guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
+                // Never touch CoreMotion on a Mac (D4iPad): the virtual motion
+                // device's dealloc over-resumes a dispatch object → SIGTRAP.
+                guard !ProcessInfo.processInfo.isiOSAppOnMac,
+                      motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
                 motion.deviceMotionUpdateInterval = 1.0 / 60.0
                 motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] m, _ in
-                    guard let self, let a = m?.attitude else { return }
-                    // Hold the phone up to look around: pitch − 90° puts the horizon at
-                    // eye level; yaw turns you; roll lets you tilt your head.
-                    self.cameraNode.eulerAngles = SCNVector3(Float(a.pitch - .pi / 2), Float(a.yaw), Float(a.roll))
+                    guard let self, let q = m?.attitude.quaternion else { return }
+                    // Gravity-referenced, ROLL-LOCKED look: the back camera's
+                    // direction gives yaw (pan) + pitch (tilt); device roll is
+                    // discarded so the horizon stays level no matter how the
+                    // phone twists while you pan (GyroLook, hermetically tested).
+                    let look = GyroLook.yawPitch(
+                        attitude: simd_quatd(ix: q.x, iy: q.y, iz: q.z, r: q.w),
+                        fallbackYaw: self.lastGyroYaw)
+                    self.lastGyroYaw = look.yaw
+                    self.cameraNode.eulerAngles = SCNVector3(Float(look.pitch), Float(look.yaw), 0)
                 }
             } else if motion.isDeviceMotionActive {
                 motion.stopDeviceMotionUpdates()
