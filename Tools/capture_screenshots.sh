@@ -54,12 +54,14 @@ capture_device() {  # <udid> <subdir>
     xcrun simctl io "${sim}" screenshot "${out}/$1.png"
     echo "  ✓ $1.png"
   }
-  shoot 01-library -PanoOwlTab library
-  shoot 02-stitch  -PanoOwlTab stitch
-  shoot 03-viewer  -PanoOwlDemo 360
-  # (no 4th scene: "-PanoOwlTab about" has no tab — SwiftUI fell back to the first
-  # tab and silently duplicated the Library shot; Capture shows "AR Not Supported"
-  # in the simulator.)
+  # ASC shows scenes in filename order — the mid-capture HERO SHOT goes first.
+  shoot 01-capture -PanoOwlTab capture -PanoOwlDemo capture
+  shoot 02-viewer  -PanoOwlDemo 360
+  shoot 03-library -PanoOwlTab library
+  shoot 04-stitch  -PanoOwlTab stitch
+  # (no About scene: "-PanoOwlTab about" has no tab — SwiftUI fell back to the
+  # first tab and silently duplicated the Library shot. The Capture scene uses
+  # the deterministic demo stub — live ARKit can't run in the simulator.)
   echo "✔ ${out}"
 }
 

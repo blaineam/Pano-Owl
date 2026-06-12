@@ -18,6 +18,16 @@ struct ARCaptureView: View {
     @State private var showSettings = false
 
     var body: some View {
+        // Screenshot/demo launches: deterministic stub capture scene (no camera,
+        // no ARKit — the simulator has neither) instead of "AR Not Supported".
+        if DemoCaptureView.isDemo {
+            NavigationStack { DemoCaptureView() }
+        } else {
+            liveBody
+        }
+    }
+
+    private var liveBody: some View {
         NavigationStack {
             ZStack {
                 if ARCaptureController.isSupported {
