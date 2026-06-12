@@ -287,7 +287,13 @@ public struct Stitcher: Sendable {
 
         var sphere: PanoExporter.SphereInfo?
         var canvasW = 0, canvasH = 0
-        let budget = cacheBudget()
+        var budget = cacheBudget()
+        // A CPU run usually means a backgrounded continued-processing task,
+        // where the jetsam ceiling is far lower than the foreground number
+        // os_proc_available_memory reported at start (device QA: ~500 MB of
+        // caches pushed the footprint past 1.2 GB). Smaller caches only cost
+        // reload time; getting killed costs the whole panorama.
+        if isCPU { budget = min(budget, 150_000_000) }
         _ = workDir   // no per-source scratch files anymore — streaming writes only the output
 
         // Per-channel exposure/white-balance gains to match frames in their overlaps

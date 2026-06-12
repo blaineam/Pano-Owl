@@ -151,22 +151,39 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         let isForeground = systemContext.currentMode == .foreground
         ContinuedStitchRunner.log.info("stitch intent: mode=\(isForeground ? "foreground" : "background", privacy: .public) images=\(images.count) supportedResources.gpu=\(ContinuedStitchRunner.gpuResourceAvailable)")
 
-        switch ContinuedStitchPolicy.entryRoute(isForeground: isForeground,
-                                                imageCount: images.count,
-                                                supportsContinuedProcessing: true) {
-        case .continued:
-            if await handOffToContinuedProcessing() {
-                return (nil, handoffDialog)
+        // Materialize FIRST, in the invoking execution context, for EVERY
+        // route: the sandbox grants on the Shortcuts-staged photos
+        // (PhotoData/OutgoingTemp) belong to this context, and reading them
+        // after the continueInForeground hop fails intermittently with
+        // "Could not create sandbox read extension … Operation not
+        // permitted" (device QA, build 135). One robust copy now; every
+        // path downstream works from our own job directory.
+        let job = try materializeJob()
+        do {
+            switch ContinuedStitchPolicy.entryRoute(isForeground: isForeground,
+                                                    imageCount: images.count,
+                                                    supportsContinuedProcessing: true) {
+            case .continued:
+                if await handOffToContinuedProcessing(job) {
+                    return (nil, handoffDialog)
+                }
+                // Scheduler refused every submission shape — bounded inline run.
+                return (try await stitchInline(job: job, compute: .metal), "Panorama stitched.")
+            case .inline:
+                // Background runs stitch on the CPU backend: Metal dies in a
+                // background-launched process (build 129), but CPU work is what
+                // iOS permits there — no hop, no app opening, file returned.
+                return (try await stitchInline(job: job, compute: isForeground ? .metal : .cpu),
+                        "Panorama stitched.")
+            case .foregroundHop:
+                return try await hopForegroundThenRun(job: job)
             }
-            // Scheduler refused every submission shape — bounded inline run.
-            return (try await stitchInline(), "Panorama stitched.")
-        case .inline:
-            // Background runs stitch on the CPU backend: Metal dies in a
-            // background-launched process (build 129), but CPU work is what
-            // iOS permits there — no hop, no app opening, file returned.
-            return (try await stitchInline(compute: isForeground ? .metal : .cpu), "Panorama stitched.")
-        case .foregroundHop:
-            return try await hopForegroundThenRun()
+        } catch {
+            // The job directory is owned by the runner after a successful
+            // handoff — every path that gets here still owns it. (stitchInline
+            // already removed it; removing twice is harmless.)
+            try? FileManager.default.removeItem(at: job.directory)
+            throw error
         }
     }
 
@@ -174,20 +191,14 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         "Stitching \(images.count) photos — watch the progress in the Dynamic Island / status bar. The finished panorama lands in your Photos library (Pano Owl's Library tab) and you'll get a notification."
     }
 
-    /// Materialize the job and submit the `BGContinuedProcessingTask` (GPU
-    /// resource when available, recovery ladder + silent-rejection watchdog
-    /// inside the runner). Only called with the app foregrounded. Returns
-    /// `false` when the scheduler refused every submission shape — the
-    /// caller falls back to the bounded inline run.
-    private func handOffToContinuedProcessing() async -> Bool {
+    /// Submit the `BGContinuedProcessingTask` for an already-materialized job
+    /// (GPU resource when available, recovery ladder + silent-rejection
+    /// watchdog inside the runner). Only called with the app foregrounded.
+    /// Returns `false` when the scheduler refused every submission shape —
+    /// the caller falls back to the bounded inline run, REUSING the job.
+    private func handOffToContinuedProcessing(_ job: ContinuedStitchRunner.Job) async -> Bool {
         do {
-            let job = try materializeJob()
-            do {
-                try await ContinuedStitchRunner.submit(job)
-            } catch {
-                try? FileManager.default.removeItem(at: job.directory)
-                throw error
-            }
+            try await ContinuedStitchRunner.submit(job)
             progress.totalUnitCount = 100
             progress.completedUnitCount = 100
             return true
@@ -197,11 +208,12 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         }
     }
 
-    /// Background invocation: bring the app forward via `continueInForeground`
-    /// (`IntentForegroundGate` is the tested policy behind it), then re-route
-    /// exactly like a foreground run — big jobs submit the continued task
-    /// (system pill), small jobs stitch inline and return the file.
-    private func hopForegroundThenRun() async throws -> (IntentFile?, IntentDialog) {
+    /// Background invocation with a big job: bring the app forward via
+    /// `continueInForeground` (`IntentForegroundGate` is the tested policy
+    /// behind it), then re-route exactly like a foreground run — submit the
+    /// continued task (system pill), falling back to the bounded inline run.
+    /// The job was materialized BEFORE the hop (sandbox grants).
+    private func hopForegroundThenRun(job: ContinuedStitchRunner.Job) async throws -> (IntentFile?, IntentDialog) {
         let mode = systemContext.currentMode
         return try await IntentForegroundGate.run(
             isForeground: mode == .foreground,
@@ -218,27 +230,90 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
             work: {
                 if ContinuedStitchPolicy.route(imageCount: images.count,
                                                supportsContinuedProcessing: true) == .continued,
-                   await handOffToContinuedProcessing() {
+                   await handOffToContinuedProcessing(job) {
                     return (nil, handoffDialog)
                 }
-                return (try await stitchInline(), "Panorama stitched.")
+                return (try await stitchInline(job: job, compute: .metal), "Panorama stitched.")
             })
     }
 
     /// Copy the incoming files into a durable job directory and build the
     /// engine options — the continued task outlives `perform()`, so the
-    /// inputs must survive temporary-file cleanup.
+    /// inputs must survive temporary-file cleanup. Copies via the backing
+    /// `fileURL` when one exists (no Data round-trip through RAM), falling
+    /// back to the framework-transferred payload; every frame is validated
+    /// non-empty so a silently-denied read can't reach the engine as a
+    /// zero-byte file.
     private func materializeJob() throws -> ContinuedStitchRunner.Job {
         let id = UUID().uuidString
         let dir = try ContinuedStitchRunner.makeJobDirectory(id: id)
+        let fm = FileManager.default
         var urls: [URL] = []
         for (i, file) in images.enumerated() {
             let url = dir.appendingPathComponent("frame-\(i).img")
-            try file.data.write(to: url)
+            do {
+                if let src = file.fileURL {
+                    let scoped = src.startAccessingSecurityScopedResource()
+                    defer { if scoped { src.stopAccessingSecurityScopedResource() } }
+                    try fm.copyItem(at: src, to: url)
+                } else {
+                    try file.data.write(to: url)
+                }
+            } catch {
+                ContinuedStitchRunner.log.error("frame \(i) fileURL copy failed (\(error.localizedDescription, privacy: .public)) — falling back to data payload")
+                try? fm.removeItem(at: url)
+                try file.data.write(to: url)
+            }
+            let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+            guard size > 0 else {
+                ContinuedStitchRunner.log.error("frame \(i) materialized EMPTY — sandbox read denied?")
+                try? fm.removeItem(at: dir)
+                throw PanoIntentError.engine("Couldn't read photo \(i + 1) from Shortcuts — try re-selecting the photos and running again.")
+            }
             urls.append(url)
         }
+        ContinuedStitchRunner.log.info("materialized \(urls.count) frames into job \(id, privacy: .public)")
         return ContinuedStitchRunner.Job(id: id, imageURLs: urls,
                                          options: stitchOptions, directory: dir)
+    }
+
+    /// The heavy inline path over an already-materialized job — entered
+    /// foregrounded (Metal) or as the small-job background run (CPU). Owns
+    /// and removes the job directory.
+    private func stitchInline(job: ContinuedStitchRunner.Job, compute: ComputeBackend) async throws -> IntentFile {
+        defer { try? FileManager.default.removeItem(at: job.directory) }
+        progress.totalUnitCount = 100
+        let progressRef = progress
+        var options = job.options
+        options.compute = compute
+        let request = StitchRequest(images: job.imageURLs.map { PanoSourceImage(url: $0) },
+                                    options: options,
+                                    outputDirectory: job.directory.appendingPathComponent("out", isDirectory: true))
+        // The intent runs in the app process — when it's foregrounded (the
+        // hop, or a shortcut run with the app open) the owl progress screen
+        // tracks the stitch via the shared activity.
+        IntentStitchActivity.beginActivity(photoCount: job.imageURLs.count)
+        defer { IntentStitchActivity.endActivity() }
+        let results: [PanoResult]
+        do {
+            results = try await PanoEngine().stitch(request) { p in
+                progressRef.completedUnitCount = Int64((p.fraction * 100).rounded())
+                IntentStitchActivity.updateActivity(stage: p.detail ?? p.stage.rawValue.capitalized,
+                                                    fraction: p.fraction)
+            }
+        } catch let error as PanoError {
+            throw PanoIntentError.engine(error.description)
+        }
+        guard let pano = results.first else { throw PanoIntentError.needMoreImages }
+        progress.completedUnitCount = 100
+
+        // Hand the panorama back OUT of our (about-to-be-deleted) job dir.
+        let ext = pano.outputURL.pathExtension.isEmpty ? "img" : pano.outputURL.pathExtension
+        let name = "Panorama.\(ext)"
+        let result = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name)")
+        try FileManager.default.copyItem(at: pano.outputURL, to: result)
+        let type = UTType(filenameExtension: ext) ?? .image
+        return IntentFile(fileURL: result, filename: name, type: type)
     }
     #endif
 
@@ -251,10 +326,9 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         return options
     }
 
-    /// The heavy inline path — only ever entered through `IntentForegroundGate`
-    /// on iOS (Metal needs the foreground), and only for jobs small enough to
-    /// finish within Shortcuts' patience (or as the bounded last-resort
-    /// fallback when the continued-processing submission is rejected).
+    #if !os(iOS)
+    /// Native macOS inline path: background GPU work isn't reclaimed the way
+    /// iOS does, so the stitch runs in `perform()` from its own scratch copy.
     private func stitchInline(compute: ComputeBackend = .metal) async throws -> IntentFile {
         // Materialize the incoming files where the engine can read them.
         let work = FileManager.default.temporaryDirectory
@@ -301,6 +375,7 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         let type = UTType(filenameExtension: ext) ?? .image
         return IntentFile(fileURL: result, filename: name, type: type)
     }
+    #endif
 }
 
 enum PanoIntentError: Error, CustomLocalizedStringResourceConvertible {

@@ -75,13 +75,27 @@ capture-mode App Store hero scene.
   Run" is now only needed for bigger sets (a background intent's runtime
   budget can't fit them — they hop + submit the continued task as before),
   and the refusal message says so.
+- **Shortcuts photos are copied BEFORE the foreground hop** — device QA
+  showed intermittent "Could not create sandbox read extension … Operation
+  not permitted" on the Shortcuts-staged photos (PhotoData/OutgoingTemp):
+  the sandbox grants belong to the invoking execution context and don't
+  reliably survive `continueInForeground`. The intent now materializes every
+  frame into its job directory FIRST (fileURL copy with security scope,
+  data-payload fallback, non-empty validation with a clear per-photo error),
+  and every downstream path — continued task, post-hop inline, background
+  inline — reuses that one copy instead of re-reading the IntentFiles.
+  CPU stitch runs also cap the source/map caches at 150 MB (a backgrounded
+  task's jetsam ceiling is far below the foreground number; QA saw a 1.26 GB
+  footprint with ~500 MB of caches).
 - **Owl progress screen for Shortcuts stitches** — when an intent-initiated
   stitch runs in the foregrounded app (the hop, or a shortcut run with the
   app open), Pano Owl now overlays the owl progress screen (`OwlProgressView`
   + live stage/fraction — the in-app twin of the system pill) over the tabs
   instead of sitting silently on the Library tab. Both intent paths publish
   to the shared `IntentStitchActivity` (continued-processing task + inline
-  run); a Hide button tucks the overlay away without touching the stitch.
+  run); a Hide button tucks the overlay away without touching the stitch,
+  and a floating "Stitching N%" chip (bottom-trailing, live percentage)
+  brings it back any time.
 
 ### Fixed (build 134)
 - **Shortcuts stitch works again on device — hop-first routing** — device QA

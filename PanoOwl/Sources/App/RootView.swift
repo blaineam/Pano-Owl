@@ -73,7 +73,27 @@ struct RootView: View {
                 .transition(.opacity)
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            // Hidden but still stitching → a floating chip brings the owl
+            // screen back any time (live percentage keeps it honest).
+            if intentActivity.hidden,
+               case .stitching(_, let fraction, _) = intentActivity.phase {
+                Button {
+                    intentActivity.hidden = false
+                } label: {
+                    Label("Stitching \(Int(fraction * 100))%", systemImage: "square.grid.3x3.square")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.vertical, 8).padding(.horizontal, 12)
+                        .background(.regularMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 16)
+                .padding(.bottom, 64)   // clear of the tab bar
+                .transition(.opacity)
+            }
+        }
         .animation(.easeInOut(duration: 0.25), value: intentActivity.phase)
+        .animation(.easeInOut(duration: 0.25), value: intentActivity.hidden)
     }
 }
 
