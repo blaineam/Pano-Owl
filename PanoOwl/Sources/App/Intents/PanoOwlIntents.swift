@@ -262,10 +262,17 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
                                     options: stitchOptions,
                                     outputDirectory: work.appendingPathComponent("out", isDirectory: true))
+        // The intent runs in the app process — when it's foregrounded (the
+        // hop, or a shortcut run with the app open) the owl progress screen
+        // tracks the stitch via the shared activity.
+        IntentStitchActivity.beginActivity(photoCount: images.count)
+        defer { IntentStitchActivity.endActivity() }
         let results: [PanoResult]
         do {
             results = try await PanoEngine().stitch(request) { p in
                 progressRef.completedUnitCount = Int64((p.fraction * 100).rounded())
+                IntentStitchActivity.updateActivity(stage: p.detail ?? p.stage.rawValue.capitalized,
+                                                    fraction: p.fraction)
             }
         } catch let error as PanoError {
             throw PanoIntentError.engine(error.description)

@@ -35,6 +35,9 @@ struct RootView: View {
         return false
     }
     @State private var showDemo = RootView.demoViewer
+    /// Shortcuts-initiated stitch running in this process (continued task or
+    /// inline) — the owl progress screen overlays the tabs while it works.
+    @State private var intentActivity = IntentStitchActivity.shared
 
     var body: some View {
         TabView(selection: $selection) {
@@ -60,6 +63,52 @@ struct RootView: View {
             NavigationStack {
                 Pano360View(image: DemoPanorama.equirect(), title: "Demo Panorama")
             }
+        }
+        .overlay {
+            if !intentActivity.hidden,
+               case .stitching(let stage, let fraction, let count) = intentActivity.phase {
+                IntentStitchOverlay(stage: stage, fraction: fraction, photoCount: count) {
+                    intentActivity.hidden = true
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: intentActivity.phase)
+    }
+}
+
+/// The owl progress screen for a Shortcuts-initiated stitch — same
+/// `OwlProgressView` the Stitch tab shows, overlaid over the whole app while
+/// the intent's engine run is live in this process. Hide tucks it away (a
+/// continued task still shows the system pill); the stitch itself is not
+/// interrupted.
+struct IntentStitchOverlay: View {
+    var stage: String
+    var fraction: Double
+    var photoCount: Int
+    var onHide: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Rectangle().fill(.regularMaterial).ignoresSafeArea()
+            PanoTheme.backgroundGradient.opacity(0.18).ignoresSafeArea()
+            VStack(spacing: 12) {
+                OwlProgressView(fraction: fraction, stage: stage)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("Stitching \(photoCount) photos from Shortcuts — the finished panorama lands in your Photos library and Files.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 16)
+            }
+            Button {
+                onHide()
+            } label: {
+                Label("Hide", systemImage: "chevron.down.circle.fill")
+                    .padding(.vertical, 8).padding(.horizontal, 14)
+            }
+            .buttonStyle(.bordered)
+            .padding(.top, 8).padding(.trailing, 16)
         }
     }
 }

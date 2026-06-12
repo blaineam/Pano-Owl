@@ -67,6 +67,14 @@ capture-mode App Store hero scene.
   device (registration is the only hard requirement). Legacy unused Phase-A/B
   compositor paths deleted. PanoKit coverage 72.77% — ratchet raised 63 → 70.
 
+- **Owl progress screen for Shortcuts stitches** — when an intent-initiated
+  stitch runs in the foregrounded app (the hop, or a shortcut run with the
+  app open), Pano Owl now overlays the owl progress screen (`OwlProgressView`
+  + live stage/fraction — the in-app twin of the system pill) over the tabs
+  instead of sitting silently on the Library tab. Both intent paths publish
+  to the shared `IntentStitchActivity` (continued-processing task + inline
+  run); a Hide button tucks the overlay away without touching the stitch.
+
 ### Fixed (build 134)
 - **Shortcuts stitch works again on device — hop-first routing** — device QA
   on build 133 falsified the build-132 premise: the BGTaskScheduler daemon

@@ -252,9 +252,15 @@ enum ContinuedStitchRunner {
         task.progress.totalUnitCount = 100
         task.progress.completedUnitCount = 0
         let box = TaskBox(task)
+        // In-app twin of the pill: when the hop opened Pano Owl, the owl
+        // progress screen tracks this task (RootView overlays on it).
+        IntentStitchActivity.beginActivity(photoCount: job.imageURLs.count)
 
         let work = Task(priority: .userInitiated) {
-            defer { try? FileManager.default.removeItem(at: job.directory) }
+            defer {
+                try? FileManager.default.removeItem(at: job.directory)
+                IntentStitchActivity.endActivity()
+            }
             do {
                 // Compute backend follows the GRANT, not the device: a Metal
                 // stitch inside a CPU-only task dies the moment the user
@@ -272,8 +278,9 @@ enum ContinuedStitchRunner {
                     // force-expired by the scheduler.
                     let units = ContinuedStitchPolicy.progressUnits(fraction: p.fraction)
                     if units > progress.completedUnitCount { progress.completedUnitCount = units }
-                    box.task.updateTitle(String(localized: "Stitching panorama"),
-                                         subtitle: p.detail ?? p.stage.rawValue.capitalized)
+                    let stage = p.detail ?? p.stage.rawValue.capitalized
+                    box.task.updateTitle(String(localized: "Stitching panorama"), subtitle: stage)
+                    IntentStitchActivity.updateActivity(stage: stage, fraction: p.fraction)
                 }
                 guard let pano = results.first else {
                     throw PanoError.invalidInput("The engine produced no panorama.")
