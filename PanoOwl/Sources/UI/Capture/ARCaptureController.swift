@@ -32,6 +32,17 @@ struct ARCapturedFrame: Identifiable {
 @Observable
 final class ARCaptureController: NSObject {
 
+    /// One controller per process. `ARCaptureView` holds it in `@State`, and
+    /// SwiftUI evaluates `@State` DEFAULT values on every view init — so a
+    /// `= ARCaptureController()` default built (and immediately released) a
+    /// whole controller, with its CMMotionManager, ARSession and AVCapture
+    /// session, on EVERY RootView body evaluation (every tab switch). On a
+    /// Mac (Designed-for-iPad) that create/release churn raced UIKit's
+    /// virtual-motion-device teardown → SIGSEGV (QA .ips ×2, 2026-06-12).
+    /// A single shared instance makes view-init churn allocation-free and
+    /// the controller's lifecycle idempotent: nothing is ever torn down.
+    static let shared = ARCaptureController()
+
     let session = ARSession()
     var running = false
     var trackingNormal = false
@@ -175,7 +186,9 @@ final class ARCaptureController: NSObject {
     /// the UI can nudge the user to tap the shutter manually.
     var suggestManualShutter = false
     private var onTargetFrames = 0
-    private let motion = CMMotionManager()
+    /// nil on a Mac (Designed-for-iPad): the CoreMotion shim must never be
+    /// instantiated there — see `MotionGate` (2026-06-12 tab-switch crash).
+    private let motion = MotionGate.makeMotionManager()
 
     // Projected overlay (view coords), recomputed every frame.
     var activeRing: CGPoint?
@@ -274,7 +287,7 @@ final class ARCaptureController: NSObject {
         arConfig = config
         hasRunOnce = true
         running = true
-        if motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive {
+        if let motion, motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive {
             motion.deviceMotionUpdateInterval = 1.0 / 60.0   // 60 Hz for usable drift integration
             motion.startDeviceMotionUpdates(to: .main) { [weak self] m, _ in
                 guard let self, let m else { return }
@@ -372,7 +385,7 @@ final class ARCaptureController: NSObject {
     /// Discard a resumable session and start clean.
     func discardSession() { PendingCaptureStore.clear(); reset() }
 
-    func stop() { session.pause(); avcam.stop(); motion.stopDeviceMotionUpdates(); running = false }
+    func stop() { session.pause(); avcam.stop(); motion?.stopDeviceMotionUpdates(); running = false }
 
     static var isSupported: Bool { ARWorldTrackingConfiguration.isSupported }
 

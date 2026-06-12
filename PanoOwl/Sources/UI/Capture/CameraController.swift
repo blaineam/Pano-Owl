@@ -484,7 +484,9 @@ final class CameraController: NSObject {
     var session: AVCaptureSession { cam.session }
 
     private let cam = CameraSession()
-    private let motion = CMMotionManager()
+    /// nil on a Mac (Designed-for-iPad): the CoreMotion shim must never be
+    /// instantiated there — see `MotionGate` (2026-06-12 tab-switch crash).
+    private let motion = MotionGate.makeMotionManager()
     private let location = CLLocationManager()
     private var startYaw: Double?
     /// Live device→world rotation (from CoreMotion attitude), the start rotation, and
@@ -525,7 +527,7 @@ final class CameraController: NSObject {
     }
 
     func stop() {
-        motion.stopDeviceMotionUpdates()
+        motion?.stopDeviceMotionUpdates()
         location.stopUpdatingLocation()
         location.stopUpdatingHeading()
         cam.stop()
@@ -634,8 +636,9 @@ final class CameraController: NSObject {
 
     private func startMotion() {
         // Mac (D4iPad) has no real motion hardware, and UIKit's CoreMotion shim
-        // (UINSVirtualMotionDevice) crashes on teardown — never start it there.
-        guard !ProcessInfo.processInfo.isiOSAppOnMac, motion.isDeviceMotionAvailable else { return }
+        // (UINSVirtualMotionDevice) crashes on teardown — `motion` is nil there
+        // (MotionGate), so the shim is never created, let alone started.
+        guard let motion, motion.isDeviceMotionAvailable else { return }
         motion.deviceMotionUpdateInterval = 1.0 / 30.0
         motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] m, _ in
             guard let self, let m else { return }

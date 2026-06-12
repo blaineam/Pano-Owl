@@ -14,7 +14,14 @@ struct ARCaptureView: View {
     let isActive: Bool
     @Environment(CaptureHandoff.self) private var handoff
     @Environment(\.scenePhase) private var scenePhase
-    @State private var cam = ARCaptureController()
+    // The SHARED controller, not `ARCaptureController()`: @State default values
+    // are evaluated on every view init (every RootView body re-evaluation, i.e.
+    // every tab switch) and the fresh value is discarded when state already
+    // exists. The throwaway controllers churned CMMotionManager create/release,
+    // which on a Mac (Designed-for-iPad) races the virtual-motion shim's async
+    // dispatch-source teardown → SIGSEGV on fast Library↔Stitch switching
+    // (QA .ips ×2, 2026-06-12). The singleton makes view-init churn free.
+    @State private var cam = ARCaptureController.shared
     @State private var showSettings = false
 
     var body: some View {

@@ -114,7 +114,10 @@ private struct SphereSceneView: PlatformViewRepresentable {
     final class Coordinator {
         let cameraNode = SCNNode()
         #if os(iOS)
-        private let motion = CMMotionManager()
+        /// nil on a Mac (Designed-for-iPad): the CoreMotion shim must never be
+        /// instantiated there — opening/closing the viewer would churn its
+        /// teardown just like the tab-switch crash. See `MotionGate`.
+        private let motion = MotionGate.makeMotionManager()
         /// Last gyro yaw — reused as the heading when the camera points straight
         /// up/down (yaw is undefined at the poles, so we hold course).
         private var lastGyroYaw = 0.0
@@ -145,8 +148,9 @@ private struct SphereSceneView: PlatformViewRepresentable {
             #if os(iOS)
             if on {
                 // Never touch CoreMotion on a Mac (D4iPad): the virtual motion
-                // device's dealloc over-resumes a dispatch object → SIGTRAP.
-                guard !ProcessInfo.processInfo.isiOSAppOnMac,
+                // device's teardown races libdispatch — `motion` is nil there
+                // (MotionGate), so the shim is never created at all.
+                guard let motion,
                       motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
                 motion.deviceMotionUpdateInterval = 1.0 / 60.0
                 motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] m, _ in
@@ -161,7 +165,7 @@ private struct SphereSceneView: PlatformViewRepresentable {
                     self.lastGyroYaw = look.yaw
                     self.cameraNode.eulerAngles = SCNVector3(Float(look.pitch), Float(look.yaw), 0)
                 }
-            } else if motion.isDeviceMotionActive {
+            } else if let motion, motion.isDeviceMotionActive {
                 motion.stopDeviceMotionUpdates()
             }
             #endif
