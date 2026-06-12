@@ -4,7 +4,7 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.0] — 2026-06-12 — STAGED (build 129, not yet submitted)
+## [2.1.0] — 2026-06-12 — STAGED (build 130, not yet submitted)
 
 The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
 capture-mode App Store hero scene.
@@ -37,6 +37,24 @@ capture-mode App Store hero scene.
   regression test that GPS-then-GPano (the export order) keeps both.
 
 ### Fixed
+- **Shortcuts `Stitch Panorama` is now a FOREGROUND intent (QA build 130)** —
+  running the shortcut "died after a short while with an unknown error":
+  app-target App Intents run in the app process, which Shortcuts launches in
+  the *background*, and iOS reclaims GPU work there — the Metal warp/blend
+  pipeline never survived a real panorama. Design call: stitching uses Metal
+  and cannot run backgrounded, so the invocation must open Pano Owl and run
+  the stitch in-app. Implemented with the iOS 26 successor to the deprecated
+  `ForegroundContinuableIntent`: `supportedModes = [.background,
+  .foreground(.dynamic)]` — parameter validation may start backgrounded, then
+  *before any file materialization or engine work* the intent hops forward
+  via `continueInForeground` (clear dialog; `needsToContinueInForegroundError`
+  when no hop is possible). `perform()` resumes after the hop, so live
+  pipeline progress keeps reporting and the finished panorama file is still
+  returned on completion — no library-fallback needed. The policy lives in
+  `IntentForegroundGate` (PanoCore) — the only sanctioned path from an intent
+  into `PanoEngine` — with 5 hermetic `IntentForegroundGateTests`, including
+  the background-invocation regression: an invocation without foreground
+  capability refuses (requests continuation) and never touches Metal.
 - **macOS (D4iPad): SIGSEGV on fast Library↔Stitch tab switching (QA
   build 129)** — a *second*, distinct tab-switch crash (two 06-12 .ips):
   `EXC_BAD_ACCESS` in `objc_release` ←
