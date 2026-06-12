@@ -27,7 +27,9 @@ struct HDRMerger {
         }
         let clear = try ctx.pipeline("clear_rgba")
         let fuse = try ctx.pipeline("exposure_fuse_accumulate")
-        let normalize = try ctx.pipeline("normalize_accum")
+        // Floorless resolve: fuse weights are quality products (~1e-3 per pixel),
+        // which normalize_accum's feather-noise floor (0.01) would zero to black.
+        let normalize = try ctx.pipeline("normalize_fuse")
         guard let cmd = ctx.commandQueue.makeCommandBuffer() else {
             throw MetalContext.MetalError.metalRuntime("No command buffer.")
         }

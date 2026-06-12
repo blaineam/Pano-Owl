@@ -123,13 +123,32 @@ kernel void normalize_accum(texture2d<float, access::read>  accum [[texture(0)]]
     }
 }
 
+// Resolve a weighted accumulator whose weights are legitimately tiny. The HDR
+// fuse weights are quality PRODUCTS (well-exposedness × contrast × saturation,
+// each ≪ 1) — interior pixels sum to ~1e-3, far below normalize_accum's 0.01
+// feather-noise floor, which zeroed them to black (the "fused image comes out
+// dark" bug). The weighted average is scale-invariant, so no floor is needed
+// here; any positive total weight is a real, fully-covered pixel.
+kernel void normalize_fuse(texture2d<float, access::read>  accum [[texture(0)]],
+                           texture2d<float, access::write> dst   [[texture(1)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    float4 a = accum.read(gid);
+    if (a.a > 0.0) {
+        dst.write(float4(a.rgb / a.a, 1.0), gid);
+    } else {
+        dst.write(float4(0.0, 0.0, 0.0, 0.0), gid);
+    }
+}
+
 // MARK: - HDR exposure fusion (Mertens-style, single scale)
 
 struct FuseParams { int2 offset; };   // per-image alignment shift (pixels)
 
 // Accumulate one exposure into the fusion result, weighted by well-exposedness ×
 // local contrast × saturation (the Mertens quality measures). Dispatched once per
-// bracket; normalize_accum resolves the weighted sum afterwards.
+// bracket; normalize_fuse resolves the weighted sum afterwards (floorless — the
+// quality-product weights are far smaller than blend feather weights).
 kernel void exposure_fuse_accumulate(texture2d<float, access::read>       src   [[texture(0)]],
                                      texture2d<float, access::read_write> accum [[texture(1)]],
                                      constant FuseParams                  &p     [[buffer(0)]],
