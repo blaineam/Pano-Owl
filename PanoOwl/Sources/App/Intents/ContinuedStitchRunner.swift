@@ -32,14 +32,15 @@ enum ContinuedStitchRunner {
         let directory: URL
     }
 
-    /// The app ships the
+    /// BUILD 132: **false** — the binary shipped WITHOUT the
     /// `com.apple.developer.background-tasks.continued-processing.gpu`
-    /// entitlement (PanoOwl.entitlements). If a signing path ever drops it,
-    /// the policy ladder recovers at runtime: the GPU submission comes back
-    /// `notPermitted` and the run falls back (foreground keeps a CPU-only
-    /// task; background hops forward instead — a CPU-only continued task
-    /// can't run Metal).
-    static let hasGPUEntitlement = true
+    /// entitlement (see the loud block in PanoOwl.entitlements: the App ID
+    /// capability is enabled, but the App Store profile predates it and the
+    /// CI key can't regenerate it). With this false, background invocations
+    /// route to the foreground hop (build-131 flow) instead of submitting a
+    /// GPU task the scheduler would reject. FLIP BACK TO `true` the moment
+    /// the entitlement is restored in PanoOwl.entitlements.
+    static let hasGPUEntitlement = false
 
     /// True when a background submission can actually carry the Metal stitch:
     /// the device supports the background-GPU resource AND the binary has the
