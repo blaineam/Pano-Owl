@@ -32,13 +32,20 @@ struct PanoExporter {
                 options: StitchOptions,
                 autoCrop: Bool,
                 sphere: SphereInfo? = nil) throws -> Output {
-        // Metal texture (top-left) → CIImage. CIImage(mtlTexture:) is y-flipped
-        // vs. the texture, so flip it back to image-space.
-        guard var ci = CIImage(mtlTexture: texture, options: nil) else {
+        // The canvas texture holds sRGB-ENCODED samples (the source frames were
+        // ingested as sRGB bytes and the fuse/blend math is a spatial weighted
+        // average — it never linearizes). Tag the CIImage as sRGB so CoreImage
+        // decodes it correctly into the working space; writing back to sRGB is then
+        // an identity round-trip. (Without the tag, CoreImage treats the float
+        // samples as linear and re-encodes them to sRGB on write — a one-way gamma
+        // boost that pushed mid-grey 128 → ~200.)
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard var ci = CIImage(mtlTexture: texture, options: [.colorSpace: srgb]) else {
             throw PanoError.io("Couldn't read the blended canvas.")
         }
-        ci = ci.transformed(by: CGAffineTransform(scaleX: 1, y: -1)
-            .translatedBy(x: 0, y: -ci.extent.height))
+        // CIImage(mtlTexture:) already maps texel (0,0) to the image's top-left in
+        // the rendered output, so no vertical flip is needed here — the retired flip
+        // turned the fused panorama upside-down. Just normalize the extent origin.
         ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.origin.x,
                                                   y: -ci.extent.origin.y))
 
