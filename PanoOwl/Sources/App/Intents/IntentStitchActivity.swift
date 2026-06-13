@@ -22,6 +22,14 @@ final class IntentStitchActivity {
     /// system pill still tracks a continued task).
     var hidden = false
 
+    /// An interrupted job found on disk (iOS expires continued tasks when
+    /// the device locks) — RootView offers a one-tap resume.
+    struct PausedJob: Equatable {
+        let id: String
+        let photoCount: Int
+    }
+    var pausedJob: PausedJob?
+
     private var photoCount = 0
 
     func begin(photoCount: Int) {

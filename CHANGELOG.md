@@ -75,6 +75,21 @@ capture-mode App Store hero scene.
   Run" is now only needed for bigger sets (a background intent's runtime
   budget can't fit them — they hop + submit the continued task as before),
   and the refusal message says so.
+- **Locking the phone no longer loses the stitch — resumable jobs** —
+  device QA round 4 pinned it: memory steady (~450 MB, 3 GB free), pill
+  ticking, then `continued task EXPIRED` the moment the device locked. iOS
+  expires continued-processing tasks on lock and nothing in the API
+  prevents it — so jobs are now persistent and resumable: the manifest
+  (`job.json`) is written at materialization, the job directory (inputs +
+  manifest) survives expiration/jetsam/app-kill, and the next time Pano
+  Owl comes to the foreground an alert offers one-tap **Resume** (fresh
+  continued-task submission — legal foregrounded — with pill + owl screen;
+  in-app Metal run as fallback) or **Discard** (for deliberate pill
+  cancels). The expiration notification now says "Stitch paused — open
+  Pano Owl to resume." Also added a progress keepalive: dasd marks a task
+  stalled after ~30 s without progress movement (DTS-confirmed), and long
+  registration stages legitimately go quiet that long — one unit (of 1000)
+  every 20 s keeps the task visibly alive.
 - **Background CPU stitch survives past "Blending" — subsampled warp maps +
   per-tile progress** — device QA: the background continued-processing
   stitch died around "Blending 16%" while the same job ran farther

@@ -273,8 +273,12 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
             urls.append(url)
         }
         ContinuedStitchRunner.log.info("materialized \(urls.count) frames into job \(id, privacy: .public)")
-        return ContinuedStitchRunner.Job(id: id, imageURLs: urls,
-                                         options: stitchOptions, directory: dir)
+        let job = ContinuedStitchRunner.Job(id: id, imageURLs: urls,
+                                            options: stitchOptions, directory: dir)
+        // Manifest on disk from the first moment: any interruption from here
+        // on (lock-expiration, jetsam, app kill) leaves a resumable job.
+        ContinuedStitchRunner.persist(job)
+        return job
     }
 
     /// The heavy inline path over an already-materialized job — entered

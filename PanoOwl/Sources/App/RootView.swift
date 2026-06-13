@@ -38,6 +38,7 @@ struct RootView: View {
     /// Shortcuts-initiated stitch running in this process (continued task or
     /// inline) — the owl progress screen overlays the tabs while it works.
     @State private var intentActivity = IntentStitchActivity.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $selection) {
@@ -94,6 +95,30 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.25), value: intentActivity.phase)
         .animation(.easeInOut(duration: 0.25), value: intentActivity.hidden)
+        #if os(iOS)
+        // iOS expires a continued-processing stitch when the device locks —
+        // the job survives on disk; offer to finish it whenever the app
+        // comes (back) to the foreground.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { ContinuedStitchRunner.checkForPausedJob() }
+        }
+        .task { ContinuedStitchRunner.checkForPausedJob() }
+        .alert("Finish your panorama?",
+               isPresented: Binding(get: { intentActivity.pausedJob != nil },
+                                    set: { if !$0 { intentActivity.pausedJob = nil } }),
+               presenting: intentActivity.pausedJob) { paused in
+            Button("Resume") {
+                ContinuedStitchRunner.resume(id: paused.id)
+                intentActivity.pausedJob = nil
+            }
+            Button("Discard", role: .destructive) {
+                ContinuedStitchRunner.discard(id: paused.id)
+                intentActivity.pausedJob = nil
+            }
+        } message: { paused in
+            Text("A Shortcuts stitch of \(paused.photoCount) photos was interrupted — iOS pauses background stitches when the phone locks. Resume it now?")
+        }
+        #endif
     }
 }
 

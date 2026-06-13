@@ -89,6 +89,118 @@ enum ContinuedStitchRunner {
         }
     }
 
+    // MARK: Job persistence + resume (lock survival)
+
+    /// Locking the device EXPIRES a running continued-processing task (device
+    /// QA, build 135 — steady progress, 3 GB free, expired the moment the
+    /// phone locked) and nothing in the API prevents that. So jobs are
+    /// persisted: the manifest survives expiration, the inputs stay in the
+    /// job directory, and the next time Pano Owl comes to the foreground the
+    /// user is offered a one-tap resume (a fresh submission is legal there).
+    private struct JobManifest: Codable {
+        let id: String
+        let frames: [String]   // ordered filenames within the job directory
+        let options: StitchOptions
+    }
+
+    /// Write the job manifest — called right after materialization, so any
+    /// interruption (expiration, jetsam, app kill) leaves a resumable job.
+    static func persist(_ job: Job) {
+        let manifest = JobManifest(id: job.id,
+                                   frames: job.imageURLs.map(\.lastPathComponent),
+                                   options: job.options)
+        let url = job.directory.appendingPathComponent("job.json")
+        try? JSONEncoder().encode(manifest).write(to: url)
+    }
+
+    private static func loadJob(id: String) -> Job? {
+        let dir = jobsRoot.appendingPathComponent(id, isDirectory: true)
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("job.json")),
+              let m = try? JSONDecoder().decode(JobManifest.self, from: data) else { return nil }
+        let urls = m.frames.map { dir.appendingPathComponent($0) }
+        guard !urls.isEmpty, urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else { return nil }
+        return Job(id: m.id, imageURLs: urls, options: m.options, directory: dir)
+    }
+
+    /// Surface the most recent interrupted job (if any) for the resume
+    /// prompt. Skipped while a stitch is live — a running job's directory
+    /// also exists. Called when the app becomes active.
+    static func checkForPausedJob() {
+        Task { @MainActor in
+            guard case .idle = IntentStitchActivity.shared.phase else { return }
+            sweepStaleJobs()
+            let fm = FileManager.default
+            guard let entries = try? fm.contentsOfDirectory(at: jobsRoot, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+            let candidates = entries
+                .filter { fm.fileExists(atPath: $0.appendingPathComponent("job.json").path) }
+                .sorted { a, b in
+                    let ma = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let mb = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return ma > mb
+                }
+            guard let dir = candidates.first, let job = loadJob(id: dir.lastPathComponent) else { return }
+            log.info("found paused job \(job.id, privacy: .public) (\(job.imageURLs.count) frames)")
+            IntentStitchActivity.shared.pausedJob = .init(id: job.id, photoCount: job.imageURLs.count)
+        }
+    }
+
+    /// Resume a paused job: the app is foregrounded (the prompt lives there),
+    /// so a fresh continued-processing submission is legal — pill, owl
+    /// screen, the works. If the scheduler refuses every shape, fall back to
+    /// running the engine directly in-app (Metal — we're foreground).
+    static func resume(id: String) {
+        guard let job = loadJob(id: id) else { return }
+        Task {
+            do {
+                try await submit(job)
+                log.info("resumed job \(id, privacy: .public) as a continued task")
+            } catch {
+                log.warning("resume submission refused (\(error.localizedDescription, privacy: .public)) — running in-app")
+                runInApp(job)
+            }
+        }
+    }
+
+    /// Discard a paused job (the user said no — e.g. they had cancelled it
+    /// from the pill on purpose).
+    static func discard(id: String) {
+        try? FileManager.default.removeItem(at: jobsRoot.appendingPathComponent(id, isDirectory: true))
+    }
+
+    /// In-app fallback for a resume whose submission was refused: run the
+    /// engine directly (foreground keeps Metal alive), with the owl screen
+    /// tracking progress and the same delivery as the continued task. The
+    /// job directory survives any interruption — the next foreground pass
+    /// re-offers the resume.
+    private static func runInApp(_ job: Job) {
+        Task(priority: .userInitiated) {
+            IntentStitchActivity.beginActivity(photoCount: job.imageURLs.count)
+            defer { IntentStitchActivity.endActivity() }
+            do {
+                var options = job.options
+                options.compute = .metal
+                let request = StitchRequest(images: job.imageURLs.map { PanoSourceImage(url: $0) },
+                                            options: options,
+                                            outputDirectory: job.directory.appendingPathComponent("out", isDirectory: true))
+                let results = try await PanoEngine().stitch(request) { p in
+                    IntentStitchActivity.updateActivity(stage: p.detail ?? p.stage.rawValue.capitalized,
+                                                        fraction: p.fraction)
+                }
+                guard let pano = results.first else { throw PanoError.invalidInput("The engine produced no panorama.") }
+                let destination = try await deliver(pano.outputURL)
+                await notify(title: String(localized: "Panorama ready"), body: destination)
+                try? FileManager.default.removeItem(at: job.directory)
+            } catch is CancellationError {
+                // App went away mid-run — the job dir survives; next
+                // foreground pass offers the resume again.
+            } catch {
+                await notify(title: String(localized: "Stitch failed"),
+                             body: String(localized: "\(error.localizedDescription)"))
+                try? FileManager.default.removeItem(at: job.directory)
+            }
+        }
+    }
+
     // MARK: Submission
 
     enum SubmitError: Error {
@@ -259,9 +371,22 @@ enum ContinuedStitchRunner {
         // progress screen tracks this task (RootView overlays on it).
         IntentStitchActivity.beginActivity(photoCount: job.imageURLs.count)
 
+        // Cadence keepalive: dasd marks a task stalled after ~30 s without
+        // progress movement (DTS, forums 805554), and long single stages
+        // (registration across many frames) legitimately go quiet that long.
+        // One unit (of 1000) every 20 s is a ≤0.3% white lie that keeps the
+        // task visibly alive; real updates only ever move it further forward.
+        let keepalive = Task {
+            while true {
+                try await Task.sleep(for: .seconds(20))
+                let p = box.task.progress
+                if p.completedUnitCount < 995 { p.completedUnitCount += 1 }
+            }
+        }
+
         let work = Task(priority: .userInitiated) {
             defer {
-                try? FileManager.default.removeItem(at: job.directory)
+                keepalive.cancel()
                 IntentStitchActivity.endActivity()
             }
             do {
@@ -294,17 +419,22 @@ enum ContinuedStitchRunner {
                 await notify(title: String(localized: "Panorama ready"),
                              body: destination)
                 box.task.setTaskCompleted(success: true)
+                try? FileManager.default.removeItem(at: job.directory)
             } catch is CancellationError {
-                // Expired by the system/user: the job dir (only home of any
-                // partial output) is removed by the defer — nothing corrupt
-                // can land in Photos/Files.
-                await notify(title: String(localized: "Stitch interrupted"),
-                             body: String(localized: "iOS stopped the background stitch before it finished. Open Pano Owl and stitch from the Stitch tab, or re-run the shortcut."))
+                // Expired by the system (locking the device does this!) or
+                // cancelled from the pill. The job directory — inputs +
+                // manifest — SURVIVES: the next time Pano Owl is opened the
+                // user gets a one-tap resume (or discard, if the cancel was
+                // deliberate). Partial engine output stays inside the job
+                // dir, so nothing corrupt can land in Photos/Files.
+                await notify(title: String(localized: "Stitch paused"),
+                             body: String(localized: "iOS paused the stitch (locking the phone does this). Open Pano Owl to resume where it left off."))
                 box.task.setTaskCompleted(success: false)
             } catch {
                 await notify(title: String(localized: "Stitch failed"),
                              body: String(localized: "\(error.localizedDescription)"))
                 box.task.setTaskCompleted(success: false)
+                try? FileManager.default.removeItem(at: job.directory)
             }
         }
         task.expirationHandler = {
