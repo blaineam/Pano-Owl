@@ -194,7 +194,18 @@ final class ARCaptureController: NSObject {
     var activeRing: CGPoint?
     var frontierPoints: [(id: Int, point: CGPoint)] = []
     var capturedPoints: [(frame: ARCapturedFrame, point: CGPoint)] = []
-    var viewportSize: CGSize = UIScreen.main.bounds.size
+    // Seeded from the active window scene's screen (UIScreen.main is deprecated
+    // in iOS 26). The hosting ARCaptureView overwrites this with the real view
+    // bounds as soon as it lays out, so this is only the pre-layout placeholder.
+    var viewportSize: CGSize = ARCaptureController.initialViewportSize()
+
+    private static func initialViewportSize() -> CGSize {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return scene?.screen.bounds.size ?? .zero
+    }
     /// Live interface orientation (kept in sync by the hosting view). Before capture starts
     /// the grid/projection follow this so the preview is correct in any orientation.
     var interfaceOrientation: UIInterfaceOrientation = .portrait

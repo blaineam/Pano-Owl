@@ -370,8 +370,10 @@ struct ARCaptureView: View {
                 ForEach(SensorFormat.allCases) { Text($0.rawValue).tag($0) }
             }
             if cam.guideSensor == .custom {
-                sensorField("Sensor width", get: { cam.guideSensorCustomW }, set: { cam.guideSensorCustomW = $0 })
-                sensorField("Sensor height", get: { cam.guideSensorCustomH }, set: { cam.guideSensorCustomH = $0 })
+                sensorField("Sensor width", value: Binding(get: { cam.guideSensorCustomW },
+                                                           set: { cam.guideSensorCustomW = $0; cam.rebuildGuidePlan() }))
+                sensorField("Sensor height", value: Binding(get: { cam.guideSensorCustomH },
+                                                            set: { cam.guideSensorCustomH = $0; cam.rebuildGuidePlan() }))
             }
             Toggle("Shooting landscape", isOn: Binding(get: { cam.guideLandscape },
                                                        set: { cam.guideLandscape = $0; cam.rebuildGuidePlan() }))
@@ -391,12 +393,11 @@ struct ARCaptureView: View {
         }
     }
 
-    private func sensorField(_ label: String, get: @escaping () -> Double,
-                             set: @escaping (Double) -> Void) -> some View {
+    private func sensorField(_ label: String, value: Binding<Double>) -> some View {
         HStack {
             Text(label)
             Spacer()
-            TextField("mm", value: Binding(get: get, set: { set($0); cam.rebuildGuidePlan() }), format: .number)
+            TextField("mm", value: value, format: .number)
                 .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 70)
             Text("mm").foregroundStyle(.secondary)
         }
@@ -444,7 +445,9 @@ private struct ARSceneContainer: UIViewRepresentable {
         if view.bounds.size != .zero { controller.viewportSize = view.bounds.size }
         // Keep the controller's orientation in sync so the grid spacing + dot projection
         // match how the phone is held (landscape needs more rows than portrait).
-        if let o = view.window?.windowScene?.interfaceOrientation {
+        // windowScene.interfaceOrientation is deprecated in iOS 26 — read it
+        // from the scene's effectiveGeometry instead.
+        if let o = view.window?.windowScene?.effectiveGeometry.interfaceOrientation {
             controller.interfaceOrientation = o
         }
     }

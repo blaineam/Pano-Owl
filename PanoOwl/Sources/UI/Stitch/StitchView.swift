@@ -112,11 +112,12 @@ struct StitchView: View {
                 Text("2. Select source media")
                     .font(.subheadline.bold()).frame(maxWidth: .infinity, alignment: .leading)
 
+                let selectedCount = model.pickerItems.count
                 PhotosPicker(selection: $model.pickerItems,
                              maxSelectionCount: 100,
                              selectionBehavior: .ordered,
                              matching: .images) {
-                    Label(model.pickerItems.isEmpty ? "Select Photos" : "\(model.pickerItems.count) Photos Selected",
+                    Label(selectedCount == 0 ? "Select Photos" : "\(selectedCount) Photos Selected",
                           systemImage: "photo.on.rectangle.angled")
                         .frame(maxWidth: .infinity)
                         .padding()

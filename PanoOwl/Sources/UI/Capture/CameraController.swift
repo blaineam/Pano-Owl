@@ -181,7 +181,8 @@ final class CameraSession: NSObject, @unchecked Sendable {
             let settings = makeStillSettings()
             let delegate = PhotoDelegate(targetID: targetID) { [weak self] data, tid in
                 onPhoto(data, tid)
-                self?.queue.async { self?.delegates.removeAll { $0.targetID == tid } }
+                guard let self else { return }
+                self.queue.async { self.delegates.removeAll { $0.targetID == tid } }
             }
             delegates.append(delegate)
             photoOutput.capturePhoto(with: settings, delegate: delegate)
@@ -230,6 +231,11 @@ final class CameraSession: NSObject, @unchecked Sendable {
                 guard let self else { onPhotos(acc, targetID); return }
                 self.queue.async {
                     self.delegates.removeAll { $0.targetID == tid }
+                    // Re-read the device from `self` (the same AVCaptureDevice we
+                    // acquired) rather than capturing the non-Sendable `dev`
+                    // parameter across the @Sendable delegate closure — all of
+                    // this runs on the serial capture queue, so it is safe.
+                    guard let dev = self.device else { onPhotos(acc, targetID); return }
                     self.sequentialShot(dev: dev, targetID: tid, biases: biases, index: index + 1,
                                         acc: data.map { acc + [$0] } ?? acc,
                                         originalBias: originalBias, onPhotos: onPhotos)
@@ -269,7 +275,8 @@ final class CameraSession: NSObject, @unchecked Sendable {
             settings.isLensStabilizationEnabled = photoOutput.isLensStabilizationDuringBracketedCaptureSupported
             let delegate = BracketDelegate(targetID: targetID, expected: biases.count) { [weak self] datas, tid in
                 onPhotos(datas, tid)
-                self?.queue.async { self?.bracketDelegates.removeAll { $0.targetID == tid } }
+                guard let self else { return }
+                self.queue.async { self.bracketDelegates.removeAll { $0.targetID == tid } }
             }
             bracketDelegates.append(delegate)
             photoOutput.capturePhoto(with: settings, delegate: delegate)
