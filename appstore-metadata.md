@@ -50,12 +50,7 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-Pano Owl 2.1 brings Shortcuts and visionOS-ready exports.
-
-• Stitch from the Shortcuts app: photos in, finished panorama file out — choose projection, export preset, ghost reduction, and auto-crop, and watch live progress while the engine runs.
-• New Shortcuts actions: Get Export Presets, plus Get/Set Setting for your stitch defaults.
-• visionOS-ready 360 exports: the complete GPano metadata set (now including full pose) is embedded losslessly — EXIF and GPS are preserved exactly, and geotagged panoramas no longer lose their 360 tag.
-• Fixed HDR exposure fusion coming out too dark.
+Stability and reliability improvements.
 
 Thanks for flying with Pano Owl.
 

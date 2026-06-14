@@ -4,7 +4,21 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.0] — 2026-06-12 — STAGED (build 135, not yet submitted)
+## [2.1.1] — 2026-06-13 — SUBMITTED (build 136)
+
+Stability and reliability maintenance release. No user-facing feature changes —
+ships the already-committed warnings-as-errors code cleanup in a fresh binary.
+
+### Changed
+- **Warnings treated as errors, all warnings fixed** (commit `88e9ee1`) — four
+  Swift sources (`ARCaptureController`, `ARCaptureView`, `CameraController`,
+  `StitchView`) updated for closure-`Sendable` correctness and to swap
+  iOS-26-deprecated APIs for their current replacements. The build now compiles
+  clean with `SWIFT_TREAT_WARNINGS_AS_ERRORS` / `GCC_TREAT_WARNINGS_AS_ERRORS`
+  on. No behaviour change.
+- App Store "What's New": "Stability and reliability improvements."
+
+## [2.1.0] — 2026-06-12 — RELEASED (build 135, READY_FOR_SALE)
 
 The OS-26 wave: Shortcuts stitching, visionOS-ready 360 export metadata, and a
 capture-mode App Store hero scene.
