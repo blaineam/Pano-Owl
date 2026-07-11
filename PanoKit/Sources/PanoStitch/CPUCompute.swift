@@ -336,7 +336,11 @@ enum CPUCompute {
                                 let py = (Float(gy) + 0.5) / Float(th) * Float(lh)
                                 let low = sampleTileBilinear(lo, lw, lh, px, py)
                                 let high = SIMD3(c[i], c[i + 1], c[i + 2]) - SIMD3(low.x, low.y, low.z)
-                                let wl = pow(w, 8)
+                                // Floored steep centrality weight — must match the Metal
+                                // kernel exactly: pow(w,8) underflows the GPU's rgba16Float
+                                // accumulators below w≈0.1, so the floor keeps every covered
+                                // pixel representable while central frames still dominate.
+                                let wl = max(pow(w, 8), Float(1e-4))
                                 la[i] += low.x * wl; la[i + 1] += low.y * wl; la[i + 2] += low.z * wl; la[i + 3] += wl
                                 if w > hb[i + 3] {
                                     hb[i] = high.x; hb[i + 1] = high.y; hb[i + 2] = high.z; hb[i + 3] = w
@@ -385,8 +389,12 @@ enum CPUCompute {
                     parallelRows(height) { y in
                         for x in 0..<width {
                             let i = (y * width + x) * 4
-                            if hi[i + 3] > 0, lo[i + 3] > 0.01 {
-                                let lw = lo[i + 3]
+                            // Mirrors band_resolve_deghost: gate on the winner's RAW
+                            // coverage weight, never the pow(w,8)-collapsed low sum —
+                            // the old lo > 0.01 floor black-holed single-coverage
+                            // areas below w ≈ 0.56 (warped-border-shaped cuts).
+                            if hi[i + 3] > 0.01 {
+                                let lw = max(lo[i + 3], Float(1e-30))
                                 d[i] = lo[i] / lw + hi[i]; d[i + 1] = lo[i + 1] / lw + hi[i + 1]
                                 d[i + 2] = lo[i + 2] / lw + hi[i + 2]; d[i + 3] = 1
                             } else {

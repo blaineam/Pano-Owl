@@ -50,7 +50,11 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-Fixed: capture no longer cancels with "Moved too much" while you're holding the phone perfectly still. The hold-still detector was drifting on its own over long captures (especially the first shot and ProRAW/HDR frames) — it now only counts real movement, so steady hands sail through every shot.
+Two fixes for smoother panoramas:
+
+• Capture no longer cancels with "Moved too much" while you're holding the phone perfectly still. The hold-still detector was drifting on its own over long captures — it now only counts real movement, so steady hands sail through every shot.
+
+• Stitched panoramas no longer show black holes or angular cuts through the image when "Reduce ghosting" is on. Areas covered by a single photo's edges were being dropped from the blend — they now render fully.
 
 Thanks for flying with Pano Owl.
 

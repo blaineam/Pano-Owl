@@ -368,7 +368,11 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
     // source across the interior but feathers over a thin band right at the seam. Spatial
     // gain already matches tone, so that thin feather only has to smooth a small residual
     // step into an invisible gradient — too narrow to make near-object parallax ghost.
-    float wl = pow(w, 8.0);
+    // Floored steep centrality weight: pow(w,8) underflows these rgba16Float
+    // accumulators below w≈0.1 (half's normal range bottoms at 6.1e-5), which
+    // zeroed the low sum across whole margins. The floor keeps every covered
+    // pixel representable; central frames still dominate by orders of magnitude.
+    float wl = max(pow(w, 8.0), 1e-4);
     lowAcc.write(lowAcc.read(gid) + float4(low * wl, wl), gid);
     float4 best = highBest.read(gid);
     if (w > best.a) highBest.write(float4(high, w), gid);   // detail = single winner
@@ -382,11 +386,15 @@ kernel void band_resolve_deghost(texture2d<float, access::read>  lowAcc   [[text
                                  uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
     float4 lo = lowAcc.read(gid), hi = highBest.read(gid);
-    if (hi.a > 0.0 && lo.a > 0.01) {
-        // Winner's single-source detail + the steeply-feathered low band (normalized).
-        // The low band needs a confidence floor: dividing by its near-zero tail
-        // amplified a stray 1-px ring floating outside the real content edge.
-        float3 low = lo.rgb / lo.a;
+    // Gate on the winner's RAW coverage weight (highBest.a): the border halo ring
+    // lives in the sub-1% bilinear tail, while genuine content margins carry real
+    // weight. Testing the pow(w,8)-collapsed low sum here instead (old floor:
+    // lo.a > 0.01) black-holed every area covered only at w < ~0.56 — huge
+    // warped-border-shaped cuts through single-coverage regions of the pano.
+    if (hi.a > 0.01) {
+        // Normalizing by the collapsed sum is exact at any magnitude (single
+        // contributor: (low·wl)/wl == low); the max() only guards divide-by-zero.
+        float3 low = lo.rgb / max(lo.a, 1e-30);
         dst.write(float4(low + hi.rgb, 1.0), gid);
     } else {
         dst.write(float4(0), gid);

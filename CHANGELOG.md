@@ -4,12 +4,27 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.1.2] — 2026-07-11 — (build 137)
+## [2.1.2] — 2026-07-11 — (build 138)
 
-Field-report fix: captures were cancelled with "Moved too much" while the
-phone was held perfectly still.
+Two field-report fixes: captures cancelled with "Moved too much" while the
+phone was held perfectly still (build 137), and black holes/cuts through
+deghosted stitches (build 138, review submission swapped to include both).
 
 ### Fixed
+- **Black holes and angular cuts through deghosted stitches.** Two stacked
+  bugs in the deghost (reduce-ghosting) blend path. (1) The resolve's
+  confidence floor tested the pow(w,8)-collapsed low-band weight sum
+  (`> 0.01`), which black-holed every region covered only at feather weight
+  w < ~0.56 — i.e. the outer half of any frame without an overlapping
+  neighbour — producing large warped-border-shaped black cuts. It now gates
+  on the detail winner's RAW coverage weight (the halo ring the floor was
+  added for lives in the sub-1% bilinear tail) and normalizes the low band
+  at any magnitude. (2) The steepened low weight pow(w,8) itself underflows
+  the GPU's rgba16Float accumulators below w ≈ 0.1; it's now floored at
+  1e-4 so every covered pixel stays representable (CPU path matches
+  exactly — backend parity test still pins them together). Verified on the
+  real kitchen capture set: rendered canvas coverage 32.2% → 55.0% with the
+  spike/notch artifacts gone; all 85 PanoKit tests pass.
 - **Phantom "Moved too much" cancels on a still device.** The hold-still
   monitor double-integrated user acceleration for the whole capture window;
   the few milli-g of accelerometer bias that survive the 8-sample startup
