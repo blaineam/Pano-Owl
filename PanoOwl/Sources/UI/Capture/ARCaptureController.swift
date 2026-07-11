@@ -163,17 +163,13 @@ final class ARCaptureController: NSObject {
         default:                  return SIMD2(d.x, -d.y)   // portrait
         }
     }
-    static let driftLimitCM = 3.0
-    static let tiltLimitDeg = 5.0
+    nonisolated static let driftLimitCM = 3.0
+    nonisolated static let tiltLimitDeg = 5.0
     private var driftBaseline: CMAttitude?
-    private var driftVel = SIMD3<Double>(0, 0, 0)
-    private var driftPos = SIMD3<Double>(0, 0, 0)
-    /// Accelerometer bias estimated over the first samples of each capture window —
-    /// double-integrating even a constant few-milli-g bias runs away quadratically (the
-    /// bubble "shot left" in planar, where the pitched-down pose put the bias on x).
-    private var driftBias = SIMD3<Double>(0, 0, 0)
-    private var driftBiasSamples = 0
-    private let driftBiasCalibration = 8   // ~0.13 s at 60 Hz, within the settle delay
+    /// Translation dead-reckoning for the hold-still window. ZUPT-based — see
+    /// DriftIntegrator; stillness can no longer accumulate phantom centimeters
+    /// (the 2.1.1 "moved too much while rock-still" first-capture cancels).
+    private var drift = DriftIntegrator()
     private var lastMotionT: TimeInterval = 0
     private var captureCancelled = false
     /// Movement veto only applies from shutter to photo-in-hand — once the still (or
@@ -917,13 +913,12 @@ final class ARCaptureController: NSObject {
 
     // MARK: - Hold-still drift (during the capture pause)
 
-    /// Integrate user-acceleration → velocity → position while a capture is in flight;
-    /// reset between captures. A light velocity decay bounds sensor-bias drift over the
-    /// short window. Cancels the frame when translation or tilt exceeds the limits.
+    /// Dead-reckon translation (DriftIntegrator, ZUPT-based) and attitude delta while a
+    /// capture is in flight; reset between captures. Cancels the frame when genuine
+    /// translation or tilt exceeds the limits.
     private func updateDrift(_ m: CMDeviceMotion) {
         guard capturing, holdStillActive else {
-            driftBaseline = nil; driftVel = .zero; driftPos = .zero
-            driftBias = .zero; driftBiasSamples = 0
+            driftBaseline = nil; drift = DriftIntegrator()
             if !capturing {   // keep the last reading on screen during the HDR fuse
                 if captureDriftCM != .zero { captureDriftCM = .zero }
                 if captureTiltDeg != 0 { captureTiltDeg = 0 }
@@ -934,24 +929,15 @@ final class ARCaptureController: NSObject {
         guard let base = driftBaseline else {
             driftBaseline = m.attitude; lastMotionT = m.timestamp; return
         }
-        let raw = SIMD3(m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z) * 9.81
-        // Calibrate the standing accelerometer bias first — integration starts after.
-        if driftBiasSamples < driftBiasCalibration {
-            driftBias += raw; driftBiasSamples += 1
-            if driftBiasSamples == driftBiasCalibration { driftBias /= Double(driftBiasCalibration) }
-            lastMotionT = m.timestamp
-            return
-        }
         let dt = min(0.1, max(0, m.timestamp - lastMotionT)); lastMotionT = m.timestamp
-        let a = raw - driftBias
-        driftVel = (driftVel + a * dt) * 0.95
-        driftPos += driftVel * dt
-        captureDriftCM = SIMD2(driftPos.x, driftPos.y) * 100
+        let raw = SIMD3(m.userAcceleration.x, m.userAcceleration.y, m.userAcceleration.z) * 9.81
+        drift.ingest(acceleration: raw, dt: dt)
+        captureDriftCM = SIMD2(drift.position.x, drift.position.y) * 100
         let att = m.attitude
         att.multiply(byInverseOf: base)
         captureTiltDeg = 2 * acos(min(1, abs(att.quaternion.w))) * 180 / .pi
         if !captureCancelled,
-           simd_length(driftPos) * 100 > Self.driftLimitCM || captureTiltDeg > Self.tiltLimitDeg {
+           simd_length(drift.position) * 100 > Self.driftLimitCM || captureTiltDeg > Self.tiltLimitDeg {
             cancelCaptureForMovement()
         }
     }

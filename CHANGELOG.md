@@ -4,6 +4,26 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [2.1.2] — 2026-07-11 — (build 137)
+
+Field-report fix: captures were cancelled with "Moved too much" while the
+phone was held perfectly still.
+
+### Fixed
+- **Phantom "Moved too much" cancels on a still device.** The hold-still
+  monitor double-integrated user acceleration for the whole capture window;
+  the few milli-g of accelerometer bias that survive the 8-sample startup
+  calibration grow quadratically, fabricating ~4 cm of translation over the
+  ~5 s worst case (first capture: lens configure + AF/AE settle + 48 MP /
+  ProRAW still + HDR brackets) — past the 3 cm cancel limit with the phone
+  rock-still. The integrator (extracted to `DriftIntegrator`, unit-tested) now
+  applies a zero-velocity update: while the acceleration envelope says the
+  device is motionless, velocity is clamped, position frozen, and the bias
+  estimate keeps converging; genuine translation integrates and cancels
+  exactly as before. Verified: the old math accumulates 3.82 cm from a
+  simulated still device in 5 s; the new math stays at ~0, while a real
+  15 cm carry or a slow sway still trips the limit (4 regression tests).
+
 ## [2.1.1] — 2026-06-13 — SUBMITTED (build 136)
 
 Stability and reliability maintenance release. No user-facing feature changes —
