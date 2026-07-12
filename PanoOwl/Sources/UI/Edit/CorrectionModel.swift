@@ -52,10 +52,19 @@ final class CorrectionModel {
     /// after the current straighten/distort/perspective, and sets the crop insets.
     func autoInscribe() {
         guard let base = fullImage.cgImageValue else { return }
-        let bent = correction.bend(base)
+        // Measure at mask scale, not full resolution: crop insets are fractions of
+        // the corrected extent, so they're scale-invariant — and running bend + the
+        // CI chain over a 200+ MP stitch on the main actor froze the UI for seconds
+        // (the stale pre-crop preview then mismatched the crop that got applied).
+        // The pre-chain must MATCH apply(to:) exactly (rotate → reorient → bend →
+        // geometry); the old path skipped rotate/reorient, so with any
+        // reorientation set the rectangle was measured in the wrong space.
+        guard let baseSmall = Self.downscale(base, maxDimension: 1600) else { return }
+        let rotated = correction.rotate(baseSmall)
+        let oriented = correction.reorient(rotated)
+        let bent = correction.bend(oriented)
         let geom = correction.applyGeometry(to: CIImage(cgImage: bent))
-        guard let geomCG = context.createCGImage(geom, from: geom.extent),
-              let small = Self.downscale(geomCG, maxDimension: 1600) else { return }
+        guard let small = context.createCGImage(geom, from: geom.extent) else { return }
 
         let w = small.width, h = small.height
         var px = [UInt8](repeating: 0, count: w * h * 4)

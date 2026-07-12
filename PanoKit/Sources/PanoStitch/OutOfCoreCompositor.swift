@@ -189,7 +189,11 @@ struct OutOfCoreCompositor {
                                   let highAcc = ctx.makeWorkingTexture(width: pw, height: ph),
                                   let outTex = ctx.makeWorkingTexture(width: pw, height: ph, cpuReadable: true),
                                   let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
-                            for acc in [lowAcc, highAcc] {
+                            // Deghost keeps the winner's own low band as the precision
+                            // fallback for the resolve (see band_resolve_deghost).
+                            let lowBest = deghost ? ctx.makeWorkingTexture(width: pw, height: ph) : nil
+                            if deghost && lowBest == nil { throw CompError.io("gpu") }
+                            for acc in [lowAcc, highAcc] + (lowBest.map { [$0] } ?? []) {
                                 if let enc = cmd.makeComputeCommandEncoder() {
                                     enc.setTexture(acc, index: 0); ctx.dispatch2D(enc, pipeline: pipes.clear, width: pw, height: ph); enc.endEncoding()
                                 }
@@ -227,12 +231,14 @@ struct OutOfCoreCompositor {
                                 if let enc = cmd.makeComputeCommandEncoder() {
                                     enc.setTexture(color, index: 0); enc.setTexture(lowSmall, index: 1)
                                     enc.setTexture(lowAcc, index: 2); enc.setTexture(highAcc, index: 3)
+                                    if let lowBest { enc.setTexture(lowBest, index: 4) }
                                     enc.setBytes(&band, length: MemoryLayout<BandParams>.stride, index: 0)
                                     ctx.dispatch2D(enc, pipeline: bandAcc, width: pw, height: ph); enc.endEncoding()
                                 }
                             }
                             if let enc = cmd.makeComputeCommandEncoder() {
                                 enc.setTexture(lowAcc, index: 0); enc.setTexture(highAcc, index: 1); enc.setTexture(outTex, index: 2)
+                                if let lowBest { enc.setTexture(lowBest, index: 3) }
                                 ctx.dispatch2D(enc, pipeline: bandRes, width: pw, height: ph); enc.endEncoding()
                             }
                             cmd.commit(); cmd.waitUntilCompleted()
@@ -243,6 +249,7 @@ struct OutOfCoreCompositor {
                             // CPU twin of the Metal two-band tile above — same passes,
                             // same order, CPUCompute mirrors of the same kernels.
                             var lowAcc = CPUCompute.makeTile(width: pw, height: ph)
+                            var lowBest = deghost ? CPUCompute.makeTile(width: pw, height: ph) : []
                             var highAcc = CPUCompute.makeTile(width: pw, height: ph)
                             for (jn, job) in hits.enumerated() {
                                 defer { report(tileBase + Double(jn + 1) / Double(hits.count) / Double(totalTiles)) }
@@ -265,7 +272,7 @@ struct OutOfCoreCompositor {
                                 if deghost {
                                     CPUCompute.bandAccumulateDeghost(color: color, tw: pw, th: ph,
                                                                      lowSmall: lowSmall, lw: lw, lh: lh,
-                                                                     lowAcc: &lowAcc, highBest: &highAcc)
+                                                                     lowAcc: &lowAcc, highBest: &highAcc, lowBest: &lowBest)
                                 } else {
                                     CPUCompute.bandAccumulate(color: color, tw: pw, th: ph,
                                                               lowSmall: lowSmall, lw: lw, lh: lh,
@@ -274,7 +281,8 @@ struct OutOfCoreCompositor {
                             }
                             var out = CPUCompute.makeTile(width: pw, height: ph)
                             if deghost {
-                                CPUCompute.bandResolveDeghost(lowAcc: lowAcc, highBest: highAcc, dst: &out, width: pw, height: ph)
+                                CPUCompute.bandResolveDeghost(lowAcc: lowAcc, highBest: highAcc, lowBest: lowBest,
+                                                              dst: &out, width: pw, height: ph)
                             } else {
                                 CPUCompute.bandResolve(lowAcc: lowAcc, highAcc: highAcc, dst: &out, width: pw, height: ph)
                             }

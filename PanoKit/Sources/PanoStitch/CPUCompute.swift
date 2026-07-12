@@ -320,30 +320,32 @@ enum CPUCompute {
     /// strongest source's detail).
     static func bandAccumulateDeghost(color: Tile, tw: Int, th: Int,
                                       lowSmall: Tile, lw: Int, lh: Int,
-                                      lowAcc: inout Tile, highBest: inout Tile) {
+                                      lowAcc: inout Tile, highBest: inout Tile, lowBest: inout Tile) {
         color.withUnsafeBufferPointer { cp in
             lowSmall.withUnsafeBufferPointer { lp in
                 lowAcc.withUnsafeMutableBufferPointer { lap in
                     highBest.withUnsafeMutableBufferPointer { hbp in
-                        let c = cp.baseAddress!, lo = lp.baseAddress!
-                        let la = lap.baseAddress!, hb = hbp.baseAddress!
-                        parallelRows(th) { gy in
-                            for gx in 0..<tw {
-                                let i = (gy * tw + gx) * 4
-                                let w = c[i + 3]
-                                if w <= 0 { continue }
-                                let px = (Float(gx) + 0.5) / Float(tw) * Float(lw)
-                                let py = (Float(gy) + 0.5) / Float(th) * Float(lh)
-                                let low = sampleTileBilinear(lo, lw, lh, px, py)
-                                let high = SIMD3(c[i], c[i + 1], c[i + 2]) - SIMD3(low.x, low.y, low.z)
-                                // Floored steep centrality weight — must match the Metal
-                                // kernel exactly: pow(w,8) underflows the GPU's rgba16Float
-                                // accumulators below w≈0.1, so the floor keeps every covered
-                                // pixel representable while central frames still dominate.
-                                let wl = max(pow(w, 8), Float(1e-4))
-                                la[i] += low.x * wl; la[i + 1] += low.y * wl; la[i + 2] += low.z * wl; la[i + 3] += wl
-                                if w > hb[i + 3] {
-                                    hb[i] = high.x; hb[i + 1] = high.y; hb[i + 2] = high.z; hb[i + 3] = w
+                        lowBest.withUnsafeMutableBufferPointer { lbp in
+                            let c = cp.baseAddress!, lo = lp.baseAddress!
+                            let la = lap.baseAddress!, hb = hbp.baseAddress!, lb = lbp.baseAddress!
+                            parallelRows(th) { gy in
+                                for gx in 0..<tw {
+                                    let i = (gy * tw + gx) * 4
+                                    let w = c[i + 3]
+                                    if w <= 0 { continue }
+                                    let px = (Float(gx) + 0.5) / Float(tw) * Float(lw)
+                                    let py = (Float(gy) + 0.5) / Float(th) * Float(lh)
+                                    let low = sampleTileBilinear(lo, lw, lh, px, py)
+                                    let high = SIMD3(c[i], c[i + 1], c[i + 2]) - SIMD3(low.x, low.y, low.z)
+                                    // UNfloored — mirrors the Metal kernel: flooring flattened
+                                    // low-weight regions to even blends (double exposure);
+                                    // the winner's own low band below covers the tiny tail.
+                                    let wl = pow(w, 8)
+                                    la[i] += low.x * wl; la[i + 1] += low.y * wl; la[i + 2] += low.z * wl; la[i + 3] += wl
+                                    if w > hb[i + 3] {
+                                        hb[i] = high.x; hb[i + 1] = high.y; hb[i + 2] = high.z; hb[i + 3] = w
+                                        lb[i] = low.x; lb[i + 1] = low.y; lb[i + 2] = low.z; lb[i + 3] = 1
+                                    }
                                 }
                             }
                         }
@@ -381,24 +383,34 @@ enum CPUCompute {
         }
     }
 
-    static func bandResolveDeghost(lowAcc: Tile, highBest: Tile, dst: inout Tile, width: Int, height: Int) {
+    static func bandResolveDeghost(lowAcc: Tile, highBest: Tile, lowBest: Tile,
+                                   dst: inout Tile, width: Int, height: Int) {
         lowAcc.withUnsafeBufferPointer { lp in
             highBest.withUnsafeBufferPointer { hp in
-                dst.withUnsafeMutableBufferPointer { dp in
-                    let lo = lp.baseAddress!, hi = hp.baseAddress!, d = dp.baseAddress!
-                    parallelRows(height) { y in
-                        for x in 0..<width {
-                            let i = (y * width + x) * 4
-                            // Mirrors band_resolve_deghost: gate on the winner's RAW
-                            // coverage weight, never the pow(w,8)-collapsed low sum —
-                            // the old lo > 0.01 floor black-holed single-coverage
-                            // areas below w ≈ 0.56 (warped-border-shaped cuts).
-                            if hi[i + 3] > 0.01 {
-                                let lw = max(lo[i + 3], Float(1e-30))
-                                d[i] = lo[i] / lw + hi[i]; d[i + 1] = lo[i + 1] / lw + hi[i + 1]
-                                d[i + 2] = lo[i + 2] / lw + hi[i + 2]; d[i + 3] = 1
-                            } else {
-                                d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0
+                lowBest.withUnsafeBufferPointer { lbp in
+                    dst.withUnsafeMutableBufferPointer { dp in
+                        let lo = lp.baseAddress!, hi = hp.baseAddress!, lb = lbp.baseAddress!, d = dp.baseAddress!
+                        parallelRows(height) { y in
+                            for x in 0..<width {
+                                let i = (y * width + x) * 4
+                                // Mirrors band_resolve_deghost: gate on the winner's RAW
+                                // coverage weight (never the collapsed low sum — that
+                                // black-holed single-coverage areas below w ≈ 0.56), and
+                                // use the same 6.5e-5 blend threshold as the GPU so both
+                                // backends pick the identical branch per pixel.
+                                if hi[i + 3] > 0.01 {
+                                    if lo[i + 3] > 6.5e-5 {
+                                        let lw = lo[i + 3]
+                                        d[i] = lo[i] / lw + hi[i]; d[i + 1] = lo[i + 1] / lw + hi[i + 1]
+                                        d[i + 2] = lo[i + 2] / lw + hi[i + 2]
+                                    } else {
+                                        d[i] = lb[i] + hi[i]; d[i + 1] = lb[i + 1] + hi[i + 1]
+                                        d[i + 2] = lb[i + 2] + hi[i + 2]
+                                    }
+                                    d[i + 3] = 1
+                                } else {
+                                    d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0
+                                }
                             }
                         }
                     }

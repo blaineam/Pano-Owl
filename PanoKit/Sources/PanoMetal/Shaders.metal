@@ -353,6 +353,7 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
                                     texture2d<float, access::sample>     lowSmall [[texture(1)]],
                                     texture2d<float, access::read_write> lowAcc   [[texture(2)]],
                                     texture2d<float, access::read_write> highBest [[texture(3)]],
+                                    texture2d<float, access::read_write> lowBest  [[texture(4)]],
                                     constant BandParams                  &p        [[buffer(0)]],
                                     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= color.get_width() || gid.y >= color.get_height()) return;
@@ -368,14 +369,18 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
     // source across the interior but feathers over a thin band right at the seam. Spatial
     // gain already matches tone, so that thin feather only has to smooth a small residual
     // step into an invisible gradient — too narrow to make near-object parallax ghost.
-    // Floored steep centrality weight: pow(w,8) underflows these rgba16Float
-    // accumulators below w≈0.1 (half's normal range bottoms at 6.1e-5), which
-    // zeroed the low sum across whole margins. The floor keeps every covered
-    // pixel representable; central frames still dominate by orders of magnitude.
-    float wl = max(pow(w, 8.0), 1e-4);
+    // UNfloored steep weight. (A max(…, 1e-4) floor here once fixed rgba16Float
+    // underflow but flattened every w<0.32 region to an even blend — misaligned
+    // near-content then rendered as double exposure. Instead the winner's own
+    // low band is recorded below, and the resolve falls back to it wherever the
+    // collapsed sum drops out of half-float's trustworthy range.)
+    float wl = pow(w, 8.0);
     lowAcc.write(lowAcc.read(gid) + float4(low * wl, wl), gid);
     float4 best = highBest.read(gid);
-    if (w > best.a) highBest.write(float4(high, w), gid);   // detail = single winner
+    if (w > best.a) {                                        // single winner: detail + its low
+        highBest.write(float4(high, w), gid);
+        lowBest.write(float4(low, 1.0), gid);
+    }
 }
 
 // Resolve for the deghost path: low is the normalized blend, high is the winner's
@@ -383,18 +388,21 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
 kernel void band_resolve_deghost(texture2d<float, access::read>  lowAcc   [[texture(0)]],
                                  texture2d<float, access::read>  highBest [[texture(1)]],
                                  texture2d<float, access::write> dst      [[texture(2)]],
+                                 texture2d<float, access::read>  lowBest  [[texture(3)]],
                                  uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
     float4 lo = lowAcc.read(gid), hi = highBest.read(gid);
     // Gate on the winner's RAW coverage weight (highBest.a): the border halo ring
     // lives in the sub-1% bilinear tail, while genuine content margins carry real
-    // weight. Testing the pow(w,8)-collapsed low sum here instead (old floor:
-    // lo.a > 0.01) black-holed every area covered only at w < ~0.56 — huge
-    // warped-border-shaped cuts through single-coverage regions of the pano.
+    // weight. (Gating on the pow(w,8)-collapsed low sum black-holed every area
+    // covered only below w≈0.56 — huge warped-border-shaped cuts.)
     if (hi.a > 0.01) {
-        // Normalizing by the collapsed sum is exact at any magnitude (single
-        // contributor: (low·wl)/wl == low); the max() only guards divide-by-zero.
-        float3 low = lo.rgb / max(lo.a, 1e-30);
+        // Steep blend while the collapsed sum is inside half-float's normal range
+        // (6.5e-5 ⇔ best contributor w ≳ 0.30 — exact ratios, winner-dominated);
+        // below that, precision is gone, so use the winner's own low band —
+        // single-source, so border bands can't double-expose. The two sides agree
+        // at the threshold (a w≈0.30 winner already dominates the blend ~60:1).
+        float3 low = (lo.a > 6.5e-5) ? lo.rgb / lo.a : lowBest.read(gid).rgb;
         dst.write(float4(low + hi.rgb, 1.0), gid);
     } else {
         dst.write(float4(0), gid);

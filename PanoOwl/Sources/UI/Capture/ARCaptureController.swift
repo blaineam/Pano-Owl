@@ -450,26 +450,76 @@ final class ARCaptureController: NSObject {
     // through the pause (the drift veto enforces it), so once tracking settles we measure
     // the azimuth gap between "where the camera points" and "where the captured cell should
     // be" and rotate the anchor frame to close it — grid, dots, and history move together.
-    /// Camera forward at the instant the still began — the hold-still veto guarantees the
-    /// user barely moves through the pause, so ANY azimuth difference at the first resumed
-    /// frame is the tracker's relocalization jump, measured directly (no cell inference).
+    /// Camera forward at the instant the still began. The AR azimuth difference at the
+    /// first resumed frame mixes the tracker's relocalization jump with any REAL pan the
+    /// user made during the blind window (photo-in-hand → tracking-normal) — CoreMotion
+    /// below separates the two.
     private var preCaptureForward: simd_float3?
+    /// CoreMotion yaw at the same instant. The motion manager never pauses through the
+    /// camera handback, so (motion yaw now − this) is the user's TRUE pan — subtracting
+    /// it from the AR delta isolates the relocalization jump, which is then correctable
+    /// at ANY size. The old direct measurement had to bail above ±60° (it couldn't rule
+    /// out real pan), which abandoned ~90° tracking resets: the guide — and the recorded
+    /// direction of every later frame — stayed rotated for the rest of the session.
+    private var preCaptureMotionYaw: Double?
+    /// Continuous yaw (deg) of the rear-camera look direction about gravity, from
+    /// CMDeviceMotion attitude (reference z = vertical). NaN until motion delivers.
+    private var motionYawDeg: Double = .nan
+    /// Sign relating AR-azimuth deltas to CoreMotion-yaw deltas (their frame handedness
+    /// conventions differ) — learned continuously while tracking is normal, decayed so
+    /// it stays fresh. Near zero ⇒ motion yaw is untrustworthy ⇒ conservative fallback.
+    private var azMotionSignAccum: Double = 0
+    private var lastAzForSign: Double = .nan
+    private var lastMotionYawForSign: Double = .nan
+
+    static func wrapDeg(_ d: Double) -> Double {
+        (d + 540).truncatingRemainder(dividingBy: 360) - 180
+    }
+
+    /// Learn the AR-azimuth ↔ motion-yaw sign from ordinary panning (one comparable
+    /// step teaches a positive/negative product; jitter and jumps are ignored).
+    private func updateAzMotionSignCalibration(_ fwd: simd_float3) {
+        guard trackingNormal, !capturing, preCaptureForward == nil, motionYawDeg.isFinite else { return }
+        let az = atan2(Double(simd_dot(fwd, hRight0)), Double(simd_dot(fwd, hFwd0))) * 180 / .pi
+        defer { lastAzForSign = az; lastMotionYawForSign = motionYawDeg }
+        guard lastAzForSign.isFinite, lastMotionYawForSign.isFinite else { return }
+        let dAz = Self.wrapDeg(az - lastAzForSign)
+        let dY = Self.wrapDeg(motionYawDeg - lastMotionYawForSign)
+        guard abs(dAz) > 0.05, abs(dAz) < 15, abs(dY) > 0.05, abs(dY) < 15 else { return }
+        azMotionSignAccum = azMotionSignAccum * 0.98 + dAz * dY
+    }
 
     private func applyRealignIfNeeded(_ fwd: simd_float3) {
         guard let pre = preCaptureForward else { return }
-        guard captureMode == .pivot, started else { preCaptureForward = nil; return }
+        guard captureMode == .pivot, started else { preCaptureForward = nil; preCaptureMotionYaw = nil; return }
         guard trackingNormal else { return }              // first relocalized frame only
         preCaptureForward = nil                            // one-shot: apply immediately,
         // before the user can pan meaningfully (~100–300 ms after resume).
+        defer { preCaptureMotionYaw = nil }
         let azPre = atan2(Double(simd_dot(pre, hRight0)), Double(simd_dot(pre, hFwd0))) * 180 / .pi
         let azCur = atan2(Double(simd_dot(fwd, hRight0)), Double(simd_dot(fwd, hFwd0))) * 180 / .pi
-        var d = azCur - azPre
-        d = (d + 540).truncatingRemainder(dividingBy: 360) - 180   // wrap to ±180
-        // Sub-degree gaps are noise; a huge gap means tracking truly reset — leave it.
-        guard abs(d) > 0.8, abs(d) < 60 else { return }
-        let r = Float(d * .pi / 180)
+        let d = Self.wrapDeg(azCur - azPre)
+        if let preYaw = preCaptureMotionYaw, motionYawDeg.isFinite, abs(azMotionSignAccum) > 1.0 {
+            // Motion-referenced: subtract the user's true pan; what remains is purely
+            // the tracker's relocalization jump — correct it whatever its size.
+            let sign: Double = azMotionSignAccum > 0 ? 1 : -1
+            let pan = Self.wrapDeg(motionYawDeg - preYaw)
+            let jump = Self.wrapDeg(d - sign * pan)
+            guard abs(jump) > 0.8, abs(jump) < 175 else { return }   // ±180 is ambiguous
+            rotateAnchor(byDegrees: jump)
+        } else {
+            // Motion yaw unavailable/uncalibrated: the delta can't be split, so keep the
+            // old conservative rule (sub-degree = noise; huge = might be real pan).
+            guard abs(d) > 0.8, abs(d) < 60 else { return }
+            rotateAnchor(byDegrees: d)
+        }
+    }
+
+    private func rotateAnchor(byDegrees deg: Double) {
+        let r = Float(deg * .pi / 180)
         hFwd0 = simd_normalize(cos(r) * hFwd0 + sin(r) * hRight0)
         hRight0 = simd_normalize(simd_cross(hFwd0, worldUp))
+        lastAzForSign = .nan          // azimuth basis moved — old sample can't pair
     }
 
     func redo(_ frameID: UUID) {
@@ -668,6 +718,7 @@ final class ARCaptureController: NSObject {
         trackingNormal = { if case .normal = frame.camera.trackingState { return true } else { return false } }()
 
         let fwd = forward(of: frame)
+        updateAzMotionSignCalibration(fwd)
         applyRealignIfNeeded(fwd)
         angularSpeed = acos(max(-1, min(1, simd_dot(fwd, prevForward))))
         prevForward = fwd
@@ -917,6 +968,13 @@ final class ARCaptureController: NSObject {
     /// capture is in flight; reset between captures. Cancels the frame when genuine
     /// translation or tilt exceeds the limits.
     private func updateDrift(_ m: CMDeviceMotion) {
+        // Continuous camera yaw about gravity — runs on EVERY motion sample so it
+        // survives the ARKit pause. v_ref = R·v_device; rear camera looks along
+        // device −z, so its reference-frame direction is −(column 3). Skip when the
+        // look direction is near-vertical (yaw undefined at the poles).
+        let rm = m.attitude.rotationMatrix
+        let fx = -rm.m13, fy = -rm.m23
+        if fx * fx + fy * fy > 0.01 { motionYawDeg = atan2(fy, fx) * 180 / .pi }
         guard capturing, holdStillActive else {
             driftBaseline = nil; drift = DriftIntegrator()
             if !capturing {   // keep the last reading on screen during the HDR fuse
@@ -974,7 +1032,10 @@ final class ARCaptureController: NSObject {
         if isGuide { checkOffGuideCell(cell); return }
         capturing = true
         captureGen &+= 1; captureCancelled = false; holdStillActive = true   // fresh hold-still window
-        if captureMode == .pivot { preCaptureForward = session.currentFrame.map(forward(of:)) }
+        if captureMode == .pivot {
+            preCaptureForward = session.currentFrame.map(forward(of:))
+            preCaptureMotionYaw = motionYawDeg.isFinite ? motionYawDeg : nil
+        }
         flash = true                       // flash stays up until ARKit is back (masks the swap)
         let cellID = cell.id, yaw = cell.yawDegrees, pitch = cell.pitchDegrees
         session.pause()                    // free the camera for AVCapture

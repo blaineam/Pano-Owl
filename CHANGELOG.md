@@ -7,6 +7,32 @@ semantic versioning.
 ## [Unreleased]
 
 ### Fixed
+- **Ghosting/doubling regression in deghosted stitches** (field report, follow-up
+  to the build-138 black-hole fix): the interim 1e-4 floor on the steepened
+  low-band weight flattened every region below ~32% feather weight into a
+  near-even blend, double-exposing parallax-misaligned close objects (chairs,
+  table edges). The blend now records the winning frame's own low band in a
+  third accumulator: full unfloored pow(w,8) steepness where half-float
+  precision holds (collapsed sum > 6.5e-5 ⇔ winner w ≳ 0.30), and the winner's
+  single-source low below it — border bands can no longer double-expose at
+  all. CPU/GPU branch selection is bit-identical (parity test pins it).
+  Verified on the field capture set: ghost chairs eliminated.
+- **Capture guide losing its anchor mid-session** (field report: grid shifted
+  ~90° after a few captures and stayed wrong). The post-capture re-anchor could
+  only correct relocalization jumps under 60° because the AR-only measurement
+  couldn't separate tracker jump from real hand pan during the camera-handback
+  blind window. CoreMotion — which never pauses — now measures the true pan;
+  the remaining difference is purely the tracker's jump and is corrected at
+  any size, with a runtime-calibrated sign convention and a conservative
+  fallback while uncalibrated. Also keeps the recorded per-frame capture
+  directions (used by the pose-placement fallback) consistent across resets.
+- **Auto-inscribe crop froze the UI and applied a crop that didn't match the
+  preview.** It rendered the full-resolution stitch (200+ MP) through the
+  correction chain on the main actor just to measure the valid-pixel mask —
+  seconds of freeze — and skipped rotate/reorient, measuring the rectangle in
+  the wrong coordinate space whenever a reorientation was set. It now runs the
+  exact apply chain (rotate → reorient → bend → geometry) at mask scale:
+  instant, and the applied crop is precisely the previewed one.
 - **Guided captures no longer lose whole regions to failed feature matching.**
   Frames aimed at low-texture surfaces (bare walls, ceilings) could not be
   feature-matched to the rest of the set, and OpenCV's biggest-component cut
