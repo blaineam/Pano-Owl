@@ -489,27 +489,48 @@ final class ARCaptureController: NSObject {
         azMotionSignAccum = azMotionSignAccum * 0.98 + dAz * dY
     }
 
+    /// How much anchor rotation the current settle window has already applied — the
+    /// measured jump (azimuth delta − true pan) is basis-invariant, so each frame we
+    /// apply only the residual against this running total.
+    private var realignApplied: Double = 0
+    /// Frames left in the post-resume settle window (~2 s at 60 fps). ARKit can keep
+    /// re-snapping well after the first tracking-normal frame — a one-shot correction
+    /// left a visible transient (guide shifts, then snaps back much later). During
+    /// the window the error is nulled EVERY frame, normal tracking or not, so the
+    /// guide stays glued to content through the whole relocalization.
+    private var realignFramesRemaining = 0
+
     private func applyRealignIfNeeded(_ fwd: simd_float3) {
         guard let pre = preCaptureForward else { return }
-        guard captureMode == .pivot, started else { preCaptureForward = nil; preCaptureMotionYaw = nil; return }
-        guard trackingNormal else { return }              // first relocalized frame only
-        preCaptureForward = nil                            // one-shot: apply immediately,
-        // before the user can pan meaningfully (~100–300 ms after resume).
-        defer { preCaptureMotionYaw = nil }
+        guard captureMode == .pivot, started else {
+            preCaptureForward = nil; preCaptureMotionYaw = nil; realignFramesRemaining = 0; return
+        }
         let azPre = atan2(Double(simd_dot(pre, hRight0)), Double(simd_dot(pre, hFwd0))) * 180 / .pi
         let azCur = atan2(Double(simd_dot(fwd, hRight0)), Double(simd_dot(fwd, hFwd0))) * 180 / .pi
         let d = Self.wrapDeg(azCur - azPre)
         if let preYaw = preCaptureMotionYaw, motionYawDeg.isFinite, abs(azMotionSignAccum) > 1.0 {
-            // Motion-referenced: subtract the user's true pan; what remains is purely
-            // the tracker's relocalization jump — correct it whatever its size.
+            // Motion-referenced settle window: subtract the user's true pan; what
+            // remains is purely the tracker's cumulative jump since the shutter.
+            // Null the residual continuously until the window expires.
+            if realignFramesRemaining == 0 { realignFramesRemaining = 120; realignApplied = 0 }
             let sign: Double = azMotionSignAccum > 0 ? 1 : -1
             let pan = Self.wrapDeg(motionYawDeg - preYaw)
             let jump = Self.wrapDeg(d - sign * pan)
-            guard abs(jump) > 0.8, abs(jump) < 175 else { return }   // ±180 is ambiguous
-            rotateAnchor(byDegrees: jump)
+            let residual = Self.wrapDeg(jump - realignApplied)
+            if abs(residual) > 0.5, abs(jump) < 175 {     // ±180 is ambiguous
+                rotateAnchor(byDegrees: residual)
+                realignApplied += residual
+            }
+            realignFramesRemaining -= 1
+            if realignFramesRemaining <= 0 {
+                preCaptureForward = nil; preCaptureMotionYaw = nil
+            }
         } else {
             // Motion yaw unavailable/uncalibrated: the delta can't be split, so keep the
-            // old conservative rule (sub-degree = noise; huge = might be real pan).
+            // old conservative one-shot rule (first normal frame; sub-degree = noise;
+            // huge = might be real pan).
+            guard trackingNormal else { return }
+            preCaptureForward = nil; preCaptureMotionYaw = nil
             guard abs(d) > 0.8, abs(d) < 60 else { return }
             rotateAnchor(byDegrees: d)
         }
@@ -1035,6 +1056,7 @@ final class ARCaptureController: NSObject {
         if captureMode == .pivot {
             preCaptureForward = session.currentFrame.map(forward(of:))
             preCaptureMotionYaw = motionYawDeg.isFinite ? motionYawDeg : nil
+            realignFramesRemaining = 0; realignApplied = 0   // fresh settle window
         }
         flash = true                       // flash stays up until ARKit is back (masks the swap)
         let cellID = cell.id, yaw = cell.yawDegrees, pitch = cell.pitchDegrees

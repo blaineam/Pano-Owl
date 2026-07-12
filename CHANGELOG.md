@@ -7,6 +7,23 @@ semantic versioning.
 ## [Unreleased]
 
 ### Fixed
+- **Round 2 of the field-report fixes (2026-07-12):**
+  - *Guide transient (shift + late snap-back):* the post-capture re-anchor is
+    now a ~2 s settle window that nulls the motion-referenced error every
+    frame — ARKit's late relocalization re-snaps are tracked continuously
+    instead of corrected once and abandoned.
+  - *Capture directions are hints, never requirements:* frames the
+    direction-derived match mask leaves unplaced get a second, mask-free
+    feature-matching pass — wrong directions can prune nothing that features
+    can prove. Rescue attachment thresholds are tiered (healthy matches attach
+    at relaxed confidence; sparse 8–11-inlier matches require strong
+    consensus) so low-texture overlap no longer silently drops edge frames.
+  - *Auto-inscribe corner transparency:* the valid-pixel mask now treats
+    anything short of fully opaque as border-filler candidate (border
+    connectivity still protects interior dark content), so the rectangle can
+    no longer clip into semi-transparent downscale smear at the corners.
+  - *Adjust → Done froze for seconds:* the full-resolution corrected render
+    now runs off the main actor with a progress indicator.
 - **Ghosting/doubling regression in deghosted stitches** (field report, follow-up
   to the build-138 black-hole fix): the interim 1e-4 floor on the steepened
   low-band weight flattened every region below ~32% feather weight into a

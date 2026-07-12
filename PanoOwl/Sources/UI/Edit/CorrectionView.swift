@@ -6,6 +6,7 @@ import PanoCore
 /// returns the full-resolution corrected image.
 struct CorrectionView: View {
     @State private var model: CorrectionModel
+    @State private var applying = false
     let onApply: (PlatformImage) -> Void
     private let isSpherical: Bool
     @Environment(\.dismiss) private var dismiss
@@ -45,16 +46,26 @@ struct CorrectionView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(applying) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        if let final = model.finalImage() { onApply(final) }
-                        dismiss()
-                    }.bold()
+                    if applying {
+                        ProgressView()
+                    } else {
+                        Button("Done") {
+                            // Full-res render happens off the main actor — a 200+ MP
+                            // stitch takes seconds and used to freeze this view shut.
+                            applying = true
+                            Task {
+                                if let final = await model.finalImage() { onApply(final) }
+                                dismiss()
+                            }
+                        }.bold()
+                    }
                 }
             }
         }
         .preferredColorScheme(.dark)
+        .interactiveDismissDisabled(applying)
     }
 
     // MARK: - Preview + corner handles

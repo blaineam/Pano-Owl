@@ -37,14 +37,21 @@ final class CorrectionModel {
 
     /// Full-resolution corrected image (for save / view). Loads the original stitch at
     /// FULL resolution from disk (not the preview) so the export keeps every pixel.
-    func finalImage() -> PlatformImage? {
-        var cg = fullImage.cgImageValue
-        if let fullResURL, let src = CGImageSourceCreateWithURL(fullResURL as CFURL, nil),
-           let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-            cg = full
-        }
-        guard let cg else { return nil }
-        return apply(to: cg)
+    /// Renders OFF the main actor — a 200+ MP stitch takes seconds through Core
+    /// Image, and doing that synchronously froze the whole Adjust view on Done.
+    func finalImage() async -> PlatformImage? {
+        let correction = self.correction
+        let fallback = fullImage.cgImageValue
+        let url = fullResURL
+        return await Task.detached(priority: .userInitiated) {
+            var cg = fallback
+            if let url, let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+               let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                cg = full
+            }
+            guard let cg else { return nil }
+            return Self.render(correction, to: cg)
+        }.value
     }
 
     /// Auto-crop to the **largest rectangle of real image data** — finds the biggest
@@ -85,7 +92,13 @@ final class CorrectionModel {
         for i in 0..<n {
             let a = px[i * 4 + 3]
             let lum = Int(px[i * 4]) + Int(px[i * 4 + 1]) + Int(px[i * 4 + 2])
-            candidate[i] = a <= 24 || lum <= 18
+            // Anything short of fully opaque is a border-filler candidate: the mask
+            // downscale smears alpha across boundary cells, and the old ≤24 cutoff
+            // let semi-transparent smear count as valid — the rectangle then reached
+            // into it and the applied crop still showed transparent slivers at the
+            // corners. Border-connectivity (below) keeps interior dark/soft content
+            // safe, so the aggressive threshold costs nothing.
+            candidate[i] = a < 250 || lum <= 18
         }
         var invalid = [Bool](repeating: false, count: n)
         var queue = [Int](); queue.reserveCapacity(n / 8)
@@ -118,11 +131,19 @@ final class CorrectionModel {
     }
 
     private func apply(to cg: CGImage) -> PlatformImage? {
+        Self.render(correction, to: cg, context: context)
+    }
+
+    /// The one true correction chain — previews and the full-res final render both
+    /// go through here so what's previewed is exactly what's applied.
+    nonisolated private static func render(_ correction: PanoCorrection, to cg: CGImage,
+                                           context: CIContext? = nil) -> PlatformImage? {
+        let ctx = context ?? CIContext(options: [.useSoftwareRenderer: false])
         let rotated = correction.rotate(cg)       // whole-image 90° steps (fix upside-down)
         let oriented = correction.reorient(rotated)   // 360 sphere reorientation (no-op if 2D)
         let bent = correction.bend(oriented)     // CoreGraphics horizon-arch warp, before the CI chain
         let out = correction.apply(to: CIImage(cgImage: bent))
-        guard let result = context.createCGImage(out, from: out.extent) else { return nil }
+        guard let result = ctx.createCGImage(out, from: out.extent) else { return nil }
         #if os(iOS)
         return PlatformImage(cgImage: result)
         #else

@@ -192,6 +192,10 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
             savedEdges.push_back({ m.src_img_idx, m.dst_img_idx, (float)m.confidence,
                                    m.num_inliers, m.H.clone() });
         }
+        // Keep the ORIGINAL features (leaveBiggestComponent reindexes the vector):
+        // the unmasked re-match rescue in step 6.5 needs the dropped frames'
+        // features again. UMat copies are shallow — this is cheap.
+        std::vector<ImageFeatures> featuresAll = features;
         std::vector<int> kept = leaveBiggestComponent(features, pairwise, conf);
         const int k = (int)features.size();
         if (k < 1) { free(cams); return PANO_ERR_NEED_MORE_IMAGES; }
@@ -326,57 +330,113 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                 for (int i = 0; i < 9; ++i) r.at<double>(i / 3, i % 3) = m[i];
                 return r;
             };
-            bool attachedAny = true;
-            while (attachedAny) {
-                attachedAny = false;
-                for (int d = 0; d < n; ++d) {
-                    if (cams[d].valid) continue;
-                    // Best qualifying edge from d into the currently-placed set.
-                    const SavedEdge *best = nullptr; bool bestSrcIsSelf = false;
-                    for (const auto &e : savedEdges) {
-                        int other = (e.a == d) ? e.b : (e.b == d ? e.a : -1);
-                        if (other < 0 || !cams[other].valid) continue;
-                        if (e.conf < rescueConf || e.inliers < 12) continue;
-                        if (!best || e.conf > best->conf) { best = &e; bestSrcIsSelf = (e.a == d); }
+            // Edge quality tiers: a healthy match (≥12 inliers) attaches at the relaxed
+            // rescue confidence; a sparse match (8–11 inliers — typical when a frame
+            // overlaps mostly blank wall) attaches only with STRONG consensus. The
+            // hard 12-inlier floor silently lost the rightmost frames of a real room
+            // capture whose only overlap was low-texture wall (conf ~0.75, 8 inliers).
+            auto qualifies = [&](const SavedEdge &e) {
+                if (e.inliers >= 12) return e.conf >= rescueConf;
+                return e.inliers >= 8 && e.conf >= std::max(0.5f, conf);
+            };
+            auto attachFromSavedEdges = [&]() {
+                bool attachedAny = true;
+                while (attachedAny) {
+                    attachedAny = false;
+                    for (int d = 0; d < n; ++d) {
+                        if (cams[d].valid) continue;
+                        // Best qualifying edge from d into the currently-placed set.
+                        const SavedEdge *best = nullptr; bool bestSrcIsSelf = false;
+                        for (const auto &e : savedEdges) {
+                            int other = (e.a == d) ? e.b : (e.b == d ? e.a : -1);
+                            if (other < 0 || !cams[other].valid) continue;
+                            if (!qualifies(e)) continue;
+                            if (!best || e.conf > best->conf) { best = &e; bestSrcIsSelf = (e.a == d); }
+                        }
+                        if (!best) continue;
+                        const int p = bestSrcIsSelf ? best->b : best->a;
+                        Mat Hd2p; best->H.convertTo(Hd2p, CV_64F);
+                        if (!bestSrcIsSelf) Hd2p = Hd2p.inv();
+                        // Footprint sanity: the frame's area, mapped into its anchor, must
+                        // stay within an order of magnitude — rejects the degenerate
+                        // homographies that explode the canvas when weak matches are trusted.
+                        const double w = (double)images[d].width, h = (double)images[d].height;
+                        std::vector<cv::Point2f> corners = { {0,0}, {(float)w,0}, {(float)w,(float)h}, {0,(float)h} }, t;
+                        Mat Hf; Hd2p.convertTo(Hf, CV_32F);
+                        cv::perspectiveTransform(corners, t, Hf);
+                        const double area = std::abs(cv::contourArea(t));
+                        if (!std::isfinite(area) || area < w * h * 0.1 || area > w * h * 10.0) {
+                            if (diag) fprintf(stderr, "PANO_CV: rescue %d via %d rejected (area ratio %.2f)\n",
+                                              d, p, area / (w * h));
+                            continue;
+                        }
+                        cams[d].valid = 1; cams[d].pano_group = 0;
+                        writeRowMajor(matFromRowMajor(cams[p].H) * Hd2p, cams[d].H);
+                        if (haveCameras) {
+                            Mat K_p = Mat::eye(3, 3, CV_64F), K_d = Mat::eye(3, 3, CV_64F);
+                            K_p.at<double>(0,0) = cams[p].focal; K_p.at<double>(1,1) = cams[p].focal * cams[p].aspect;
+                            K_p.at<double>(0,2) = cams[p].ppx;   K_p.at<double>(1,2) = cams[p].ppy;
+                            const double fd = focal_prior > 0 ? focal_prior : cams[p].focal;
+                            K_d.at<double>(0,0) = fd; K_d.at<double>(1,1) = fd;
+                            K_d.at<double>(0,2) = w * 0.5; K_d.at<double>(1,2) = h * 0.5;
+                            writeRowMajor(matFromRowMajor(cams[p].R) * K_p.inv() * Hd2p * K_d, cams[d].R);
+                            cams[d].focal = fd; cams[d].aspect = 1.0;
+                            cams[d].ppx = w * 0.5; cams[d].ppy = h * 0.5;
+                        }
+                        attachedAny = true;
+                        if (diag) fprintf(stderr, "PANO_CV: rescued %d via %d (conf %.3f, %d inliers)\n",
+                                          d, p, best->conf, best->inliers);
                     }
-                    if (!best) continue;
-                    const int p = bestSrcIsSelf ? best->b : best->a;
-                    Mat Hd2p; best->H.convertTo(Hd2p, CV_64F);
-                    if (!bestSrcIsSelf) Hd2p = Hd2p.inv();
-                    // Footprint sanity: the frame's area, mapped into its anchor, must
-                    // stay within an order of magnitude — rejects the degenerate
-                    // homographies that explode the canvas when weak matches are trusted.
-                    const double w = (double)images[d].width, h = (double)images[d].height;
-                    std::vector<cv::Point2f> corners = { {0,0}, {(float)w,0}, {(float)w,(float)h}, {0,(float)h} }, t;
-                    Mat Hf; Hd2p.convertTo(Hf, CV_32F);
-                    cv::perspectiveTransform(corners, t, Hf);
-                    const double area = std::abs(cv::contourArea(t));
-                    if (!std::isfinite(area) || area < w * h * 0.1 || area > w * h * 10.0) {
-                        if (diag) fprintf(stderr, "PANO_CV: rescue %d via %d rejected (area ratio %.2f)\n",
-                                          d, p, area / (w * h));
-                        continue;
+                }
+            };
+            attachFromSavedEdges();
+
+            // Unmasked re-match: capture directions are a GUIDE, never a requirement.
+            // The angular match mask prunes pairs for speed, but when the recorded
+            // directions are wrong (AR anchor drift mid-session) it can exclude the
+            // very neighbours a frame overlaps — whole regions then vanish from the
+            // pano. Give every still-unplaced frame a second, mask-free chance
+            // against the whole set; features get the final say.
+            if (match_mask) {
+                std::vector<int> unplaced;
+                for (int d = 0; d < n; ++d) if (!cams[d].valid) unplaced.push_back(d);
+                if (!unplaced.empty()) {
+                    Mat mask2 = Mat::zeros(n, n, CV_8U);
+                    for (int d : unplaced)
+                        for (int j = 0; j < n; ++j)
+                            if (j != d) { mask2.at<uint8_t>(d, j) = 1; mask2.at<uint8_t>(j, d) = 1; }
+                    UMat mask2U; mask2.copyTo(mask2U);
+                    std::vector<MatchesInfo> pairwise2;
+                    if (affine) {
+                        AffineBestOf2NearestMatcher m2(false, false, conf);
+                        m2(featuresAll, pairwise2, mask2U); m2.collectGarbage();
+                    } else {
+                        BestOf2NearestMatcher m2(false, conf);
+                        m2(featuresAll, pairwise2, mask2U); m2.collectGarbage();
                     }
-                    cams[d].valid = 1; cams[d].pano_group = 0;
-                    writeRowMajor(matFromRowMajor(cams[p].H) * Hd2p, cams[d].H);
-                    if (haveCameras) {
-                        Mat K_p = Mat::eye(3, 3, CV_64F), K_d = Mat::eye(3, 3, CV_64F);
-                        K_p.at<double>(0,0) = cams[p].focal; K_p.at<double>(1,1) = cams[p].focal * cams[p].aspect;
-                        K_p.at<double>(0,2) = cams[p].ppx;   K_p.at<double>(1,2) = cams[p].ppy;
-                        const double fd = focal_prior > 0 ? focal_prior : cams[p].focal;
-                        K_d.at<double>(0,0) = fd; K_d.at<double>(1,1) = fd;
-                        K_d.at<double>(0,2) = w * 0.5; K_d.at<double>(1,2) = h * 0.5;
-                        writeRowMajor(matFromRowMajor(cams[p].R) * K_p.inv() * Hd2p * K_d, cams[d].R);
-                        cams[d].focal = fd; cams[d].aspect = 1.0;
-                        cams[d].ppx = w * 0.5; cams[d].ppy = h * 0.5;
+                    size_t before = savedEdges.size();
+                    for (const auto &m : pairwise2) {
+                        if (m.src_img_idx < 0 || m.dst_img_idx < 0 || m.H.empty() || m.num_inliers <= 0) continue;
+                        savedEdges.push_back({ m.src_img_idx, m.dst_img_idx, (float)m.confidence,
+                                               m.num_inliers, m.H.clone() });
                     }
-                    attachedAny = true;
-                    if (diag) fprintf(stderr, "PANO_CV: rescued %d via %d (conf %.3f, %d inliers)\n",
-                                      d, p, best->conf, best->inliers);
+                    if (diag) fprintf(stderr, "PANO_CV: unmasked re-match for %zu unplaced frames -> %zu new edges\n",
+                                      unplaced.size(), savedEdges.size() - before);
+                    attachFromSavedEdges();
                 }
             }
             if (diag) {
-                for (int d = 0; d < n; ++d)
-                    if (!cams[d].valid) fprintf(stderr, "PANO_CV: frame %d unplaced (no qualifying edge)\n", d);
+                for (int d = 0; d < n; ++d) {
+                    if (cams[d].valid) continue;
+                    float bc = 0; int bi = 0, bo = -1;
+                    for (const auto &e : savedEdges) {
+                        int other = (e.a == d) ? e.b : (e.b == d ? e.a : -1);
+                        if (other < 0) continue;
+                        if (e.conf > bc) { bc = e.conf; bi = e.inliers; bo = other; }
+                    }
+                    fprintf(stderr, "PANO_CV: frame %d unplaced (best edge -> %d conf %.3f inliers %d)\n",
+                            d, bo, bc, bi);
+                }
             }
         }
 
