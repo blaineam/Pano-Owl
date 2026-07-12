@@ -69,14 +69,26 @@ typedef struct {
     int32_t pano_group;  // which output panorama this image belongs to (>=0)
 } pano_camera_t;
 
+/// One inlier feature correspondence between two registered frames, at the
+/// registration image resolution. Exported so local mesh warping can measure
+/// residual misalignment after the global solve.
+typedef struct {
+    int32_t i, j;          // frame indices
+    float   xi, yi;        // point in frame i (source px)
+    float   xj, yj;        // matching point in frame j (source px)
+} pano_match_pt_t;
+
 /// Result of a registration pass. `cameras` has `image_count` entries and must be
 /// freed with pano_cv_free(). `pano_count` is how many distinct panoramas the
-/// connected-component matcher found.
+/// connected-component matcher found. `matches` (nullable; free with
+/// pano_cv_free()) holds up to ~300 inlier correspondences per confident pair.
 typedef struct {
-    pano_camera_t *cameras;
-    int32_t        image_count;
-    int32_t        pano_count;
-    double         warped_image_scale; // median focal — canvas scale hint
+    pano_camera_t   *cameras;
+    int32_t          image_count;
+    int32_t          pano_count;
+    double           warped_image_scale; // median focal — canvas scale hint
+    pano_match_pt_t *matches;
+    int32_t          match_count;
 } pano_registration_t;
 
 /// Library identity / capability probe. Returns a static string like
@@ -205,6 +217,16 @@ pano_status_t pano_cv_find_seams(const pano_image_t *images, int32_t count,
 
 /// Free the mask buffers filled by pano_cv_find_seams.
 void pano_cv_free_seam_masks(pano_seam_mask_t *masks, int32_t count);
+
+/// Forward-project source points onto the canvas at `scale` via OpenCV's
+/// warpPoint — the EXACT convention the warp maps use, so mesh-warp residuals
+/// measured here line up with the compositor's sampling. `pts` is in/out
+/// (2 floats per point: source x,y in → canvas u,v out); `frame_idx` selects
+/// the camera per point.
+pano_status_t pano_cv_warp_points(const pano_camera_t *cameras, int32_t camera_count,
+                                  pano_projection_t projection, double scale,
+                                  const int32_t *frame_idx, float *pts,
+                                  int32_t point_count);
 
 /// Free any buffer returned by the bridge.
 void pano_cv_free(void *ptr);

@@ -39,12 +39,20 @@ enum CVBackend {
         var valid: Bool
     }
 
+    /// One inlier correspondence between two frames (registration-scale source px).
+    struct MatchPoint {
+        let i: Int, j: Int
+        let si: SIMD2<Float>, sj: SIMD2<Float>
+    }
+
     struct Registration {
         var homographies: [simd_float3x3]   // image → reference (planar path)
         var valid: [Bool]
         var cameras: [CVCamera]             // for the projection (spherical) path
         var warpedImageScale: Double        // median focal → pano scale
         var panoCount: Int
+        /// Inlier feature correspondences (for local mesh warping); may be empty.
+        var matches: [MatchPoint] = []
         /// True when camera estimation produced usable focal/rotation for warping.
         var hasCameraGeometry: Bool { warpedImageScale > 0 && cameras.contains { $0.valid && $0.focal > 0 } }
     }
@@ -133,8 +141,19 @@ enum CVBackend {
             cameras.append(CVCamera(focal: cam.focal, aspect: cam.aspect, ppx: cam.ppx, ppy: cam.ppy,
                                     R: rowMajorArray(cam.R), valid: cam.valid == 1))
         }
+        var matches: [MatchPoint] = []
+        if let mp = result.matches, result.match_count > 0 {
+            defer { pano_cv_free(mp) }
+            matches.reserveCapacity(Int(result.match_count))
+            for k in 0..<Int(result.match_count) {
+                let m = mp[k]
+                matches.append(MatchPoint(i: Int(m.i), j: Int(m.j),
+                                          si: SIMD2(m.xi, m.yi), sj: SIMD2(m.xj, m.yj)))
+            }
+        }
         return Registration(homographies: homographies, valid: valid, cameras: cameras,
-                            warpedImageScale: result.warped_image_scale, panoCount: Int(result.pano_count))
+                            warpedImageScale: result.warped_image_scale, panoCount: Int(result.pano_count),
+                            matches: matches)
     }
 
     /// Build per-image projection warp maps for the spherical/cylindrical path.
@@ -238,6 +257,27 @@ enum CVBackend {
 
     /// A small `grid`×`grid` RGB gain map per image (OpenCV BlocksChannelsCompensator),
     /// in source space — matches local tone/vignette so a single-source blend leaves no
+    /// Forward-project source points onto the canvas via the bridge's warpPoint —
+    /// the exact convention the warp maps use. `points` pairs a frame index with a
+    /// source position; returns canvas positions in the same order (nil on failure).
+    static func warpPoints(cameras: [CVCamera], projection: pano_projection_t, scale: Double,
+                           points: [(frame: Int, p: SIMD2<Float>)]) -> [SIMD2<Float>]? {
+        guard !points.isEmpty, !cameras.isEmpty else { return nil }
+        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: cameras.count)
+        for i in 0..<cameras.count {
+            cCams[i].focal = cameras[i].focal; cCams[i].aspect = cameras[i].aspect
+            cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
+            cCams[i].valid = cameras[i].valid ? 1 : 0
+            setRowMajor(&cCams[i].R, cameras[i].R)
+        }
+        var idx = points.map { Int32($0.frame) }
+        var pts = [Float](repeating: 0, count: points.count * 2)
+        for (k, pt) in points.enumerated() { pts[k * 2] = pt.p.x; pts[k * 2 + 1] = pt.p.y }
+        guard pano_cv_warp_points(&cCams, Int32(cameras.count), projection, scale,
+                                  &idx, &pts, Int32(points.count)) == PANO_OK else { return nil }
+        return (0..<points.count).map { SIMD2(pts[$0 * 2], pts[$0 * 2 + 1]) }
+    }
+
     /// One frame's seam-ownership mask on the seam-scale canvas (pre-blurred).
     struct SeamMask {
         let bytes: [UInt8]

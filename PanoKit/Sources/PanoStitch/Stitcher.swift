@@ -354,6 +354,14 @@ public struct Stitcher: Sendable {
                                                    heading: request.geoTag.headingDegrees,
                                                    cameras: usedIdx.map { reg.cameras[$0] },
                                                    regCGs: usedIdx.map { regCGs[$0] },
+                                                   matches: {
+                                                       var pos = [Int: Int]()
+                                                       for (n, i) in usedIdx.enumerated() { pos[i] = n }
+                                                       return reg.matches.compactMap { m in
+                                                           guard let a = pos[m.i], let b = pos[m.j] else { return nil }
+                                                           return (i: a, j: b, si: m.si, sj: m.sj)
+                                                       }
+                                                   }(),
                                                    fullSizes: fullSizes, fScale: fScales.first ?? 1,
                                                    projection: request.options.projection,
                                                    rawScale: reg.warpedImageScale, deghost: request.options.deghost,
@@ -537,6 +545,7 @@ public struct Stitcher: Sendable {
     private func composeProjection(ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
                                    urls: [URL], exposureLayers: [[URL]]? = nil, heading: Double? = nil,
                                    cameras: [CVBackend.CVCamera], regCGs: [CGImage] = [],
+                                   matches: [(i: Int, j: Int, si: SIMD2<Float>, sj: SIMD2<Float>)] = [],
                                    fullSizes: [(w: Int, h: Int)],
                                    fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
                                    gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
@@ -646,12 +655,40 @@ public struct Stitcher: Sendable {
         // thrashed the cache on EVERY tile and its rebuild churn is what a
         // backgrounded task gets jetsam-killed for); the grid is ~4 MB, so
         // every source's map stays resident and is built exactly once.
+        // Local mesh warping: measure residual misalignment at the exported inlier
+        // correspondences (projected through the FINAL cameras with the exact map
+        // convention), split each residual symmetrically between its two frames,
+        // and diffuse into per-frame displacement meshes. Baked into the warp maps
+        // below, so the compose paths (and CPU/GPU parity) are untouched.
+        var meshes: [Int: MeshWarp.FrameMesh] = [:]
+        if !matches.isEmpty {
+            let fdStep: Float = 4
+            let fs = Float(fScale)
+            var reqs: [(frame: Int, p: SIMD2<Float>)] = []
+            reqs.reserveCapacity(matches.count * 4)
+            for m in matches {
+                let si = m.si * fs, sj = m.sj * fs
+                reqs.append((m.i, si)); reqs.append((m.i, si + SIMD2(fdStep, 0)))
+                reqs.append((m.i, si + SIMD2(0, fdStep))); reqs.append((m.j, sj))
+            }
+            if let projPts = CVBackend.warpPoints(cameras: fullCameras, projection: proj,
+                                                  scale: finalScale, points: reqs) {
+                meshes = MeshWarp.buildMeshes(frameCount: urls.count, sizes: fullSizes,
+                                              matches: matches, fScale: fs,
+                                              projected: projPts, fdStep: fdStep)
+                Self.diag("STAGE mesh: \(meshes.count)/\(urls.count) frames locally refined from \(matches.count) matches")
+            }
+        }
+
         let isCPUCompose: Bool = { if case .cpu = compositor.compute { return true }; return false }()
         let mapStep = isCPUCompose ? 8 : 1
         let loadMap: (Int) -> OutOfCoreCompositor.WarpMap? = { idx in
-            guard let m = try? CVBackend.buildWarpMaps(cameras: [fullCameras[idx]], sizes: [fullSizes[idx]],
+            guard var m = try? CVBackend.buildWarpMaps(cameras: [fullCameras[idx]], sizes: [fullSizes[idx]],
                                                        projection: proj, scale: finalScale / Double(mapStep)).first,
                   m.valid else { return nil }
+            // Bake the frame's local alignment mesh into its map: the map yields a
+            // source coordinate per canvas pixel; the mesh nudges it (src + D(src)).
+            if let mesh = meshes[idx] { mesh.apply(xmap: &m.xmap, ymap: &m.ymap) }
             return (m.xmap, m.ymap, m.mapW, m.mapH,
                     m.cornerX * mapStep - minX, m.cornerY * mapStep - minY, mapStep)
         }

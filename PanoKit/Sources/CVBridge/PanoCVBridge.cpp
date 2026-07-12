@@ -47,6 +47,15 @@ void pano_cv_free_seam_masks(pano_seam_mask_t *masks, int32_t count) {
     (void)masks; (void)count;
 }
 
+pano_status_t pano_cv_warp_points(const pano_camera_t *cameras, int32_t camera_count,
+                                  pano_projection_t projection, double scale,
+                                  const int32_t *frame_idx, float *pts,
+                                  int32_t point_count) {
+    (void)cameras; (void)camera_count; (void)projection; (void)scale;
+    (void)frame_idx; (void)pts; (void)point_count;
+    return PANO_ERR_NOT_IMPLEMENTED;
+}
+
 pano_status_t pano_cv_group(const pano_image_t *images, int32_t image_count,
                             pano_camera_model_t model, float match_conf,
                             int32_t *out_labels, int32_t *out_count) {
@@ -197,10 +206,27 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
         // surfaces), and the component cut discarded the entire cluster.
         struct SavedEdge { int a; int b; float conf; int inliers; cv::Mat H; };  // H maps a→b
         std::vector<SavedEdge> savedEdges;
+        // Inlier correspondences for local mesh warping: harvested NOW (pairwise
+        // still carries per-match keypoints + inlier masks in original indexing;
+        // leaveBiggestComponent destroys both). ~300/pair keeps the export small.
+        std::vector<pano_match_pt_t> matchPts;
         for (const auto &m : pairwise) {
             if (m.src_img_idx < 0 || m.dst_img_idx < 0 || m.H.empty() || m.num_inliers <= 0) continue;
             savedEdges.push_back({ m.src_img_idx, m.dst_img_idx, (float)m.confidence,
                                    m.num_inliers, m.H.clone() });
+            if (m.confidence < 0.4) continue;
+            const auto &fs = features[m.src_img_idx].keypoints;
+            const auto &fd = features[m.dst_img_idx].keypoints;
+            int taken = 0;
+            for (size_t t = 0; t < m.matches.size() && taken < 300; ++t) {
+                if (t < m.inliers_mask.size() && !m.inliers_mask[(int)t]) continue;
+                const cv::DMatch &dm = m.matches[t];
+                if (dm.queryIdx < 0 || dm.trainIdx < 0 ||
+                    dm.queryIdx >= (int)fs.size() || dm.trainIdx >= (int)fd.size()) continue;
+                const cv::Point2f &ps = fs[dm.queryIdx].pt, &pd = fd[dm.trainIdx].pt;
+                matchPts.push_back({ m.src_img_idx, m.dst_img_idx, ps.x, ps.y, pd.x, pd.y });
+                ++taken;
+            }
         }
         // Keep the ORIGINAL features (leaveBiggestComponent reindexes the vector):
         // the unmasked re-match rescue in step 6.5 needs the dropped frames'
@@ -509,6 +535,14 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
         out_result->image_count = n;
         out_result->pano_count = 1;
         out_result->warped_image_scale = medianFocal;
+        if (!matchPts.empty()) {
+            auto *mp = (pano_match_pt_t *)malloc(sizeof(pano_match_pt_t) * matchPts.size());
+            if (mp) {
+                memcpy(mp, matchPts.data(), sizeof(pano_match_pt_t) * matchPts.size());
+                out_result->matches = mp;
+                out_result->match_count = (int32_t)matchPts.size();
+            }
+        }
         return PANO_OK;
     } catch (const cv::Exception &) {
         free(cams);
@@ -782,19 +816,13 @@ pano_status_t pano_cv_find_seams(const pano_image_t *images, int32_t count,
         }
         if (origIdx.size() < 2) return PANO_OK;   // nothing to seam
 
-        // GraphCutSeamFinder COST_COLOR_GRAD minimizes photometric + gradient
-        // disagreement along the cut, so seams route through featureless regions
-        // and object boundaries instead of slicing textured content (a DP seam
-        // through wood-floor planks broke every plank line along the cut — the
-        // field-reported "diagonal lines"). DP remains the fallback if graph-cut
-        // fails (it allocates per-pair overlap graphs and can throw on huge sets).
-        try {
-            Ptr<SeamFinder> finder = makePtr<GraphCutSeamFinder>(GraphCutSeamFinderBase::COST_COLOR_GRAD);
-            finder->find(warpedF, corners, masks);
-        } catch (...) {
-            Ptr<SeamFinder> finder = makePtr<DpSeamFinder>(DpSeamFinder::COLOR_GRAD);
-            finder->find(warpedF, corners, masks);
-        }
+        // DpSeamFinder COLOR_GRAD: routes seams around content disagreement in
+        // seconds. (GraphCut COST_COLOR_GRAD was tried and cut marginally better
+        // paths, but cost ~45 MINUTES on a 9-frame 1k-px seam canvas — and now
+        // that local mesh warping aligns the content itself, a DP cut through
+        // texture is invisible: there is nothing misaligned left to reveal it.)
+        Ptr<SeamFinder> finder = makePtr<DpSeamFinder>(DpSeamFinder::COLOR_GRAD);
+        finder->find(warpedF, corners, masks);
 
         for (size_t k = 0; k < origIdx.size(); ++k) {
             Mat m = masks[k].getMat(ACCESS_READ).clone();
@@ -827,6 +855,47 @@ void pano_cv_free_seam_masks(pano_seam_mask_t *masks, int32_t count) {
     for (int i = 0; i < count; ++i) {
         free(masks[i].mask);
         masks[i].mask = nullptr;
+    }
+}
+
+pano_status_t pano_cv_warp_points(const pano_camera_t *cameras, int32_t camera_count,
+                                  pano_projection_t projection, double scale,
+                                  const int32_t *frame_idx, float *pts,
+                                  int32_t point_count) {
+    using namespace cv::detail;
+    if (!cameras || !frame_idx || !pts || camera_count <= 0 || point_count <= 0 || scale <= 0)
+        return PANO_ERR_INVALID_INPUT;
+    try {
+        const float s = (float)scale;
+        Ptr<RotationWarper> warper;
+        switch (projection) {
+            case PANO_PROJECTION_CYLINDRICAL: warper = makePtr<CylindricalWarper>(s); break;
+            case PANO_PROJECTION_PLANAR:      warper = makePtr<PlaneWarper>(s);       break;
+            case PANO_PROJECTION_SPHERICAL:
+            default:                          warper = makePtr<SphericalWarper>(s);   break;
+        }
+        std::vector<Mat> Ks(camera_count), Rs(camera_count);
+        for (int i = 0; i < camera_count; ++i) {
+            const pano_camera_t &c = cameras[i];
+            Mat K = Mat::eye(3, 3, CV_32F);
+            K.at<float>(0, 0) = (float)c.focal;
+            K.at<float>(1, 1) = (float)(c.focal * (c.aspect > 0 ? c.aspect : 1.0));
+            K.at<float>(0, 2) = (float)c.ppx;
+            K.at<float>(1, 2) = (float)c.ppy;
+            Mat R(3, 3, CV_32F);
+            for (int r = 0; r < 3; ++r)
+                for (int col = 0; col < 3; ++col) R.at<float>(r, col) = (float)c.R[r * 3 + col];
+            Ks[i] = K; Rs[i] = R;
+        }
+        for (int k = 0; k < point_count; ++k) {
+            int f = frame_idx[k];
+            if (f < 0 || f >= camera_count) return PANO_ERR_INVALID_INPUT;
+            cv::Point2f out = warper->warpPoint(cv::Point2f(pts[k * 2], pts[k * 2 + 1]), Ks[f], Rs[f]);
+            pts[k * 2] = out.x; pts[k * 2 + 1] = out.y;
+        }
+        return PANO_OK;
+    } catch (...) {
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
     }
 }
 
