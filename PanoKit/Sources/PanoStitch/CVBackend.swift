@@ -99,10 +99,26 @@ enum CVBackend {
             mask = m
         }
 
+        // Raw directions go to the bridge as CORROBORATION only: they reinforce or
+        // veto sparse feature edges during rescue, never place a frame alone.
+        var dirFloats: [Float]?
+        if let dirs = directions, dirs.count == n {
+            var f = [Float](repeating: 0, count: n * 3)
+            for i in 0..<n { f[i * 3] = dirs[i].x; f[i * 3 + 1] = dirs[i].y; f[i * 3 + 2] = dirs[i].z }
+            dirFloats = f
+        }
         var result = pano_registration_t()
+        func callRegister(_ maskPtr: UnsafePointer<UInt8>?) -> pano_status_t {
+            if let dirFloats {
+                return dirFloats.withUnsafeBufferPointer {
+                    pano_cv_register(&cImages, Int32(n), model, matchConf, maskPtr, focalPriorPx, $0.baseAddress, &result)
+                }
+            }
+            return pano_cv_register(&cImages, Int32(n), model, matchConf, maskPtr, focalPriorPx, nil, &result)
+        }
         let status: pano_status_t = mask.map { mk in
-            mk.withUnsafeBufferPointer { pano_cv_register(&cImages, Int32(n), model, matchConf, $0.baseAddress, focalPriorPx, &result) }
-        } ?? pano_cv_register(&cImages, Int32(n), model, matchConf, nil, focalPriorPx, &result)
+            mk.withUnsafeBufferPointer { callRegister($0.baseAddress) }
+        } ?? callRegister(nil)
         guard status == PANO_OK, let camPtr = result.cameras else { throw panoError(for: status) }
         defer { pano_cv_free(camPtr) }
 
@@ -222,6 +238,52 @@ enum CVBackend {
 
     /// A small `grid`×`grid` RGB gain map per image (OpenCV BlocksChannelsCompensator),
     /// in source space — matches local tone/vignette so a single-source blend leaves no
+    /// One frame's seam-ownership mask on the seam-scale canvas (pre-blurred).
+    struct SeamMask {
+        let bytes: [UInt8]
+        let width: Int, height: Int
+        let x: Int, y: Int
+    }
+
+    /// Content-aware seams via the bridge (DpSeamFinder). `scale` is the SEAM-canvas
+    /// warper scale — coordinates relate to any other canvas of the same cameras by
+    /// a pure scale ratio. Returns nil per frame when no mask was produced.
+    static func findSeams(cgImages: [CGImage], cameras: [CVCamera],
+                          projection: pano_projection_t, scale: Double) -> [SeamMask?] {
+        let n = cgImages.count
+        var result = [SeamMask?](repeating: nil, count: n)
+        guard n == cameras.count, n > 1, scale > 0 else { return result }
+        var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
+        defer { buffers.forEach { free($0.ptr) } }
+        for cg in cgImages {
+            guard let b = try? Self.topLeftRGBA(from: cg) else { return result }
+            buffers.append(b)
+        }
+        var cImages = buffers.map { b in
+            pano_image_t(data: b.ptr.assumingMemoryBound(to: UInt8.self),
+                         width: Int32(b.w), height: Int32(b.h),
+                         components: 4, bytes_per_component: 1, row_stride: b.stride)
+        }
+        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: n)
+        for i in 0..<n {
+            cCams[i].focal = cameras[i].focal; cCams[i].aspect = cameras[i].aspect
+            cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
+            cCams[i].valid = cameras[i].valid ? 1 : 0
+            setRowMajor(&cCams[i].R, cameras[i].R)
+        }
+        var masks = [pano_seam_mask_t](repeating: pano_seam_mask_t(), count: n)
+        guard pano_cv_find_seams(&cImages, Int32(n), &cCams, projection, scale, &masks) == PANO_OK else { return result }
+        defer { pano_cv_free_seam_masks(&masks, Int32(n)) }
+        for i in 0..<n {
+            guard let p = masks[i].mask, masks[i].width > 0, masks[i].height > 0 else { continue }
+            let count = Int(masks[i].width) * Int(masks[i].height)
+            result[i] = SeamMask(bytes: [UInt8](UnsafeBufferPointer(start: p, count: count)),
+                                 width: Int(masks[i].width), height: Int(masks[i].height),
+                                 x: Int(masks[i].x), y: Int(masks[i].y))
+        }
+        return result
+    }
+
     /// seam. Returns one flat `[Float]` per image (grid*grid*3, RGB row-major), all-1 on
     /// failure. Apply by sampling the map (bilinear) over the source before warping.
     static func exposureGainMaps(cgImages: [CGImage], cameras: [CVCamera],

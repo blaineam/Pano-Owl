@@ -2,6 +2,14 @@ import Foundation
 @preconcurrency import Metal
 import simd
 
+/// Layout matches `SeamParams` in Shaders.metal.
+public struct SeamParams {
+    public var offset: SIMD2<Float>
+    public var ratio: Float
+    public var _pad: Float = 0
+    public init(offset: SIMD2<Float>, ratio: Float) { self.offset = offset; self.ratio = ratio }
+}
+
 /// Layout matches `WarpMapParams` in Shaders.metal.
 public struct WarpMapParams {
     public var tileOrigin: SIMD2<Int32>

@@ -96,12 +96,18 @@ const char *pano_cv_backend(void);
 /// focal before bundle adjustment, which keeps the solve from diverging when repetitive
 /// texture yields a few bad homographies (otherwise the estimated focal can explode into a
 /// multi-gigapixel canvas). Pass 0 to estimate focal purely from the homographies.
+/// `directions` (nullable): 3 floats per image — the capture-time look direction of
+/// each frame (any consistent world frame). NEVER used to place a frame on its own;
+/// it only REINFORCES sparse feature matches during rescue: a weak edge whose implied
+/// relative angle agrees with the AR relative angle attaches at a relaxed threshold,
+/// and one that contradicts it strongly is rejected.
 pano_status_t pano_cv_register(const pano_image_t *images,
                                int32_t image_count,
                                pano_camera_model_t model,
                                float match_conf,
                                const uint8_t *match_mask,
                                double focal_prior,
+                               const float *directions,
                                pano_registration_t *out_result);
 
 /// Group images into separate panoramas via connected components of the feature
@@ -112,14 +118,6 @@ pano_status_t pano_cv_group(const pano_image_t *images, int32_t image_count,
                             pano_camera_model_t model, float match_conf,
                             int32_t *out_labels, int32_t *out_count);
 
-/// Estimate seam masks for an already-registered, warped image set. `masks_out`
-/// receives `image_count` 8-bit single-channel buffers (caller frees each, then
-/// the array, via pano_cv_free()).
-pano_status_t pano_cv_find_seams(const pano_image_t *warped_images,
-                                 const int32_t *corner_x,
-                                 const int32_t *corner_y,
-                                 int32_t image_count,
-                                 uint8_t ***masks_out);
 
 /// Per-image projection warp map: for every pixel of the image's warped tile
 /// (in pano space) it gives the source coordinate to sample. OpenCV's projection
@@ -184,6 +182,29 @@ pano_status_t pano_cv_exposure_gain_maps(const pano_image_t *images, int32_t cou
                                          const pano_camera_t *cameras,
                                          pano_projection_t projection, double scale,
                                          int32_t grid_w, int32_t grid_h, float *out_maps);
+
+/// One frame's seam-ownership mask on the seam-scale canvas: 255 = this frame
+/// owns the pixel, 0 = another frame does. Pre-blurred so upsampling yields a
+/// feathered transition. `mask` is NULL for frames with no valid camera.
+typedef struct {
+    uint8_t *mask;          /* width*height bytes; free via pano_cv_free_seam_masks */
+    int32_t x, y;           /* top-left on the seam-scale canvas (warper coords)   */
+    int32_t width, height;
+} pano_seam_mask_t;
+
+/// Content-aware seam estimation (OpenCV DpSeamFinder COLOR_GRAD): warps each
+/// valid frame onto the canvas at `scale` (pass a SMALL scale — e.g. sized so
+/// the canvas long side ≈ 1k px; seam-canvas coords relate to any other canvas
+/// scale of the same cameras by a pure ratio), finds seams that route around
+/// content disagreement (parallax), and returns one pre-blurred ownership mask
+/// per frame. `out_masks` is a caller-allocated array of `count` entries.
+pano_status_t pano_cv_find_seams(const pano_image_t *images, int32_t count,
+                                 const pano_camera_t *cameras,
+                                 pano_projection_t projection, double scale,
+                                 pano_seam_mask_t *out_masks);
+
+/// Free the mask buffers filled by pano_cv_find_seams.
+void pano_cv_free_seam_masks(pano_seam_mask_t *masks, int32_t count);
 
 /// Free any buffer returned by the bridge.
 void pano_cv_free(void *ptr);

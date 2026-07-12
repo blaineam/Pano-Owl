@@ -201,13 +201,10 @@ public struct Stitcher: Sendable {
                                              matchConf: request.options.matchConfidence,
                                              directions: request.sourceDirections,
                                              focalPriorPx: Self.exifFocalPriorPx(urls: urls, regCGs: regCGs))
-            // Guided captures know where every frame pointed — place frames that
-            // feature matching couldn't connect (featureless walls/ceilings) from
-            // their capture directions instead of dropping them from the pano.
-            if let dirs = request.sourceDirections {
-                let placed = Self.placeUnmatchedByCapturePose(reg: &reg, directions: dirs, regCGs: regCGs)
-                if placed > 0 { Self.diag("STAGE pose-placed: \(placed) frames via capture directions") }
-            }
+            // Capture directions are corroboration only (see pano_cv_register): they
+            // reinforce sparse feature edges during rescue but NEVER place a frame on
+            // their own — a frame with no usable feature support stays out rather
+            // than risk an AR-drift misplacement smearing good content.
             homographies = reg.homographies; validMask = reg.valid; registration = reg
         }
         let usedIdx = (0..<regCGs.count).filter { validMask[$0] }
@@ -356,6 +353,7 @@ public struct Stitcher: Sendable {
                                                    exposureLayers: usedLayers,
                                                    heading: request.geoTag.headingDegrees,
                                                    cameras: usedIdx.map { reg.cameras[$0] },
+                                                   regCGs: usedIdx.map { regCGs[$0] },
                                                    fullSizes: fullSizes, fScale: fScales.first ?? 1,
                                                    projection: request.options.projection,
                                                    rawScale: reg.warpedImageScale, deghost: request.options.deghost,
@@ -538,7 +536,8 @@ public struct Stitcher: Sendable {
 
     private func composeProjection(ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
                                    urls: [URL], exposureLayers: [[URL]]? = nil, heading: Double? = nil,
-                                   cameras: [CVBackend.CVCamera], fullSizes: [(w: Int, h: Int)],
+                                   cameras: [CVBackend.CVCamera], regCGs: [CGImage] = [],
+                                   fullSizes: [(w: Int, h: Int)],
                                    fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
                                    gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
                                    bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
@@ -606,10 +605,34 @@ public struct Stitcher: Sendable {
         let inMemP = compositor.inMemory
         Self.diag("STAGE compose-projection: canvas=\(canvasW)x\(canvasH) biggestFootprintMP=\(biggestFpP / 1_000_000) inMemory=\(inMemP) avail=\(Self.availMB())MB")
 
+        // Content-aware seams (deghost only): computed at a small canvas scale with the
+        // REG-scale images + cameras — warper canvas coordinates depend only on the
+        // warper scale, so seam coords map onto the full canvas by a pure ratio. The
+        // seam finder routes boundaries around content disagreement, so parallax-
+        // misaligned close objects come from ONE frame instead of double-exposing.
+        var seams = [OutOfCoreCompositor.SeamInfo?](repeating: nil, count: urls.count)
+        if deghost, b.valid.count > 1, regCGs.count == urls.count {
+            let seamS = scale * 1024.0 / Double(max(canvasW, canvasH))
+            let ratio = Float(seamS / scale)
+            let masks = CVBackend.findSeams(cgImages: regCGs, cameras: cameras,
+                                            projection: proj, scale: seamS)
+            var found = 0
+            for i in 0..<urls.count {
+                guard let m = masks[i] else { continue }
+                seams[i] = OutOfCoreCompositor.SeamInfo(
+                    bytes: m.bytes, width: m.width, height: m.height,
+                    base: SIMD2(Float(minX), Float(minY)) * ratio - SIMD2(Float(m.x), Float(m.y)),
+                    ratio: ratio)
+                found += 1
+            }
+            Self.diag("STAGE seams: \(found)/\(urls.count) masks at scale \(String(format: "%.1f", seamS)) (ratio \(String(format: "%.4f", ratio)))")
+        }
+
         // Each source warps directly into the output tiles it overlaps (no scratch).
         let jobs = b.valid.enumerated().map { (n, i) in
             OutOfCoreCompositor.WarpJob(footprint: rects[n], index: i, srcW: fullSizes[i].w, srcH: fullSizes[i].h,
-                                        feather: feather, weightExponent: exponent, hInv: nil, canvasRefOrigin: SIMD2(0, 0))
+                                        feather: feather, weightExponent: exponent, hInv: nil, canvasRefOrigin: SIMD2(0, 0),
+                                        seam: seams[i])
         }
         let finalScale = scale
         let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
@@ -811,133 +834,6 @@ public struct Stitcher: Sendable {
         guard !focals.isEmpty else { return 0 }
         focals.sort()
         return focals[focals.count / 2]
-    }
-
-    /// Capture-pose fallback: place frames feature matching couldn't connect.
-    /// A guided capture KNOWS where each frame pointed (its AR direction), so a
-    /// frame aimed at a featureless wall — zero usable matches, dropped whole by
-    /// registration's biggest-component cut — can still join the pano: Kabsch-align
-    /// the solved cameras' optical axes to their capture directions, then
-    /// synthesize a camera for each unplaced frame from its own direction, with
-    /// roll leveled against the solved up axis (matching waveCorrect). Feature
-    /// placements always win; this only fills frames that would otherwise vanish.
-    /// Returns how many frames were placed.
-    static func placeUnmatchedByCapturePose(reg: inout CVBackend.Registration,
-                                            directions: [SIMD3<Float>],
-                                            regCGs: [CGImage]) -> Int {
-        let n = regCGs.count
-        guard reg.hasCameraGeometry, directions.count == n else { return 0 }
-        let validIdx = (0..<n).filter { reg.valid[$0] && reg.cameras[$0].valid && reg.cameras[$0].R.count == 9 }
-        let missing = (0..<n).filter { !(reg.valid[$0] && reg.cameras[$0].valid) }
-        guard !missing.isEmpty, validIdx.count >= 2 else { return 0 }
-
-        // Kabsch: rotation A minimizing Σ|s_i − A·a_i|² over the unit-direction
-        // pairs (a = capture direction, s = solved optical axis = R's 3rd column).
-        var M = simd_double3x3(diagonal: SIMD3(0, 0, 0))
-        for i in validIdx {
-            let R = reg.cameras[i].R
-            let s = simd_normalize(SIMD3(R[2], R[5], R[8]))
-            let d = directions[i]
-            let a3 = SIMD3(Double(d.x), Double(d.y), Double(d.z))
-            guard simd_length(a3) > 1e-9 else { continue }
-            let a = simd_normalize(a3)
-            M += simd_double3x3(columns: (s * a.x, s * a.y, s * a.z))   // += s·aᵀ
-        }
-        guard let A = Self.kabschRotation(M) else { return 0 }
-
-        // Trust gate: if the aligned capture directions can't reproduce the SOLVED
-        // cameras' axes, the direction data itself is bad (AR drift, wrong frame
-        // mapping) — placing frames from it would smear misprojected content over
-        // good pixels, which is worse than the hole. Require a small RMS residual.
-        var residualSq = 0.0
-        for i in validIdx {
-            let R = reg.cameras[i].R
-            let s = simd_normalize(SIMD3(R[2], R[5], R[8]))
-            let d = directions[i]
-            let a3 = SIMD3(Double(d.x), Double(d.y), Double(d.z))
-            guard simd_length(a3) > 1e-9 else { continue }
-            let err = acos(max(-1, min(1, simd_dot(s, A * simd_normalize(a3)))))
-            residualSq += err * err
-        }
-        let rmsDeg = (residualSq / Double(validIdx.count)).squareRoot() * 180 / .pi
-        guard rmsDeg < 6.0 else {
-            Self.diag("pose-place skipped: direction/solve RMS \(String(format: "%.1f", rmsDeg))° (untrusted)")
-            return 0
-        }
-
-        // Solved-space up: average of the valid cameras' y columns, so synthesized
-        // roll matches the wave-corrected leveling (and its sign convention).
-        var upSum = SIMD3<Double>.zero
-        for i in validIdx { let R = reg.cameras[i].R; upSum += SIMD3(R[1], R[4], R[7]) }
-        guard simd_length(upSum) > 1e-9 else { return 0 }
-        let globalUp = simd_normalize(upSum)
-
-        let focals = validIdx.map { reg.cameras[$0].focal }.sorted()
-        let focal = focals[focals.count / 2]
-        // Reference camera for the planar-path homography (image → reference =
-        // the registration chain's root, i.e. the first valid frame).
-        let refI = validIdx[0]
-        let refCam = reg.cameras[refI]
-        let Rref = simd_double3x3(rows: [SIMD3(refCam.R[0], refCam.R[1], refCam.R[2]),
-                                         SIMD3(refCam.R[3], refCam.R[4], refCam.R[5]),
-                                         SIMD3(refCam.R[6], refCam.R[7], refCam.R[8])])
-        let Kref = simd_double3x3(rows: [SIMD3(refCam.focal, 0, refCam.ppx),
-                                         SIMD3(0, refCam.focal * refCam.aspect, refCam.ppy),
-                                         SIMD3(0, 0, 1)])
-
-        var placed = 0
-        for j in missing {
-            let d = directions[j]
-            let a3 = SIMD3(Double(d.x), Double(d.y), Double(d.z))
-            guard simd_length(a3) > 1e-9 else { continue }
-            let t = simd_normalize(A * simd_normalize(a3))          // target optical axis
-            var y = globalUp - simd_dot(globalUp, t) * t            // de-projected up
-            guard simd_length(y) > 1e-6 else { continue }           // pole-aligned: degenerate roll
-            y = simd_normalize(y)
-            let x = simd_normalize(simd_cross(y, t))                // right-handed: x = y × z
-            let w = Double(regCGs[j].width), h = Double(regCGs[j].height)
-            let Rj = simd_double3x3(columns: (x, y, t))
-            reg.cameras[j] = CVBackend.CVCamera(focal: focal, aspect: 1,
-                                                ppx: w * 0.5, ppy: h * 0.5,
-                                                R: [Rj[0][0], Rj[1][0], Rj[2][0],
-                                                    Rj[0][1], Rj[1][1], Rj[2][1],
-                                                    Rj[0][2], Rj[1][2], Rj[2][2]],
-                                                valid: true)
-            // Planar-path homography for a rotation-only camera:
-            // x_ref = K_ref · R_refᵀ · R_j · K_j⁻¹ · x_j.
-            let Kj = simd_double3x3(rows: [SIMD3(focal, 0, w * 0.5),
-                                           SIMD3(0, focal, h * 0.5),
-                                           SIMD3(0, 0, 1)])
-            let Hd = Kref * Rref.transpose * Rj * Kj.inverse
-            reg.homographies[j] = simd_float3x3(columns: (SIMD3<Float>(Float(Hd[0][0]), Float(Hd[0][1]), Float(Hd[0][2])),
-                                                          SIMD3<Float>(Float(Hd[1][0]), Float(Hd[1][1]), Float(Hd[1][2])),
-                                                          SIMD3<Float>(Float(Hd[2][0]), Float(Hd[2][1]), Float(Hd[2][2]))))
-            reg.valid[j] = true
-            placed += 1
-        }
-        return placed
-    }
-
-    /// Nearest rotation to M (Kabsch/orthogonal Procrustes): M = UΣVᵀ →
-    /// A = U·diag(1,1,det(UVᵀ))·Vᵀ. 3×3 SVD via LAPACK.
-    private static func kabschRotation(_ M: simd_double3x3) -> simd_double3x3? {
-        var a = [Double](repeating: 0, count: 9)
-        for c in 0..<3 { for r in 0..<3 { a[c * 3 + r] = M[c][r] } }   // column-major for LAPACK
-        var m = __CLPK_integer(3), nn = __CLPK_integer(3), lda = __CLPK_integer(3)
-        var s = [Double](repeating: 0, count: 3)
-        var u = [Double](repeating: 0, count: 9), vt = [Double](repeating: 0, count: 9)
-        var ldu = __CLPK_integer(3), ldvt = __CLPK_integer(3)
-        var work = [Double](repeating: 0, count: 64), lwork = __CLPK_integer(64), info = __CLPK_integer(0)
-        var jobu = Int8(UnicodeScalar("A").value), jobvt = Int8(UnicodeScalar("A").value)
-        dgesvd_(&jobu, &jobvt, &m, &nn, &a, &lda, &s, &u, &ldu, &vt, &ldvt, &work, &lwork, &info)
-        guard info == 0 else { return nil }
-        func mat(_ x: [Double]) -> simd_double3x3 {
-            simd_double3x3(columns: (SIMD3(x[0], x[1], x[2]), SIMD3(x[3], x[4], x[5]), SIMD3(x[6], x[7], x[8])))
-        }
-        let U = mat(u), Vt = mat(vt)
-        var A = U * Vt
-        if simd_determinant(A) < 0 { A = U * simd_double3x3(diagonal: SIMD3(1, 1, -1)) * Vt }
-        return A
     }
 
     static func maxViewAngle(_ cameras: [CVBackend.CVCamera]) -> Double {

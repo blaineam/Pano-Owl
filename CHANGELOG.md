@@ -6,6 +6,29 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Added
+- **Content-aware seam finding in the deghost compositor** (completes the
+  2.0 hybrid-design plan item): OpenCV DpSeamFinder (COLOR_GRAD) runs on a
+  ~1k-px seam canvas and routes blend boundaries AROUND content disagreement;
+  a new `apply_seam_ownership` stage (Metal + CPU mirror, parity pinned)
+  multiplies each frame's centrality weight by its pre-blurred ownership mask
+  before the band split, so parallax-misaligned close objects come from ONE
+  frame. Field-verified: the barstool/dining-chair double exposure is gone.
+
+### Changed
+- **Capture directions are corroboration, never placement** (design decision):
+  the pose-placement fallback is removed — no frame is ever positioned from AR
+  data alone. Directions now only reinforce sparse feature edges in the rescue
+  pass (relative-angle agreement within 8° attaches at the relaxed threshold;
+  contradiction beyond 25° vetoes; absent directions require strong standalone
+  consensus) — and drifted AR frames can't fake agreement because relative
+  angles need no global alignment. Frames with no usable feature support stay
+  out of the stitch. To recover coverage with feature evidence instead,
+  unplaced frames are re-detected at 4× ORB density (10k features) and
+  re-matched mask-free — field set 2's isolated pair strengthened from
+  11 inliers/0.75 conf to 26/1.15 internally, confirming the island truly
+  shares only featureless wall with the rest (correctly excluded).
+
 ### Fixed
 - **Round 2 of the field-report fixes (2026-07-12):**
   - *Guide transient (shift + late snap-back):* the post-capture re-anchor is

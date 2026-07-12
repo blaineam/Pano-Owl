@@ -26,17 +26,25 @@ const char *pano_cv_backend(void) { return "stub (no OpenCV linked)"; }
 pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                                pano_camera_model_t model, float match_conf,
                                const uint8_t *match_mask, double focal_prior,
+                               const float *directions,
                                pano_registration_t *out_result) {
     (void)images; (void)image_count; (void)model; (void)match_conf; (void)match_mask; (void)focal_prior;
+    (void)directions;
     if (out_result) { memset(out_result, 0, sizeof(*out_result)); }
     return PANO_ERR_NOT_IMPLEMENTED;
 }
 
-pano_status_t pano_cv_find_seams(const pano_image_t *warped_images, const int32_t *cx,
-                                 const int32_t *cy, int32_t image_count, uint8_t ***masks_out) {
-    (void)warped_images; (void)cx; (void)cy; (void)image_count;
-    if (masks_out) *masks_out = nullptr;
+pano_status_t pano_cv_find_seams(const pano_image_t *images, int32_t count,
+                                 const pano_camera_t *cameras,
+                                 pano_projection_t projection, double scale,
+                                 pano_seam_mask_t *out_masks) {
+    (void)images; (void)cameras; (void)projection; (void)scale;
+    if (out_masks && count > 0) memset(out_masks, 0, sizeof(pano_seam_mask_t) * (size_t)count);
     return PANO_ERR_NOT_IMPLEMENTED;
+}
+
+void pano_cv_free_seam_masks(pano_seam_mask_t *masks, int32_t count) {
+    (void)masks; (void)count;
 }
 
 pano_status_t pano_cv_group(const pano_image_t *images, int32_t image_count,
@@ -87,6 +95,7 @@ void pano_cv_free(void *ptr) { std::free(ptr); }
 #include <opencv2/stitching/detail/camera.hpp>
 #include <opencv2/stitching/detail/warpers.hpp>
 #include <opencv2/stitching/detail/exposure_compensate.hpp>
+#include <opencv2/stitching/detail/seam_finders.hpp>
 #include <opencv2/core/ocl.hpp>
 #include <cmath>
 #include <vector>
@@ -136,6 +145,7 @@ const char *pano_cv_backend(void) {
 pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                                pano_camera_model_t model, float match_conf,
                                const uint8_t *match_mask, double focal_prior,
+                               const float *directions,
                                pano_registration_t *out_result) {
     using namespace cv::detail;
     if (!out_result || !images || image_count <= 0) return PANO_ERR_INVALID_INPUT;
@@ -330,14 +340,41 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                 for (int i = 0; i < 9; ++i) r.at<double>(i / 3, i % 3) = m[i];
                 return r;
             };
+            // Capture-direction corroboration for a candidate edge: compare the
+            // feature-implied relative angle between the two optical axes with the
+            // AR-recorded relative angle. Relative angles need no global alignment,
+            // so a drifted AR world frame can't fake agreement. Directions NEVER
+            // place a frame on their own — they only reinforce or veto sparse
+            // feature evidence (per design: AR is a guide, features are the proof).
+            enum class DirVerdict { unavailable, agrees, contradicts, neutral };
+            auto directionVerdict = [&](int d, int p, const Mat &Rd) -> DirVerdict {
+                if (!directions || !haveCameras) return DirVerdict::unavailable;
+                const float *ad = directions + 3 * d, *ap = directions + 3 * p;
+                double la = std::sqrt((double)ad[0]*ad[0] + ad[1]*ad[1] + ad[2]*ad[2]);
+                double lp = std::sqrt((double)ap[0]*ap[0] + ap[1]*ap[1] + ap[2]*ap[2]);
+                if (la < 1e-6 || lp < 1e-6) return DirVerdict::unavailable;
+                double cosAR = ((double)ad[0]*ap[0] + ad[1]*ap[1] + ad[2]*ap[2]) / (la * lp);
+                double angAR = std::acos(std::max(-1.0, std::min(1.0, cosAR)));
+                // Feature-implied: optical axes are the R matrices' third columns.
+                double zd[3] = { Rd.at<double>(0,2), Rd.at<double>(1,2), Rd.at<double>(2,2) };
+                const double *Rp = cams[p].R;
+                double zp[3] = { Rp[2], Rp[5], Rp[8] };
+                double cosF = zd[0]*zp[0] + zd[1]*zp[1] + zd[2]*zp[2];
+                double angF = std::acos(std::max(-1.0, std::min(1.0, cosF)));
+                double diffDeg = std::abs(angF - angAR) * 180.0 / CV_PI;
+                if (diffDeg < 8.0)  return DirVerdict::agrees;
+                if (diffDeg > 25.0) return DirVerdict::contradicts;
+                return DirVerdict::neutral;
+            };
             // Edge quality tiers: a healthy match (≥12 inliers) attaches at the relaxed
-            // rescue confidence; a sparse match (8–11 inliers — typical when a frame
-            // overlaps mostly blank wall) attaches only with STRONG consensus. The
-            // hard 12-inlier floor silently lost the rightmost frames of a real room
-            // capture whose only overlap was low-texture wall (conf ~0.75, 8 inliers).
+            // rescue confidence. A sparse match (8–11 inliers — typical when a frame
+            // overlaps mostly blank wall) needs STRONG consensus on its own, or the
+            // relaxed threshold when the capture directions corroborate it; direction
+            // contradiction vetoes sparse edges outright (verdict computed later,
+            // once the candidate rotation exists — see the attach loop).
             auto qualifies = [&](const SavedEdge &e) {
                 if (e.inliers >= 12) return e.conf >= rescueConf;
-                return e.inliers >= 8 && e.conf >= std::max(0.5f, conf);
+                return e.inliers >= 8 && e.conf >= (directions ? rescueConf : std::max(0.5f, conf));
             };
             auto attachFromSavedEdges = [&]() {
                 bool attachedAny = true;
@@ -370,16 +407,35 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                                               d, p, area / (w * h));
                             continue;
                         }
-                        cams[d].valid = 1; cams[d].pano_group = 0;
-                        writeRowMajor(matFromRowMajor(cams[p].H) * Hd2p, cams[d].H);
+                        Mat Rd;   // candidate rotation, needed for the direction verdict
+                        double fd = 0;
                         if (haveCameras) {
                             Mat K_p = Mat::eye(3, 3, CV_64F), K_d = Mat::eye(3, 3, CV_64F);
                             K_p.at<double>(0,0) = cams[p].focal; K_p.at<double>(1,1) = cams[p].focal * cams[p].aspect;
                             K_p.at<double>(0,2) = cams[p].ppx;   K_p.at<double>(1,2) = cams[p].ppy;
-                            const double fd = focal_prior > 0 ? focal_prior : cams[p].focal;
+                            fd = focal_prior > 0 ? focal_prior : cams[p].focal;
                             K_d.at<double>(0,0) = fd; K_d.at<double>(1,1) = fd;
                             K_d.at<double>(0,2) = w * 0.5; K_d.at<double>(1,2) = h * 0.5;
-                            writeRowMajor(matFromRowMajor(cams[p].R) * K_p.inv() * Hd2p * K_d, cams[d].R);
+                            Rd = matFromRowMajor(cams[p].R) * K_p.inv() * Hd2p * K_d;
+                        }
+                        // Sparse edges (8–11 inliers) attach on corroboration terms:
+                        // AR agreement → attach; contradiction → veto; no direction
+                        // data / neutral → only with strong standalone consensus.
+                        if (best->inliers < 12) {
+                            DirVerdict v = haveCameras ? directionVerdict(d, p, Rd) : DirVerdict::unavailable;
+                            const bool strongAlone = best->conf >= std::max(0.5f, conf);
+                            const bool ok = (v == DirVerdict::agrees) ||
+                                            (v != DirVerdict::contradicts && strongAlone);
+                            if (!ok) {
+                                if (diag) fprintf(stderr, "PANO_CV: rescue %d via %d rejected (sparse %d inliers, conf %.3f, dir verdict %d)\n",
+                                                  d, p, best->inliers, best->conf, (int)v);
+                                continue;
+                            }
+                        }
+                        cams[d].valid = 1; cams[d].pano_group = 0;
+                        writeRowMajor(matFromRowMajor(cams[p].H) * Hd2p, cams[d].H);
+                        if (haveCameras) {
+                            writeRowMajor(Rd, cams[d].R);
                             cams[d].focal = fd; cams[d].aspect = 1.0;
                             cams[d].ppx = w * 0.5; cams[d].ppy = h * 0.5;
                         }
@@ -391,16 +447,25 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
             };
             attachFromSavedEdges();
 
-            // Unmasked re-match: capture directions are a GUIDE, never a requirement.
-            // The angular match mask prunes pairs for speed, but when the recorded
-            // directions are wrong (AR anchor drift mid-session) it can exclude the
-            // very neighbours a frame overlaps — whole regions then vanish from the
-            // pano. Give every still-unplaced frame a second, mask-free chance
-            // against the whole set; features get the final say.
-            if (match_mask) {
+            // Unmasked, feature-dense re-match: capture directions are a GUIDE, never
+            // a requirement — when the angular mask (or sparse default features) left
+            // frames unplaced, give them a second chance on pure feature evidence:
+            // re-detect at 4× ORB density (low-texture walls usually HAVE features,
+            // just too few for the default budget) and match mask-free against the
+            // whole set. Features get the final say.
+            {
                 std::vector<int> unplaced;
                 for (int d = 0; d < n; ++d) if (!cams[d].valid) unplaced.push_back(d);
                 if (!unplaced.empty()) {
+                    Ptr<Feature2D> dense = ORB::create(10000);
+                    for (int d : unplaced) {
+                        Mat bgr = toBGR(images[d]);
+                        if (bgr.empty()) continue;
+                        ImageFeatures f;
+                        computeImageFeatures(dense, bgr, f);
+                        f.img_idx = d;
+                        featuresAll[d] = f;
+                    }
                     Mat mask2 = Mat::zeros(n, n, CV_8U);
                     for (int d : unplaced)
                         for (int j = 0; j < n; ++j)
@@ -454,13 +519,6 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
     }
 }
 
-pano_status_t pano_cv_find_seams(const pano_image_t *warped_images, const int32_t *cx,
-                                 const int32_t *cy, int32_t image_count, uint8_t ***masks_out) {
-    // Feather blending covers the MVP; graph-cut seam masks are a quality upgrade.
-    (void)warped_images; (void)cx; (void)cy; (void)image_count;
-    if (masks_out) *masks_out = nullptr;
-    return PANO_ERR_NOT_IMPLEMENTED;
-}
 
 pano_status_t pano_cv_build_warp_maps(const pano_camera_t *cameras, const int32_t *img_w,
                                       const int32_t *img_h, int32_t count,
@@ -673,6 +731,92 @@ pano_status_t pano_cv_exposure_gains(const pano_image_t *images, int32_t count,
         return PANO_OK;
     } catch (const cv::Exception &) {
         return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
+}
+
+pano_status_t pano_cv_find_seams(const pano_image_t *images, int32_t count,
+                                 const pano_camera_t *cameras,
+                                 pano_projection_t projection, double scale,
+                                 pano_seam_mask_t *out_masks) {
+    using namespace cv::detail;
+    if (!images || !cameras || !out_masks || count <= 0 || scale <= 0)
+        return PANO_ERR_INVALID_INPUT;
+    memset(out_masks, 0, sizeof(pano_seam_mask_t) * (size_t)count);
+    cv::ocl::setUseOpenCL(false);
+    try {
+        const float s = (float)scale;
+        Ptr<RotationWarper> warper;
+        switch (projection) {
+            case PANO_PROJECTION_CYLINDRICAL: warper = makePtr<CylindricalWarper>(s); break;
+            case PANO_PROJECTION_PLANAR:      warper = makePtr<PlaneWarper>(s);       break;
+            case PANO_PROJECTION_SPHERICAL:
+            default:                          warper = makePtr<SphericalWarper>(s);   break;
+        }
+        std::vector<Point> corners;
+        std::vector<UMat> warpedF;               // CV_32FC3 for the seam finder
+        std::vector<UMat> masks;                 // CV_8U, mutated in place by find()
+        std::vector<int> origIdx;
+        for (int i = 0; i < count; ++i) {
+            const pano_camera_t &c = cameras[i];
+            if (!c.valid) continue;
+            Mat bgr = toBGR(images[i]);
+            if (bgr.empty()) continue;
+            Mat K = Mat::eye(3, 3, CV_32F);
+            K.at<float>(0, 0) = (float)c.focal;
+            K.at<float>(1, 1) = (float)(c.focal * (c.aspect > 0 ? c.aspect : 1.0));
+            K.at<float>(0, 2) = (float)c.ppx;
+            K.at<float>(1, 2) = (float)c.ppy;
+            Mat R(3, 3, CV_32F);
+            for (int r = 0; r < 3; ++r)
+                for (int col = 0; col < 3; ++col) R.at<float>(r, col) = (float)c.R[r * 3 + col];
+            Mat warped, warpedMask;
+            Mat full(bgr.size(), CV_8U, Scalar::all(255));
+            Point corner = warper->warp(bgr, K, R, INTER_LINEAR, BORDER_REFLECT, warped);
+            warper->warp(full, K, R, INTER_NEAREST, BORDER_CONSTANT, warpedMask);
+            if (warped.empty() || warpedMask.empty()) continue;
+            Mat f; warped.convertTo(f, CV_32F);
+            corners.push_back(corner);
+            warpedF.push_back(f.getUMat(ACCESS_READ));
+            masks.push_back(warpedMask.getUMat(ACCESS_RW));
+            origIdx.push_back(i);
+        }
+        if (origIdx.size() < 2) return PANO_OK;   // nothing to seam
+
+        // DpSeamFinder COLOR_GRAD routes seams around content disagreement —
+        // exactly the parallax-misaligned close objects that double-expose when
+        // the blend crosses them. (GraphCut is marginally better and far slower;
+        // at ~1k-px canvases DP is indistinguishable in practice.)
+        Ptr<SeamFinder> finder = makePtr<DpSeamFinder>(DpSeamFinder::COLOR_GRAD);
+        finder->find(warpedF, corners, masks);
+
+        for (size_t k = 0; k < origIdx.size(); ++k) {
+            Mat m = masks[k].getMat(ACCESS_READ).clone();
+            if (m.empty()) continue;
+            // Pre-blur: bilinear upsampling of the blurred mask gives the blend a
+            // feathered ownership transition (the low band can still smooth any
+            // residual exposure step across the seam) instead of a hard cut.
+            int kk = std::max(3, ((std::max(m.cols, m.rows) / 100) | 1));
+            cv::blur(m, m, cv::Size(kk, kk));
+            pano_seam_mask_t &out = out_masks[origIdx[k]];
+            out.width = m.cols; out.height = m.rows;
+            out.x = corners[k].x; out.y = corners[k].y;
+            out.mask = (uint8_t *)malloc((size_t)m.cols * m.rows);
+            if (!out.mask) { pano_cv_free_seam_masks(out_masks, count); return PANO_ERR_OUT_OF_MEMORY; }
+            for (int r = 0; r < m.rows; ++r)
+                memcpy(out.mask + (size_t)r * m.cols, m.ptr<uint8_t>(r), (size_t)m.cols);
+        }
+        return PANO_OK;
+    } catch (...) {
+        pano_cv_free_seam_masks(out_masks, count);
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
+}
+
+void pano_cv_free_seam_masks(pano_seam_mask_t *masks, int32_t count) {
+    if (!masks) return;
+    for (int i = 0; i < count; ++i) {
+        free(masks[i].mask);
+        masks[i].mask = nullptr;
     }
 }
 
