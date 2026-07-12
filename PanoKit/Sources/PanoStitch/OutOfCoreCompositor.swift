@@ -115,7 +115,7 @@ struct OutOfCoreCompositor {
         struct MetalPipes {
             let ctx: MetalContext
             let clear, warpH, warpM, normalize: MTLComputePipelineState
-            let warpColorH, warpColorM, downsample, bandAcc, bandRes, seamApply: MTLComputePipelineState?
+            let warpColorH, warpColorM, downsample, bandAcc, bandRes: MTLComputePipelineState?
         }
         let pipes: MetalPipes?
         switch compute {
@@ -129,15 +129,22 @@ struct OutOfCoreCompositor {
                                warpColorM: multiBand ? try ctx.pipeline("warp_color_maps") : nil,
                                downsample: multiBand ? try ctx.pipeline("downsample_box") : nil,
                                bandAcc: multiBand ? try ctx.pipeline(deghost ? "band_accumulate_deghost" : "band_accumulate") : nil,
-                               bandRes: multiBand ? try ctx.pipeline(deghost ? "band_resolve_deghost" : "band_resolve") : nil,
-                               seamApply: multiBand && deghost ? try ctx.pipeline("apply_seam_ownership") : nil)
+                               bandRes: multiBand ? try ctx.pipeline(deghost ? "band_resolve_deghost" : "band_resolve") : nil)
         case .cpu:
             pipes = nil
         }
         // Seam-ownership masks as R8 textures, one per source that has one (small —
         // seam-canvas scale — so they all stay resident for the whole compose).
+        // `dummySeamTex` (1×1 white) satisfies the kernel's binding for seam-less
+        // jobs; SeamParams.ratio <= 0 makes the kernel skip sampling it.
         var seamTextures: [Int: MTLTexture] = [:]
+        var dummySeamTex: MTLTexture?
         if case .metal(let ctx) = compute, multiBand, deghost {
+            let dDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false)
+            dDesc.usage = [.shaderRead]; dDesc.storageMode = .shared
+            dummySeamTex = ctx.device.makeTexture(descriptor: dDesc)
+            var white: UInt8 = 255
+            dummySeamTex?.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &white, bytesPerRow: 1)
             for job in jobs {
                 guard let s = job.seam, seamTextures[job.index] == nil else { continue }
                 let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm,
@@ -253,17 +260,6 @@ struct OutOfCoreCompositor {
                                     enc.setBytes(&p, length: MemoryLayout<WarpMapParams>.stride, index: 0)
                                     ctx.dispatch2D(enc, pipeline: warpColorM, width: pw, height: ph); enc.endEncoding()
                                 }
-                                // Seam ownership modulates the centrality weight BEFORE the
-                                // band split, so both bands single-source along the seams.
-                                if let seam = job.seam, let seamApply = pipes.seamApply,
-                                   let seamTex = seamTextures[job.index],
-                                   let enc = cmd.makeComputeCommandEncoder() {
-                                    var sp = SeamParams(offset: seam.base + SIMD2(Float(px0), Float(py0)) * seam.ratio,
-                                                        ratio: seam.ratio)
-                                    enc.setTexture(color, index: 0); enc.setTexture(seamTex, index: 1)
-                                    enc.setBytes(&sp, length: MemoryLayout<SeamParams>.stride, index: 0)
-                                    ctx.dispatch2D(enc, pipeline: seamApply, width: pw, height: ph); enc.endEncoding()
-                                }
                                 if let enc = cmd.makeComputeCommandEncoder() {
                                     enc.setTexture(color, index: 0); enc.setTexture(lowSmall, index: 1)
                                     enc.setBytes(&band, length: MemoryLayout<BandParams>.stride, index: 0)
@@ -274,6 +270,17 @@ struct OutOfCoreCompositor {
                                     enc.setTexture(lowAcc, index: 2); enc.setTexture(highAcc, index: 3)
                                     if let lowBest { enc.setTexture(lowBest, index: 4) }
                                     enc.setBytes(&band, length: MemoryLayout<BandParams>.stride, index: 0)
+                                    if deghost {
+                                        // Seam ownership is sampled inside band_accumulate_deghost:
+                                        // crisp winner switch for detail, soft wide cross-fade for
+                                        // the low band. ratio<=0 (dummy) ⇒ ownership 1 everywhere.
+                                        var sp = job.seam.map {
+                                            SeamParams(offset: $0.base + SIMD2(Float(px0), Float(py0)) * $0.ratio,
+                                                       ratio: $0.ratio)
+                                        } ?? SeamParams(offset: .zero, ratio: 0)
+                                        enc.setTexture(seamTextures[job.index] ?? dummySeamTex, index: 5)
+                                        enc.setBytes(&sp, length: MemoryLayout<SeamParams>.stride, index: 1)
+                                    }
                                     ctx.dispatch2D(enc, pipeline: bandAcc, width: pw, height: ph); enc.endEncoding()
                                 }
                             }
@@ -307,21 +314,17 @@ struct OutOfCoreCompositor {
                                     CPUCompute.warpColorMaps(src: src, dst: &color, tw: pw, th: ph,
                                                              xs: xs, ys: ys, srcW: job.srcW, srcH: job.srcH)
                                 }
-                                // Mirror of apply_seam_ownership — same placement (before
-                                // the band split) so CPU/GPU parity holds.
-                                if let seam = job.seam {
-                                    CPUCompute.applySeamOwnership(tile: &color, tw: pw, th: ph,
-                                                                  mask: seam.bytes, mw: seam.width, mh: seam.height,
-                                                                  offset: seam.base + SIMD2(Float(px0), Float(py0)) * seam.ratio,
-                                                                  ratio: seam.ratio)
-                                }
                                 var lowSmall = CPUCompute.makeTile(width: lw, height: lh)
                                 CPUCompute.downsampleBox(src: color, sw: pw, sh: ph,
                                                          dst: &lowSmall, dw: lw, dh: lh, factor: bandFactor)
                                 if deghost {
                                     CPUCompute.bandAccumulateDeghost(color: color, tw: pw, th: ph,
                                                                      lowSmall: lowSmall, lw: lw, lh: lh,
-                                                                     lowAcc: &lowAcc, highBest: &highAcc, lowBest: &lowBest)
+                                                                     lowAcc: &lowAcc, highBest: &highAcc, lowBest: &lowBest,
+                                                                     seamMask: job.seam?.bytes,
+                                                                     seamW: job.seam?.width ?? 0, seamH: job.seam?.height ?? 0,
+                                                                     seamOffset: (job.seam?.base ?? .zero) + SIMD2(Float(px0), Float(py0)) * (job.seam?.ratio ?? 0),
+                                                                     seamRatio: job.seam?.ratio ?? 0)
                                 } else {
                                     CPUCompute.bandAccumulate(color: color, tw: pw, th: ph,
                                                               lowSmall: lowSmall, lw: lw, lh: lh,

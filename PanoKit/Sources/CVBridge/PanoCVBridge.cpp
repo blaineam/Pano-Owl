@@ -782,20 +782,30 @@ pano_status_t pano_cv_find_seams(const pano_image_t *images, int32_t count,
         }
         if (origIdx.size() < 2) return PANO_OK;   // nothing to seam
 
-        // DpSeamFinder COLOR_GRAD routes seams around content disagreement —
-        // exactly the parallax-misaligned close objects that double-expose when
-        // the blend crosses them. (GraphCut is marginally better and far slower;
-        // at ~1k-px canvases DP is indistinguishable in practice.)
-        Ptr<SeamFinder> finder = makePtr<DpSeamFinder>(DpSeamFinder::COLOR_GRAD);
-        finder->find(warpedF, corners, masks);
+        // GraphCutSeamFinder COST_COLOR_GRAD minimizes photometric + gradient
+        // disagreement along the cut, so seams route through featureless regions
+        // and object boundaries instead of slicing textured content (a DP seam
+        // through wood-floor planks broke every plank line along the cut — the
+        // field-reported "diagonal lines"). DP remains the fallback if graph-cut
+        // fails (it allocates per-pair overlap graphs and can throw on huge sets).
+        try {
+            Ptr<SeamFinder> finder = makePtr<GraphCutSeamFinder>(GraphCutSeamFinderBase::COST_COLOR_GRAD);
+            finder->find(warpedF, corners, masks);
+        } catch (...) {
+            Ptr<SeamFinder> finder = makePtr<DpSeamFinder>(DpSeamFinder::COLOR_GRAD);
+            finder->find(warpedF, corners, masks);
+        }
 
         for (size_t k = 0; k < origIdx.size(); ++k) {
             Mat m = masks[k].getMat(ACCESS_READ).clone();
             if (m.empty()) continue;
-            // Pre-blur: bilinear upsampling of the blurred mask gives the blend a
-            // feathered ownership transition (the low band can still smooth any
-            // residual exposure step across the seam) instead of a hard cut.
-            int kk = std::max(3, ((std::max(m.cols, m.rows) / 100) | 1));
+            // Pre-blur WIDE: the compositor derives two weights from this one mask —
+            // the detail band's winner switch stays crisp at the own≈0.5 crossing
+            // regardless of blur width, while the low (exposure/colour) band uses a
+            // softened curve over the full gradient so tone cross-fades broadly
+            // across the seam instead of stepping (the field-reported "diagonal
+            // tone lines" came from a narrow blur seam-localizing the low band too).
+            int kk = std::max(5, ((std::max(m.cols, m.rows) / 24) | 1));
             cv::blur(m, m, cv::Size(kk, kk));
             pano_seam_mask_t &out = out_masks[origIdx[k]];
             out.width = m.cols; out.height = m.rows;

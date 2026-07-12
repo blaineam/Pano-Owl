@@ -282,28 +282,15 @@ kernel void warp_color_maps(texture2d<float, access::sample> src  [[texture(0)]]
     dst.write(float4(src.sample(smp, float2(sx, sy)).rgb, w), gid);
 }
 
-// Multiply a warped color tile's alpha (centrality weight) by content-aware seam
-// ownership. The seam finder assigns every overlap pixel to ONE frame, routing the
-// boundary around content disagreement (parallax) — so the deghost blend downstream
-// single-sources close objects instead of double-exposing them. `seam` is the frame's
-// pre-blurred ownership mask at seam-canvas scale; region pixel → mask px via
+// Content-aware seam ownership parameters for band_accumulate_deghost. `seam` is a
+// frame's pre-blurred ownership mask at seam-canvas scale; region pixel → mask px via
 // px·ratio + offset (all canvases of the same cameras differ by a pure scale ratio).
+// ratio <= 0 ⇒ no seam data for this frame (ownership treated as 1 everywhere).
 struct SeamParams {
     float2 offset;
     float  ratio;
     float  _pad;
 };
-kernel void apply_seam_ownership(texture2d<float, access::read_write> color [[texture(0)]],
-                                 texture2d<float, access::sample>     seam  [[texture(1)]],
-                                 constant SeamParams                  &p     [[buffer(0)]],
-                                 uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= color.get_width() || gid.y >= color.get_height()) return;
-    float4 c = color.read(gid);
-    if (c.a <= 0.0) return;
-    constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
-    float own = seam.sample(smp, float2(gid) * p.ratio + p.offset).r;
-    color.write(float4(c.rgb, c.a * own), gid);
-}
 
 // Multiply a source texture's RGB in place by a per-channel exposure/white-balance gain
 // (from OpenCV's ChannelsCompensator) so frames match across seams before warping.
@@ -377,12 +364,24 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
                                     texture2d<float, access::read_write> lowAcc   [[texture(2)]],
                                     texture2d<float, access::read_write> highBest [[texture(3)]],
                                     texture2d<float, access::read_write> lowBest  [[texture(4)]],
+                                    texture2d<float, access::sample>     seam     [[texture(5)]],
                                     constant BandParams                  &p        [[buffer(0)]],
+                                    constant SeamParams                  &sp       [[buffer(1)]],
                                     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= color.get_width() || gid.y >= color.get_height()) return;
     float4 c = color.read(gid);
     float w = c.a;
     if (w <= 0.0) return;
+    // Seam ownership splits by band: the DETAIL winner switches crisply at the
+    // ownership crossing (single-source content, no doubling), while the LOW
+    // band uses a soft square-root curve over the wide pre-blurred gradient so
+    // exposure/colour cross-fade broadly across the seam — a narrow shared
+    // treatment left visible tone steps along seam paths.
+    float own = 1.0;
+    if (sp.ratio > 0.0) {
+        constexpr sampler ssmp(coord::pixel, address::clamp_to_edge, filter::linear);
+        own = seam.sample(ssmp, float2(gid) * sp.ratio + sp.offset).r;
+    }
     constexpr sampler smp(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 uv = (float2(gid) + 0.5) / float2(color.get_width(), color.get_height());
     float3 low = lowSmall.sample(smp, uv).rgb;
@@ -397,11 +396,12 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
     // near-content then rendered as double exposure. Instead the winner's own
     // low band is recorded below, and the resolve falls back to it wherever the
     // collapsed sum drops out of half-float's trustworthy range.)
-    float wl = pow(w, 8.0);
+    float wl = pow(w, 8.0) * sqrt(max(own, 1e-3));           // low: soft, wide seam cross-fade
+    float wSel = w * own;                                     // detail: crisp seam switch
     lowAcc.write(lowAcc.read(gid) + float4(low * wl, wl), gid);
     float4 best = highBest.read(gid);
-    if (w > best.a) {                                        // single winner: detail + its low
-        highBest.write(float4(high, w), gid);
+    if (wSel > best.a) {                                     // single winner: detail + its low
+        highBest.write(float4(high, wSel), gid);
         lowBest.write(float4(low, 1.0), gid);
     }
 }

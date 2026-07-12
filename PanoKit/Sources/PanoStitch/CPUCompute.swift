@@ -116,40 +116,20 @@ enum CPUCompute {
         }
     }
 
-    // MARK: apply_seam_ownership
-
-    /// CPU mirror of apply_seam_ownership: multiply a warped color tile's alpha
-    /// (centrality weight) by the frame's pre-blurred seam-ownership mask, sampled
-    /// bilinearly at region px·ratio + offset (Metal sampler conventions).
-    static func applySeamOwnership(tile: inout Tile, tw: Int, th: Int,
-                                   mask: [UInt8], mw: Int, mh: Int,
-                                   offset: SIMD2<Float>, ratio: Float) {
-        mask.withUnsafeBufferPointer { mp in
-            tile.withUnsafeMutableBufferPointer { tp in
-                let m = mp.baseAddress!, t = tp.baseAddress!
-                parallelRows(th) { gy in
-                    for gx in 0..<tw {
-                        let i = (gy * tw + gx) * 4
-                        if t[i + 3] <= 0 { continue }
-                        let px = Float(gx) * ratio + offset.x
-                        let py = Float(gy) * ratio + offset.y
-                        // Bilinear, texel centers at i+0.5, clamp_to_edge — matches the
-                        // Metal sampler so CPU/GPU parity holds through the seam path.
-                        let fx = px - 0.5, fy = py - 0.5
-                        let x0f = fx.rounded(.down), y0f = fy.rounded(.down)
-                        let tx = fx - x0f, ty = fy - y0f
-                        let x0 = min(max(Int(x0f), 0), mw - 1), y0 = min(max(Int(y0f), 0), mh - 1)
-                        let x1 = min(x0 + 1, mw - 1), y1 = min(y0 + 1, mh - 1)
-                        @inline(__always) func texel(_ xi: Int, _ yi: Int) -> Float {
-                            Float(m[yi * mw + xi]) / 255
-                        }
-                        let top = texel(x0, y0) * (1 - tx) + texel(x1, y0) * tx
-                        let bot = texel(x0, y1) * (1 - tx) + texel(x1, y1) * tx
-                        t[i + 3] *= top * (1 - ty) + bot * ty
-                    }
-                }
-            }
-        }
+    /// Bilinear sample of a byte mask at pixel coords (Metal sampler conventions:
+    /// texel centers at i+0.5, clamp_to_edge) — the CPU twin of the seam sampler.
+    @inline(__always)
+    private static func sampleMaskBilinear(_ m: UnsafePointer<UInt8>, _ mw: Int, _ mh: Int,
+                                           _ px: Float, _ py: Float) -> Float {
+        let fx = px - 0.5, fy = py - 0.5
+        let x0f = fx.rounded(.down), y0f = fy.rounded(.down)
+        let tx = fx - x0f, ty = fy - y0f
+        let x0 = min(max(Int(x0f), 0), mw - 1), y0 = min(max(Int(y0f), 0), mh - 1)
+        let x1 = min(x0 + 1, mw - 1), y1 = min(y0 + 1, mh - 1)
+        @inline(__always) func texel(_ xi: Int, _ yi: Int) -> Float { Float(m[yi * mw + xi]) / 255 }
+        let top = texel(x0, y0) * (1 - tx) + texel(x1, y0) * tx
+        let bot = texel(x0, y1) * (1 - tx) + texel(x1, y1) * tx
+        return top * (1 - ty) + bot * ty
     }
 
     // MARK: warp_maps_accumulate
@@ -356,7 +336,10 @@ enum CPUCompute {
     /// strongest source's detail).
     static func bandAccumulateDeghost(color: Tile, tw: Int, th: Int,
                                       lowSmall: Tile, lw: Int, lh: Int,
-                                      lowAcc: inout Tile, highBest: inout Tile, lowBest: inout Tile) {
+                                      lowAcc: inout Tile, highBest: inout Tile, lowBest: inout Tile,
+                                      seamMask: [UInt8]? = nil, seamW: Int = 0, seamH: Int = 0,
+                                      seamOffset: SIMD2<Float> = .zero, seamRatio: Float = 0) {
+        (seamMask ?? []).withUnsafeBufferPointer { smp in
         color.withUnsafeBufferPointer { cp in
             lowSmall.withUnsafeBufferPointer { lp in
                 lowAcc.withUnsafeMutableBufferPointer { lap in
@@ -364,11 +347,22 @@ enum CPUCompute {
                         lowBest.withUnsafeMutableBufferPointer { lbp in
                             let c = cp.baseAddress!, lo = lp.baseAddress!
                             let la = lap.baseAddress!, hb = hbp.baseAddress!, lb = lbp.baseAddress!
+                            let sm = smp.baseAddress
+                            let hasSeam = sm != nil && seamRatio > 0 && seamW > 0 && seamH > 0
                             parallelRows(th) { gy in
                                 for gx in 0..<tw {
                                     let i = (gy * tw + gx) * 4
                                     let w = c[i + 3]
                                     if w <= 0 { continue }
+                                    // Mirrors the Metal kernel: detail winner switches
+                                    // crisply at the ownership crossing; the low band
+                                    // cross-fades softly over the wide blurred gradient.
+                                    var own: Float = 1
+                                    if hasSeam {
+                                        own = sampleMaskBilinear(sm!, seamW, seamH,
+                                                                 Float(gx) * seamRatio + seamOffset.x,
+                                                                 Float(gy) * seamRatio + seamOffset.y)
+                                    }
                                     let px = (Float(gx) + 0.5) / Float(tw) * Float(lw)
                                     let py = (Float(gy) + 0.5) / Float(th) * Float(lh)
                                     let low = sampleTileBilinear(lo, lw, lh, px, py)
@@ -376,10 +370,11 @@ enum CPUCompute {
                                     // UNfloored — mirrors the Metal kernel: flooring flattened
                                     // low-weight regions to even blends (double exposure);
                                     // the winner's own low band below covers the tiny tail.
-                                    let wl = pow(w, 8)
+                                    let wl = pow(w, 8) * (max(own, 1e-3)).squareRoot()
+                                    let wSel = w * own
                                     la[i] += low.x * wl; la[i + 1] += low.y * wl; la[i + 2] += low.z * wl; la[i + 3] += wl
-                                    if w > hb[i + 3] {
-                                        hb[i] = high.x; hb[i + 1] = high.y; hb[i + 2] = high.z; hb[i + 3] = w
+                                    if wSel > hb[i + 3] {
+                                        hb[i] = high.x; hb[i + 1] = high.y; hb[i + 2] = high.z; hb[i + 3] = wSel
                                         lb[i] = low.x; lb[i + 1] = low.y; lb[i + 2] = low.z; lb[i + 3] = 1
                                     }
                                 }
@@ -388,6 +383,7 @@ enum CPUCompute {
                     }
                 }
             }
+        }
         }
     }
 
