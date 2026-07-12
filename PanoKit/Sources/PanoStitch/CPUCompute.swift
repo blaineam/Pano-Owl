@@ -370,7 +370,8 @@ enum CPUCompute {
                                     // UNfloored — mirrors the Metal kernel: flooring flattened
                                     // low-weight regions to even blends (double exposure);
                                     // the winner's own low band below covers the tiny tail.
-                                    let wl = pow(w, 8) * (max(own, 1e-3)).squareRoot()
+                                    // own² — mirrors the Metal kernel's tight low-band fade.
+                                    let wl = pow(w, 8) * max(own * own, 1e-3)
                                     let wSel = w * own
                                     la[i] += low.x * wl; la[i + 1] += low.y * wl; la[i + 2] += low.z * wl; la[i + 3] += wl
                                     if wSel > hb[i + 3] {
@@ -432,9 +433,17 @@ enum CPUCompute {
                                 // backends pick the identical branch per pixel.
                                 if hi[i + 3] > 0.01 {
                                     if lo[i + 3] > 6.5e-5 {
+                                        // Content-adaptive: blend vs winner-low by local
+                                        // disagreement — mirrors band_resolve_deghost.
                                         let lw = lo[i + 3]
-                                        d[i] = lo[i] / lw + hi[i]; d[i + 1] = lo[i + 1] / lw + hi[i + 1]
-                                        d[i + 2] = lo[i + 2] / lw + hi[i + 2]
+                                        let bx = lo[i] / lw, by = lo[i + 1] / lw, bz = lo[i + 2] / lw
+                                        let dx = bx - lb[i], dy = by - lb[i + 1], dz = bz - lb[i + 2]
+                                        let dis = (dx * dx + dy * dy + dz * dz).squareRoot()
+                                        let u = min(max((dis - 0.02) / 0.08, 0), 1)
+                                        let t = u * u * (3 - 2 * u)
+                                        d[i] = bx + (lb[i] - bx) * t + hi[i]
+                                        d[i + 1] = by + (lb[i + 1] - by) * t + hi[i + 1]
+                                        d[i + 2] = bz + (lb[i + 2] - bz) * t + hi[i + 2]
                                     } else {
                                         d[i] = lb[i] + hi[i]; d[i + 1] = lb[i + 1] + hi[i + 1]
                                         d[i + 2] = lb[i + 2] + hi[i + 2]

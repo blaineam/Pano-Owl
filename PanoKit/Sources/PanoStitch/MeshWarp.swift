@@ -80,9 +80,11 @@ enum MeshWarp {
     }
 
     /// Displacements larger than this (full-res source px) are treated as
-    /// registration errors, not parallax, and rejected — a bad correspondence
-    /// must not bend the mesh.
-    static let maxDisplacement: Float = 48
+    /// un-alignable (extreme close-range parallax or a bad correspondence) and
+    /// rejected — the seam single-sources those regions instead. Sized to catch
+    /// mid-range parallax on multi-hundred-MP canvases without letting one
+    /// correspondence bend geometry visibly.
+    static let maxDisplacement: Float = 96
 
     /// Build per-frame meshes from canvas-space residuals.
     ///

@@ -396,7 +396,12 @@ kernel void band_accumulate_deghost(texture2d<float, access::read>       color  
     // near-content then rendered as double exposure. Instead the winner's own
     // low band is recorded below, and the resolve falls back to it wherever the
     // collapsed sum drops out of half-float's trustworthy range.)
-    float wl = pow(w, 8.0) * sqrt(max(own, 1e-3));           // low: soft, wide seam cross-fade
+    // Low band: own² concentrates the cross-fade to a tight band around the seam.
+    // A wide soft fade (tried: sqrt over a 4x blur) blends hugely-misaligned close
+    // content at partial opacity — a translucent chair floating over the table.
+    // Tone continuity across the narrow fade is the gain compensator's job.
+    float ownSq = max(own * own, 1e-3);
+    float wl = pow(w, 8.0) * ownSq;
     float wSel = w * own;                                     // detail: crisp seam switch
     lowAcc.write(lowAcc.read(gid) + float4(low * wl, wl), gid);
     float4 best = highBest.read(gid);
@@ -420,12 +425,18 @@ kernel void band_resolve_deghost(texture2d<float, access::read>  lowAcc   [[text
     // weight. (Gating on the pow(w,8)-collapsed low sum black-holed every area
     // covered only below w≈0.56 — huge warped-border-shaped cuts.)
     if (hi.a > 0.01) {
-        // Steep blend while the collapsed sum is inside half-float's normal range
-        // (6.5e-5 ⇔ best contributor w ≳ 0.30 — exact ratios, winner-dominated);
-        // below that, precision is gone, so use the winner's own low band —
-        // single-source, so border bands can't double-expose. The two sides agree
-        // at the threshold (a w≈0.30 winner already dominates the blend ~60:1).
-        float3 low = (lo.a > 6.5e-5) ? lo.rgb / lo.a : lowBest.read(gid).rgb;
+        float3 lowWin = lowBest.read(gid).rgb;
+        float3 low = lowWin;
+        if (lo.a > 6.5e-5) {   // collapsed sum trustworthy (winner w ≳ 0.30)
+            // Content-adaptive low band: the gap between the blended low and the
+            // winner's own low IS the local disagreement. Where frames agree
+            // (walls — only gain residual, 1–3%), blend for seamless tone; where
+            // they diverge (misaligned close objects), take the winner outright —
+            // a translucent ghost at ANY mix ratio is worse than a tone step.
+            float3 lowBlend = lo.rgb / lo.a;
+            float t = smoothstep(0.02, 0.10, length(lowBlend - lowWin));
+            low = mix(lowBlend, lowWin, t);
+        }
         dst.write(float4(low + hi.rgb, 1.0), gid);
     } else {
         dst.write(float4(0), gid);

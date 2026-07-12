@@ -833,7 +833,7 @@ pano_status_t pano_cv_find_seams(const pano_image_t *images, int32_t count,
             // softened curve over the full gradient so tone cross-fades broadly
             // across the seam instead of stepping (the field-reported "diagonal
             // tone lines" came from a narrow blur seam-localizing the low band too).
-            int kk = std::max(5, ((std::max(m.cols, m.rows) / 24) | 1));
+            int kk = std::max(5, ((std::max(m.cols, m.rows) / 64) | 1));
             cv::blur(m, m, cv::Size(kk, kk));
             pano_seam_mask_t &out = out_masks[origIdx[k]];
             out.width = m.cols; out.height = m.rows;
