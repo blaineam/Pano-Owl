@@ -179,6 +179,19 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
         }
 
         // 3) Keep the largest connected set of matched images = one panorama.
+        // leaveBiggestComponent REINDEXES features/pairwise to the kept subset and
+        // discards every edge touching a dropped frame — so first save ALL usable
+        // edges for the island-rescue pass below (step 6.5). Dropped frames are
+        // often whole ISLANDS: clusters matched confidently to each other but
+        // linked to the main component only by a weak edge (low-texture room
+        // surfaces), and the component cut discarded the entire cluster.
+        struct SavedEdge { int a; int b; float conf; int inliers; cv::Mat H; };  // H maps a→b
+        std::vector<SavedEdge> savedEdges;
+        for (const auto &m : pairwise) {
+            if (m.src_img_idx < 0 || m.dst_img_idx < 0 || m.H.empty() || m.num_inliers <= 0) continue;
+            savedEdges.push_back({ m.src_img_idx, m.dst_img_idx, (float)m.confidence,
+                                   m.num_inliers, m.H.clone() });
+        }
         std::vector<int> kept = leaveBiggestComponent(features, pairwise, conf);
         const int k = (int)features.size();
         if (k < 1) { free(cams); return PANO_ERR_NEED_MORE_IMAGES; }
@@ -293,6 +306,77 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                 cams[orig].ppy = cameras[s].ppy;
             } else {
                 identity9(cams[orig].R);
+            }
+        }
+
+        // 6.5) Island rescue: iteratively re-attach frames leaveBiggestComponent
+        // dropped. The component threshold protects the core solve from bad
+        // matches, but it discards entire well-matched CLUSTERS whose only link
+        // to the main component is a below-threshold edge (kitchen set: islands
+        // {5,6} and {10,11,12} matched internally at 0.7–1.9 yet all dropped).
+        // Each pass attaches any unplaced frame whose best edge lands on an
+        // already-placed frame; one bridge edge therefore pulls in its whole
+        // island, chained frame by frame. Rotation composed exactly as OpenCV's
+        // CalcRotation: R_d = R_anchor · K_anchor⁻¹ · H(d→anchor) · K_d.
+        if (n > k) {
+            const bool diag = getenv("PANO_CV_DIAG") != nullptr;
+            const float rescueConf = std::max(0.20f, conf * 0.5f);
+            auto matFromRowMajor = [](const double m[9]) {
+                Mat r(3, 3, CV_64F);
+                for (int i = 0; i < 9; ++i) r.at<double>(i / 3, i % 3) = m[i];
+                return r;
+            };
+            bool attachedAny = true;
+            while (attachedAny) {
+                attachedAny = false;
+                for (int d = 0; d < n; ++d) {
+                    if (cams[d].valid) continue;
+                    // Best qualifying edge from d into the currently-placed set.
+                    const SavedEdge *best = nullptr; bool bestSrcIsSelf = false;
+                    for (const auto &e : savedEdges) {
+                        int other = (e.a == d) ? e.b : (e.b == d ? e.a : -1);
+                        if (other < 0 || !cams[other].valid) continue;
+                        if (e.conf < rescueConf || e.inliers < 12) continue;
+                        if (!best || e.conf > best->conf) { best = &e; bestSrcIsSelf = (e.a == d); }
+                    }
+                    if (!best) continue;
+                    const int p = bestSrcIsSelf ? best->b : best->a;
+                    Mat Hd2p; best->H.convertTo(Hd2p, CV_64F);
+                    if (!bestSrcIsSelf) Hd2p = Hd2p.inv();
+                    // Footprint sanity: the frame's area, mapped into its anchor, must
+                    // stay within an order of magnitude — rejects the degenerate
+                    // homographies that explode the canvas when weak matches are trusted.
+                    const double w = (double)images[d].width, h = (double)images[d].height;
+                    std::vector<cv::Point2f> corners = { {0,0}, {(float)w,0}, {(float)w,(float)h}, {0,(float)h} }, t;
+                    Mat Hf; Hd2p.convertTo(Hf, CV_32F);
+                    cv::perspectiveTransform(corners, t, Hf);
+                    const double area = std::abs(cv::contourArea(t));
+                    if (!std::isfinite(area) || area < w * h * 0.1 || area > w * h * 10.0) {
+                        if (diag) fprintf(stderr, "PANO_CV: rescue %d via %d rejected (area ratio %.2f)\n",
+                                          d, p, area / (w * h));
+                        continue;
+                    }
+                    cams[d].valid = 1; cams[d].pano_group = 0;
+                    writeRowMajor(matFromRowMajor(cams[p].H) * Hd2p, cams[d].H);
+                    if (haveCameras) {
+                        Mat K_p = Mat::eye(3, 3, CV_64F), K_d = Mat::eye(3, 3, CV_64F);
+                        K_p.at<double>(0,0) = cams[p].focal; K_p.at<double>(1,1) = cams[p].focal * cams[p].aspect;
+                        K_p.at<double>(0,2) = cams[p].ppx;   K_p.at<double>(1,2) = cams[p].ppy;
+                        const double fd = focal_prior > 0 ? focal_prior : cams[p].focal;
+                        K_d.at<double>(0,0) = fd; K_d.at<double>(1,1) = fd;
+                        K_d.at<double>(0,2) = w * 0.5; K_d.at<double>(1,2) = h * 0.5;
+                        writeRowMajor(matFromRowMajor(cams[p].R) * K_p.inv() * Hd2p * K_d, cams[d].R);
+                        cams[d].focal = fd; cams[d].aspect = 1.0;
+                        cams[d].ppx = w * 0.5; cams[d].ppy = h * 0.5;
+                    }
+                    attachedAny = true;
+                    if (diag) fprintf(stderr, "PANO_CV: rescued %d via %d (conf %.3f, %d inliers)\n",
+                                      d, p, best->conf, best->inliers);
+                }
+            }
+            if (diag) {
+                for (int d = 0; d < n; ++d)
+                    if (!cams[d].valid) fprintf(stderr, "PANO_CV: frame %d unplaced (no qualifying edge)\n", d);
             }
         }
 

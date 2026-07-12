@@ -4,6 +4,29 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+- **Guided captures no longer lose whole regions to failed feature matching.**
+  Frames aimed at low-texture surfaces (bare walls, ceilings) could not be
+  feature-matched to the rest of the set, and OpenCV's biggest-component cut
+  silently dropped them — including entire internally-well-matched clusters
+  whose only link to the core was a weak edge (kitchen set: 8 of 14 frames
+  survived). Three layers of repair:
+  1. **Island rescue** (CVBridge): all pairwise edges are saved before the
+     component cut; dropped frames re-attach iteratively via their best edge
+     into the placed set (half-threshold confidence, 12-inlier floor, and a
+     footprint-area guard so degenerate homographies can't explode the canvas).
+  2. **Capture-pose fallback** (Stitcher): frames with no usable matches at
+     all are placed from their AR capture directions — Kabsch-align the solved
+     cameras' optical axes to the recorded directions, then synthesize a
+     leveled camera per unplaced frame. Ground-truth tests pin recovery to
+     <0.5° across an arbitrary direction-frame rotation.
+  3. **Trust gate**: the fallback refuses direction data that can't reproduce
+     the solved cameras (RMS residual ≥ 6°) — AR drift or mis-mapped
+     directions cause a clean skip, never smeared misplacement.
+  Photos-library imports (no capture directions) keep feature-only behavior.
+
 ## [2.1.2] — 2026-07-11 — (build 138)
 
 Two field-report fixes: captures cancelled with "Moved too much" while the
