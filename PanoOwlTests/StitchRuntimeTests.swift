@@ -61,11 +61,25 @@ struct StitchRuntimeTests {
                                 options: StitchOptions(projection: .spherical, geometry: .rotational, bitDepth: .eight),
                                 outputDirectory: dir.appendingPathComponent("out"))
         guard engine.isEngineOnline else { return }
-        let t0 = Date()
-        let results = try await engine.stitch(req)
-        let elapsed = Date().timeIntervalSince(t0)
+        // Gated: the elapsed bound below flakes if this runs while a kitchen memory
+        // stitch is saturating the machine (and PANO_AVAIL_MB may be overridden).
+        let (results, elapsed) = try await withStitchGate { () async throws -> ([PanoResult], TimeInterval) in
+            let t0 = Date()
+            let results = try await engine.stitch(req)
+            return (results, Date().timeIntervalSince(t0))
+        }
         let r = try #require(results.first)
-        #expect(r.projection == .spherical)
+        // PanoResult.projection reports the geometry that actually composed (.planar
+        // when the projection compose fell back), so this asserts camera geometry +
+        // the spherical warp really ran — it is NOT an echo of the request. This set
+        // once silently fell back to planar (grid-aliased ORB matches between
+        // non-overlapping frames NaN'd the bundle adjuster) and "passed" on loose
+        // dimension checks alone.
+        #expect(r.projection == .spherical, "projection path did not run (planar fallback?)")
+        // The projection path is also the only one that tags GPano/equirect XMP.
+        if let xmp = Self.readXMP(r.outputURL) {
+            #expect(xmp.contains("equirectangular"), "output missing equirect GPano tag")
+        }
         // Perf guard: this small stitch is ~1s. A blown-up time means a hot-loop
         // regression (e.g. copying the whole canvas buffer per row). Generous bound.
         #expect(elapsed < 20, "spherical stitch took \(elapsed)s — perf regression?")
@@ -210,9 +224,13 @@ struct StitchRuntimeTests {
         let req = StitchRequest(images: [PanoSourceImage(url: lURL), PanoSourceImage(url: rURL)],
                                 options: StitchOptions(projection: .planar, geometry: .planar, bitDepth: .eight),
                                 outputDirectory: dir.appendingPathComponent("out"))
-        let t0 = Date()
-        let results = try await engine.stitch(req)
-        let elapsed = Date().timeIntervalSince(t0)
+        // Gated: a ~90 MP stitch adds gigabytes of footprint — overlapping it with the
+        // kitchen memory budgets (or their PANO_AVAIL_MB override) corrupts both tests.
+        let (results, elapsed) = try await withStitchGate { () async throws -> ([PanoResult], TimeInterval) in
+            let t0 = Date()
+            let results = try await engine.stitch(req)
+            return (results, Date().timeIntervalSince(t0))
+        }
         let r = try #require(results.first)
         #expect(r.pixelWidth > 9000, "wide \(r.pixelWidth)x\(r.pixelHeight)")
         #expect(Int(r.pixelWidth) * Int(r.pixelHeight) > 50_000_000, "should be tens of MP")
@@ -253,10 +271,14 @@ struct StitchRuntimeTests {
         var px = [UInt8](repeating: 0, count: w * h * 4)
         var seed: UInt64 = 0xD1B54A32D192ED03
         func rnd() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(UInt64(1) << 53) }
+        // NO repeating grid: every crossing of a regular grid yields the same ORB
+        // descriptor, and those aliased matches pair NON-overlapping frames — this
+        // fixture once NaN'd the bundle adjuster that way, and with the CVBridge RNGs
+        // now seeded (deterministic matching) an unlucky aliasing outcome would fail
+        // EVERY run instead of flaking. Gradient + dense unique blobs only.
         for y in 0..<h { for x in 0..<w { let i = (y*w+x)*4
-            let g = (x % 48 < 3 || y % 48 < 3) ? 60 : 0
-            px[i] = UInt8(min(255, 30 + x*200/w + g)); px[i+1] = UInt8(min(255, 30 + y*200/h + g)); px[i+2] = UInt8(min(255,80+g)); px[i+3] = 255 } }
-        for _ in 0..<400 { let cx = Int(rnd()*Double(w)), cy = Int(rnd()*Double(h)), rad = 4+Int(rnd()*12)
+            px[i] = UInt8(min(255, 30 + x*200/w)); px[i+1] = UInt8(min(255, 30 + y*200/h)); px[i+2] = 80; px[i+3] = 255 } }
+        for _ in 0..<800 { let cx = Int(rnd()*Double(w)), cy = Int(rnd()*Double(h)), rad = 4+Int(rnd()*12)
             let rr = UInt8(rnd()*255), gg = UInt8(rnd()*255), bb = UInt8(rnd()*255)
             for dy in -rad...rad { for dx in -rad...rad where dx*dx+dy*dy <= rad*rad {
                 let xx = cx+dx, yy = cy+dy; if xx>=0, xx<w, yy>=0, yy<h { let i=(yy*w+xx)*4; px[i]=rr; px[i+1]=gg; px[i+2]=bb } } } }
@@ -301,5 +323,12 @@ struct StitchRuntimeTests {
         let dst = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)!
         CGImageDestinationAddImage(dst, image, nil)
         _ = CGImageDestinationFinalize(dst)
+    }
+
+    static func readXMP(_ url: URL) -> String? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let md = CGImageSourceCopyMetadataAtIndex(src, 0, nil),
+              let data = CGImageMetadataCreateXMPData(md, nil) as Data? else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 }

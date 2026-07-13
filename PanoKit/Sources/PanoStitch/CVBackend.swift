@@ -278,6 +278,31 @@ enum CVBackend {
         return (0..<points.count).map { SIMD2(pts[$0 * 2], pts[$0 * 2 + 1]) }
     }
 
+    /// NCC-refine correspondences between two frames: patch around `aPts[k]` in `cgA`
+    /// searched within ±`search` px of `bGuess[k]` in `cgB`. Returns the refined B
+    /// coordinate and NCC score per point (score < 0 = out of bounds / failed).
+    static func refinePoints(cgA: CGImage, cgB: CGImage,
+                             aPts: [SIMD2<Float>], bGuess: [SIMD2<Float>],
+                             half: Int32 = 12, search: Int32 = 24) -> [(p: SIMD2<Float>, score: Float)] {
+        let n = aPts.count
+        var out: [(p: SIMD2<Float>, score: Float)] = bGuess.map { ($0, Float(-1)) }
+        guard n > 0, bGuess.count == n else { return out }
+        guard let bufA = try? Self.topLeftRGBA(from: cgA), let bufB = try? Self.topLeftRGBA(from: cgB) else { return out }
+        defer { free(bufA.ptr); free(bufB.ptr) }
+        var imgA = pano_image_t(data: bufA.ptr.assumingMemoryBound(to: UInt8.self),
+                                width: Int32(bufA.w), height: Int32(bufA.h),
+                                components: 4, bytes_per_component: 1, row_stride: bufA.stride)
+        var imgB = pano_image_t(data: bufB.ptr.assumingMemoryBound(to: UInt8.self),
+                                width: Int32(bufB.w), height: Int32(bufB.h),
+                                components: 4, bytes_per_component: 1, row_stride: bufB.stride)
+        var a = [Float](repeating: 0, count: n * 2), g = [Float](repeating: 0, count: n * 2)
+        for k in 0..<n { a[k * 2] = aPts[k].x; a[k * 2 + 1] = aPts[k].y; g[k * 2] = bGuess[k].x; g[k * 2 + 1] = bGuess[k].y }
+        var refined = [Float](repeating: 0, count: n * 2), scores = [Float](repeating: -1, count: n)
+        guard pano_cv_refine_points(&imgA, &imgB, a, g, Int32(n), half, search, &refined, &scores) == PANO_OK else { return out }
+        for k in 0..<n { out[k] = (SIMD2(refined[k * 2], refined[k * 2 + 1]), scores[k]) }
+        return out
+    }
+
     /// One frame's seam-ownership mask on the seam-scale canvas (pre-blurred).
     struct SeamMask {
         let bytes: [UInt8]
@@ -320,6 +345,55 @@ enum CVBackend {
             result[i] = SeamMask(bytes: [UInt8](UnsafeBufferPointer(start: p, count: count)),
                                  width: Int(masks[i].width), height: Int(masks[i].height),
                                  x: Int(masks[i].x), y: Int(masks[i].y))
+        }
+        return result
+    }
+
+    /// Seam estimation over caller-provided canvas→source maps (mesh-baked): the only
+    /// content disagreement the finder sees is what the maps could NOT align — i.e.
+    /// true parallax — so seams route around close objects. Maps and images must be
+    /// index-aligned; frames with invalid maps are skipped.
+    static func findSeamsRemap(cgImages: [CGImage], maps: [WarpMap]) -> [SeamMask?] {
+        let n = cgImages.count
+        var result = [SeamMask?](repeating: nil, count: n)
+        guard n == maps.count, n > 1 else { return result }
+        var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
+        defer { buffers.forEach { free($0.ptr) } }
+        for cg in cgImages {
+            guard let b = try? Self.topLeftRGBA(from: cg) else { return result }
+            buffers.append(b)
+        }
+        var cImages = buffers.map { b in
+            pano_image_t(data: b.ptr.assumingMemoryBound(to: UInt8.self),
+                         width: Int32(b.w), height: Int32(b.h),
+                         components: 4, bytes_per_component: 1, row_stride: b.stride)
+        }
+        // Stable C copies of the map arrays for pano_warp_map_t.
+        var mapBufs: [(x: UnsafeMutablePointer<Float>, y: UnsafeMutablePointer<Float>)] = []
+        defer { mapBufs.forEach { $0.x.deallocate(); $0.y.deallocate() } }
+        var cMaps = [pano_warp_map_t](repeating: pano_warp_map_t(), count: n)
+        for i in 0..<n {
+            let m = maps[i]
+            guard m.valid, m.mapW > 0, m.mapH > 0 else { continue }
+            let count = m.mapW * m.mapH
+            let xb = UnsafeMutablePointer<Float>.allocate(capacity: count)
+            let yb = UnsafeMutablePointer<Float>.allocate(capacity: count)
+            m.xmap.withUnsafeBufferPointer { xb.update(from: $0.baseAddress!, count: count) }
+            m.ymap.withUnsafeBufferPointer { yb.update(from: $0.baseAddress!, count: count) }
+            mapBufs.append((xb, yb))
+            cMaps[i] = pano_warp_map_t(corner_x: Int32(m.cornerX), corner_y: Int32(m.cornerY),
+                                       map_w: Int32(m.mapW), map_h: Int32(m.mapH),
+                                       xmap: xb, ymap: yb, valid: 1)
+        }
+        var cMasks = [pano_seam_mask_t](repeating: pano_seam_mask_t(), count: n)
+        guard pano_cv_find_seams_remap(&cImages, Int32(n), &cMaps, &cMasks) == PANO_OK else { return result }
+        defer { pano_cv_free_seam_masks(&cMasks, Int32(n)) }
+        for i in 0..<n {
+            guard let p = cMasks[i].mask, cMasks[i].width > 0, cMasks[i].height > 0 else { continue }
+            let count = Int(cMasks[i].width) * Int(cMasks[i].height)
+            result[i] = SeamMask(bytes: [UInt8](UnsafeBufferPointer(start: p, count: count)),
+                                 width: Int(cMasks[i].width), height: Int(cMasks[i].height),
+                                 x: Int(cMasks[i].x), y: Int(cMasks[i].y))
         }
         return result
     }

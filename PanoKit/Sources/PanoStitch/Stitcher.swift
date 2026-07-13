@@ -83,8 +83,8 @@ public struct Stitcher: Sendable {
     public var fullFrameCap: Int = 12000
     /// Absolute safety cap on the output canvas's longest side (px). Set very high so
     /// real multi-hundred-megapixel / gigapixel panoramas are allowed; it only trips
-    /// on pathological geometry. The planar path additionally caps the canvas to a
-    /// multiple of the total source area (see `planarFootprints`) to catch degenerate
+    /// on pathological geometry. The planar path additionally guards the canvas against
+    /// the total source area (see `planarComposeScale`) to catch degenerate
     /// homographies without limiting legitimate large stitches.
     /// ~2 gigapixels at 2:1. The out-of-core compositor streams tiles to disk, so the
     /// canvas isn't memory-bound; this only stops pathological (degenerate-geometry)
@@ -97,7 +97,8 @@ public struct Stitcher: Sendable {
     /// Output canvas long-side ceiling. Now that the compositor streams tiles to disk AND the
     /// encoder streams a BigTIFF strip-by-strip (StreamingTIFF), the canvas size no longer
     /// bounds RAM — so we allow the full gigapixel range on iOS too. A diverged registration
-    /// can't run away here: the per-projection backstops (canvas ≤ 8× / 24× the input pixels)
+    /// can't run away here: the per-projection backstops (projection: canvas ≤ 8× the input
+    /// pixels; planar: `planarComposeScale`'s stretch/scatter fails + 4× detail rescale)
     /// fail those cleanly before compositing. Per-frame warp maps stay modest for real
     /// many-frame captures (each frame covers a fraction of the canvas).
     var effectiveCanvasLongSide: Int { maxCanvasLongSide }
@@ -375,9 +376,15 @@ public struct Stitcher: Sendable {
                 projResult = nil   // projection failed for another reason → planar fallback below
             }
         }
+        var actualProjection: PanoProjection = request.options.projection
         if let r = projResult {
             canvasW = r.w; canvasH = r.h; sphere = r.sphere
         } else {
+            // The planar fallback (no camera geometry, or the projection compose
+            // failed) produces a flat mosaic — report it as such so consumers (the
+            // 360° viewer, GPano expectations, tests) see the geometry that actually
+            // ran, not the one that was requested.
+            actualProjection = .planar
             let r = try composePlanar(ingest: ingest, compositor: &compositor,
                                       urls: usedIdx.map { urls[$0] },
                                       homographies: usedIdx.map { planarHomographies[$0] },
@@ -408,7 +415,7 @@ public struct Stitcher: Sendable {
 
         report(.export, 1.0, "Done")
         return [PanoResult(outputURL: finalURL, pixelWidth: canvasW, pixelHeight: canvasH,
-                           bitDepth: request.options.bitDepth, projection: request.options.projection,
+                           bitDepth: request.options.bitDepth, projection: actualProjection,
                            sourceImageIndices: usedIdx)]
     }
 
@@ -468,11 +475,10 @@ public struct Stitcher: Sendable {
             return (rects, minX, minY, maxX - minX, maxY - minY)
         }
         var b = bbox()
-        let totalSrcArea = fullSizes.reduce(0) { $0 + $1.w * $1.h }
-        var s = 1.0
         let canvasCap = effectiveCanvasLongSide
-        if max(b.w, b.h) > canvasCap { s = min(s, Double(canvasCap) / Double(max(b.w, b.h))) }
-        if b.w * b.h > 24 * totalSrcArea { s = min(s, (Double(24 * totalSrcArea) / Double(b.w * b.h)).squareRoot()) }
+        let s = try Self.planarComposeScale(canvasW: b.w, canvasH: b.h,
+                                            footprints: b.rects.map { (w: $0.w, h: $0.h) },
+                                            srcSizes: fullSizes, longSideCap: canvasCap)
         if s < 1.0 { fullH = fullH.map { scaleMat(Float(s)) * $0 }; b = bbox() }
         let minX = b.minX, minY = b.minY, canvasW = b.w, canvasH = b.h
         let rects = b.rects.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
@@ -494,6 +500,39 @@ public struct Stitcher: Sendable {
                                               loadMap: nil, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
                                               to: outURL)
         return (canvasW, canvasH)
+    }
+
+    /// Canvas guards for the planar compose, as one testable decision. Planar is the
+    /// fallback when rotational registration fails, so the homographies here can be
+    /// degenerate. Two divergence signatures hard-fail with `needMoreImages` rather
+    /// than compose garbage: a single frame warped far beyond its own pixel count
+    /// (pure stretch), or a bounding box far beyond the total input pixels (frames
+    /// scattered apart). A 14-frame ~160 MP capture once slipped past the old 24×
+    /// soft cap as a 30645×49658 canvas with an 847 MP single footprint and was
+    /// killed mid-compose. Below those, a canvas beyond a few × the input pixels
+    /// still holds no extra detail — same reasoning as the projection path's 1.25×
+    /// detail cap; the extra slack here covers the empty bounding-box corners of a
+    /// diagonal capture, which planar composes at full size — so it downscales.
+    static func planarComposeScale(canvasW: Int, canvasH: Int,
+                                   footprints: [(w: Int, h: Int)],
+                                   srcSizes: [(w: Int, h: Int)], longSideCap: Int) throws -> Double {
+        let canvasArea = Double(canvasW) * Double(canvasH)
+        let totalSrcArea = Double(srcSizes.reduce(0) { $0 + $1.w * $1.h })
+        let maxStretch = zip(footprints, srcSizes).map {
+            Double($0.w) * Double($0.h) / (Double($1.w) * Double($1.h))
+        }.max() ?? 1
+        let inputMP = String(format: "%.1f", totalSrcArea / 1_000_000)
+        if maxStretch > 16 || canvasArea > 24 * totalSrcArea {
+            Self.diag("STAGE compose-planar: diverged (canvas \(canvasW)x\(canvasH) vs input \(inputMP)MP, max footprint stretch ×\(Int(maxStretch))) → needMoreImages")
+            throw PanoError.needMoreImages
+        }
+        var s = 1.0
+        if max(canvasW, canvasH) > longSideCap { s = Double(longSideCap) / Double(max(canvasW, canvasH)) }
+        if canvasArea > 4 * totalSrcArea {
+            Self.diag("STAGE compose-planar: canvas \(canvasW)x\(canvasH) > input \(inputMP)MP ×4 → rescale")
+            s = min(s, (4 * totalSrcArea / canvasArea).squareRoot())
+        }
+        return s
     }
 
     /// Per-backend source loader for the streaming compositor: decode the frame
@@ -620,6 +659,7 @@ public struct Stitcher: Sendable {
         // seam finder routes boundaries around content disagreement, so parallax-
         // misaligned close objects come from ONE frame instead of double-exposing.
         var seams = [OutOfCoreCompositor.SeamInfo?](repeating: nil, count: urls.count)
+        var seamMatches: [(i: Int, j: Int, si: SIMD2<Float>, sj: SIMD2<Float>)] = []
         if deghost, b.valid.count > 1, regCGs.count == urls.count {
             let seamS = scale * 1024.0 / Double(max(canvasW, canvasH))
             let ratio = Float(seamS / scale)
@@ -635,14 +675,19 @@ public struct Stitcher: Sendable {
                 found += 1
             }
             Self.diag("STAGE seams: \(found)/\(urls.count) masks at scale \(String(format: "%.1f", seamS)) (ratio \(String(format: "%.4f", ratio)))")
+            // Seam-line alignment constraints: registration inliers land wherever ORB
+            // found texture, which is rarely where the seam RUNS — so the mesh used to
+            // undershoot exactly where misalignment is visible (sheared cabinet edges /
+            // shutter louvers at seam crossings). Sample the ownership-transition band
+            // of every frame pair, NCC-refine each sample between the two REG-scale
+            // frames, and hand the survivors to the mesh as additional correspondences.
+            seamMatches = Self.refineSeamMatches(masks: masks, regCGs: regCGs,
+                                                 cameras: cameras, proj: proj, seamS: seamS)
+            if !seamMatches.isEmpty {
+                Self.diag("STAGE seam-refine: \(seamMatches.count) NCC constraints along seam lines")
+            }
         }
 
-        // Each source warps directly into the output tiles it overlaps (no scratch).
-        let jobs = b.valid.enumerated().map { (n, i) in
-            OutOfCoreCompositor.WarpJob(footprint: rects[n], index: i, srcW: fullSizes[i].w, srcH: fullSizes[i].h,
-                                        feather: feather, weightExponent: exponent, hInv: nil, canvasRefOrigin: SIMD2(0, 0),
-                                        seam: seams[i])
-        }
         let finalScale = scale
         let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
                                           gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
@@ -661,12 +706,13 @@ public struct Stitcher: Sendable {
         // and diffuse into per-frame displacement meshes. Baked into the warp maps
         // below, so the compose paths (and CPU/GPU parity) are untouched.
         var meshes: [Int: MeshWarp.FrameMesh] = [:]
-        if !matches.isEmpty {
+        let meshMatches = matches + seamMatches
+        if !meshMatches.isEmpty {
             let fdStep: Float = 4
             let fs = Float(fScale)
             var reqs: [(frame: Int, p: SIMD2<Float>)] = []
-            reqs.reserveCapacity(matches.count * 4)
-            for m in matches {
+            reqs.reserveCapacity(meshMatches.count * 4)
+            for m in meshMatches {
                 let si = m.si * fs, sj = m.sj * fs
                 reqs.append((m.i, si)); reqs.append((m.i, si + SIMD2(fdStep, 0)))
                 reqs.append((m.i, si + SIMD2(0, fdStep))); reqs.append((m.j, sj))
@@ -674,14 +720,91 @@ public struct Stitcher: Sendable {
             if let projPts = CVBackend.warpPoints(cameras: fullCameras, projection: proj,
                                                   scale: finalScale, points: reqs) {
                 meshes = MeshWarp.buildMeshes(frameCount: urls.count, sizes: fullSizes,
-                                              matches: matches, fScale: fs,
+                                              matches: meshMatches, fScale: fs,
                                               projected: projPts, fdStep: fdStep)
-                Self.diag("STAGE mesh: \(meshes.count)/\(urls.count) frames locally refined from \(matches.count) matches")
+                Self.diag("STAGE mesh: \(meshes.count)/\(urls.count) frames locally refined from \(matches.count) matches + \(seamMatches.count) seam constraints")
+                // Alignment quality telemetry: canvas-px residual at every inlier match,
+                // before the mesh and as the mesh predicts after correction. p50/p90/max
+                // is the number to watch — visible seam shear starts around ~8 px.
+                var pre: [Float] = [], post: [Float] = []
+                pre.reserveCapacity(meshMatches.count); post.reserveCapacity(meshMatches.count)
+                for (k, m) in meshMatches.enumerated() {
+                    let ci = projPts[k * 4], cj = projPts[k * 4 + 3]
+                    let r = cj - ci
+                    guard r.x.isFinite, r.y.isFinite else { continue }
+                    pre.append(simd_length(r))
+                    let Jx = (projPts[k * 4 + 1] - ci) / fdStep
+                    let Jy = (projPts[k * 4 + 2] - ci) / fdStep
+                    let di = meshes[m.i]?.sample(m.si.x * fs, m.si.y * fs) ?? .zero
+                    let dj = meshes[m.j]?.sample(m.sj.x * fs, m.sj.y * fs) ?? .zero
+                    let dd = dj - di
+                    let corrected = r + SIMD2(Jx.x * dd.x + Jy.x * dd.y, Jx.y * dd.x + Jy.y * dd.y)
+                    post.append(simd_length(corrected))
+                }
+                func stats(_ v: [Float]) -> String {
+                    guard !v.isEmpty else { return "none" }
+                    let s = v.sorted()
+                    return "p50=\(Int(s[s.count / 2])) p90=\(Int(s[s.count * 9 / 10])) max=\(Int(s.last!))"
+                }
+                let seamPost = post.count > matches.count ? Array(post[matches.count...]) : []
+                Self.diag("STAGE mesh-residuals: pre[\(stats(pre))] post[\(stats(post))] seam-post[\(stats(seamPost))] px")
             }
         }
 
-        let isCPUCompose: Bool = { if case .cpu = compositor.compute { return true }; return false }()
-        let mapStep = isCPUCompose ? 8 : 1
+        // Seam pass 2 — recut on MESH-CORRECTED geometry. Pass 1's seams saw raw
+        // camera warps, where a 40 px alignment error on a wall looks exactly like
+        // 40 px of parallax on a chair (~2 px each at seam scale), so seams happily
+        // cut through close objects. With the mesh baked into the seam-scale maps,
+        // everything alignable IS aligned — the residual disagreement is pure
+        // parallax, and the recut routes around it (whole chair from one frame).
+        if deghost, !meshes.isEmpty, regCGs.count == urls.count {
+            let seamS = scale * 1024.0 / Double(max(canvasW, canvasH))
+            let ratio = Float(seamS / scale)
+            let regSizes = regCGs.map { (w: $0.width, h: $0.height) }
+            if var sMaps = try? CVBackend.buildWarpMaps(cameras: cameras, sizes: regSizes,
+                                                        projection: proj, scale: seamS) {
+                let fs = Float(fScale)
+                for i in 0..<sMaps.count where sMaps[i].valid {
+                    guard let mesh = meshes[i] else { continue }
+                    for k in 0..<sMaps[i].xmap.count {
+                        let sx = sMaps[i].xmap[k], sy = sMaps[i].ymap[k]
+                        if sx < 0 || sy < 0 { continue }
+                        // Mesh displacements are full-res source px; these maps are reg-scale.
+                        let d = mesh.sample(sx * fs, sy * fs)
+                        sMaps[i].xmap[k] = sx + d.x / fs
+                        sMaps[i].ymap[k] = sy + d.y / fs
+                    }
+                }
+                let masks2 = CVBackend.findSeamsRemap(cgImages: regCGs, maps: sMaps)
+                var found2 = 0
+                for i in 0..<urls.count {
+                    guard let m = masks2[i] else { continue }
+                    seams[i] = OutOfCoreCompositor.SeamInfo(
+                        bytes: m.bytes, width: m.width, height: m.height,
+                        base: SIMD2(Float(minX), Float(minY)) * ratio - SIMD2(Float(m.x), Float(m.y)),
+                        ratio: ratio)
+                    found2 += 1
+                }
+                if found2 > 0 { Self.diag("STAGE seams-2: \(found2)/\(urls.count) masks recut on mesh-corrected geometry") }
+            }
+        }
+
+        // Each source warps directly into the output tiles it overlaps (no scratch).
+        let jobs = b.valid.enumerated().map { (n, i) in
+            OutOfCoreCompositor.WarpJob(footprint: rects[n], index: i, srcW: fullSizes[i].w, srcH: fullSizes[i].h,
+                                        feather: feather, weightExponent: exponent, hInv: nil, canvasRefOrigin: SIMD2(0, 0),
+                                        seam: seams[i])
+        }
+
+        // BOTH backends build SUBSAMPLED grids (step 8). Full-res maps scale with the
+        // footprint (~800 MB at a 100 MP footprint) — far past the map cache budget, so
+        // every tile column rebuilt every overlapping source's map, and the rebuild churn
+        // (plus OpenCV's transient copy) OOM-killed a foreground 281 MP device stitch
+        // (fp 3.3 GB with 55 MB left, mapCache pinned at one 616 MB entry). The compose
+        // paths upsample grids at slice time (sampleMap, ≤ 0.04 px) for CPU AND Metal —
+        // the Metal-only step-1 exception predated the shared slicer and had no accuracy
+        // benefit, only the memory bill.
+        let mapStep = 8
         let loadMap: (Int) -> OutOfCoreCompositor.WarpMap? = { idx in
             guard var m = try? CVBackend.buildWarpMaps(cameras: [fullCameras[idx]], sizes: [fullSizes[idx]],
                                                        projection: proj, scale: finalScale / Double(mapStep)).first,
@@ -740,6 +863,83 @@ public struct Stitcher: Sendable {
         let sphere = projection == .spherical
             ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil
         return (canvasW, canvasH, sphere)
+    }
+
+    /// Dense alignment constraints ALONG the seam lines. For every frame pair, walk the
+    /// seam-scale canvas where both ownership masks are mid-valued (the blurred
+    /// transition band = where the seam actually runs), look up each frame's REG-scale
+    /// source coordinate through cheap seam-scale warp maps, and NCC-refine the pair's
+    /// local offset between the two registration images. Survivors are ordinary
+    /// (i, j, si, sj) correspondences at registration scale — the mesh machinery
+    /// projects, splits, and diffuses them exactly like feature inliers, but they sit
+    /// precisely where misalignment is visible in the output.
+    private static func refineSeamMatches(
+        masks: [CVBackend.SeamMask?], regCGs: [CGImage],
+        cameras: [CVBackend.CVCamera], proj: pano_projection_t, seamS: Double
+    ) -> [(i: Int, j: Int, si: SIMD2<Float>, sj: SIMD2<Float>)] {
+        let regSizes = regCGs.map { (w: $0.width, h: $0.height) }
+        guard let maps = try? CVBackend.buildWarpMaps(cameras: cameras, sizes: regSizes,
+                                                      projection: proj, scale: seamS) else { return [] }
+        func src(_ f: Int, _ cx: Int, _ cy: Int) -> SIMD2<Float>? {
+            let m = maps[f]
+            guard m.valid else { return nil }
+            let ix = cx - m.cornerX, iy = cy - m.cornerY
+            guard ix >= 0, iy >= 0, ix < m.mapW, iy < m.mapH else { return nil }
+            let v = SIMD2(m.xmap[iy * m.mapW + ix], m.ymap[iy * m.mapW + ix])
+            guard v.x >= 0, v.y >= 0 else { return nil }
+            return v
+        }
+        var out: [(i: Int, j: Int, si: SIMD2<Float>, sj: SIMD2<Float>)] = []
+        let idxs = (0..<masks.count).filter { masks[$0] != nil && maps.indices.contains($0) && maps[$0].valid }
+        for a in 0..<idxs.count {
+            for bIdx in (a + 1)..<idxs.count {
+                let i = idxs[a], j = idxs[bIdx]
+                guard let mi = masks[i], let mj = masks[j] else { continue }
+                let x0 = max(mi.x, mj.x), y0 = max(mi.y, mj.y)
+                let x1 = min(mi.x + mi.width, mj.x + mj.width)
+                let y1 = min(mi.y + mi.height, mj.y + mj.height)
+                guard x1 - x0 > 4, y1 - y0 > 4 else { continue }
+                var aPts: [SIMD2<Float>] = [], bPts: [SIMD2<Float>] = []
+                for cy in stride(from: y0, to: y1, by: 5) {
+                    for cx in stride(from: x0, to: x1, by: 5) {
+                        let vi = Int(mi.bytes[(cy - mi.y) * mi.width + (cx - mi.x)])
+                        let vj = Int(mj.bytes[(cy - mj.y) * mj.width + (cx - mj.x)])
+                        // Blurred ownership: both frames hold meaningful weight only in
+                        // the transition band around the seam line itself.
+                        guard vi >= 64, vj >= 64, vi + vj >= 160,
+                              let si = src(i, cx, cy), let sj = src(j, cx, cy) else { continue }
+                        aPts.append(si); bPts.append(sj)
+                    }
+                }
+                guard aPts.count >= 4 else { continue }
+                // Cap per pair, spread evenly along the line (samples arrive in scan order).
+                let cap = 80
+                if aPts.count > cap {
+                    let step = Double(aPts.count) / Double(cap)
+                    let sel = (0..<cap).map { Int(Double($0) * step) }
+                    aPts = sel.map { aPts[$0] }; bPts = sel.map { bPts[$0] }
+                }
+                let refined = CVBackend.refinePoints(cgA: regCGs[i], cgB: regCGs[j],
+                                                     aPts: aPts, bGuess: bPts)
+                // Robust per-pair filter: a frame pair's misalignment field is smooth,
+                // so an NCC displacement far from the pair's median is a mismatch
+                // (periodic texture, moving content) — feeding it to the mesh bends
+                // geometry instead of fixing it.
+                var cands: [(k: Int, p: SIMD2<Float>, d: SIMD2<Float>)] = []
+                for (k, r) in refined.enumerated() where r.score >= 0.6 {
+                    cands.append((k, r.p, r.p - bPts[k]))
+                }
+                guard cands.count >= 4 else { continue }
+                func median(_ v: [Float]) -> Float { let s = v.sorted(); return s[s.count / 2] }
+                let mx = median(cands.map { $0.d.x }), my = median(cands.map { $0.d.y })
+                let madX = median(cands.map { abs($0.d.x - mx) }), madY = median(cands.map { abs($0.d.y - my) })
+                let tolX = max(4 * madX, 4), tolY = max(4 * madY, 4)
+                for c in cands where abs(c.d.x - mx) <= tolX && abs(c.d.y - my) <= tolY {
+                    out.append((i: i, j: j, si: aPts[c.k], sj: c.p))
+                }
+            }
+        }
+        return out
     }
 
     // MARK: - Helpers

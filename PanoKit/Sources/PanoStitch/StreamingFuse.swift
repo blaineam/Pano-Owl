@@ -30,6 +30,11 @@ enum StreamingFuse {
         var acc = [Float](repeating: 0, count: stripRows * width * 4)   // rgb·w sums + w sum
         var outBuf = [UInt16](repeating: 0, count: stripRows * width * 4)
         while row0 < height {
+            // Pool per strip: FileHandle.readData returns AUTORELEASED NSData, so without
+            // a drain every strip of every layer stays resident until the fuse returns —
+            // layers × canvas bytes (~3 GB for a 3-layer 100 MP HDR), which is what
+            // actually OOMs, not the strip math. Measured as the HDR memory test's peak.
+            try autoreleasepool {
             let rows = min(stripRows, height - row0)
             try Task.checkCancellation()
             let n = rows * width
@@ -74,6 +79,7 @@ enum StreamingFuse {
             }
             row0 += rows
             progress(Double(row0) / Double(height))
+            }   // autoreleasepool
         }
     }
 }

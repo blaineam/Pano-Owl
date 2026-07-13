@@ -218,6 +218,18 @@ pano_status_t pano_cv_find_seams(const pano_image_t *images, int32_t count,
 /// Free the mask buffers filled by pano_cv_find_seams.
 void pano_cv_free_seam_masks(pano_seam_mask_t *masks, int32_t count);
 
+/// Content-aware seam estimation over CALLER-WARPED geometry: each frame is
+/// warped onto the seam canvas via its provided canvas→source map (the same
+/// pano_warp_map_t layout pano_cv_build_warp_maps returns — pass maps with the
+/// local alignment mesh already baked in), then seams are found exactly as in
+/// pano_cv_find_seams. With mesh-corrected maps the only remaining content
+/// disagreement is UNFIXABLE parallax, so the seam routes around close
+/// objects instead of cutting through them. Entries with valid == 0 are
+/// skipped. `out_masks` is a caller-allocated array of `count` entries.
+pano_status_t pano_cv_find_seams_remap(const pano_image_t *images, int32_t count,
+                                       const pano_warp_map_t *maps,
+                                       pano_seam_mask_t *out_masks);
+
 /// Forward-project source points onto the canvas at `scale` via OpenCV's
 /// warpPoint — the EXACT convention the warp maps use, so mesh-warp residuals
 /// measured here line up with the compositor's sampling. `pts` is in/out
@@ -227,6 +239,17 @@ pano_status_t pano_cv_warp_points(const pano_camera_t *cameras, int32_t camera_c
                                   pano_projection_t projection, double scale,
                                   const int32_t *frame_idx, float *pts,
                                   int32_t point_count);
+
+/// Refine sparse correspondences by normalized cross-correlation template
+/// matching (TM_CCOEFF_NORMED): for each point k, a (2·half+1)² patch around
+/// `a_pts[k]` in image A is searched within ±`search` px of `b_guess[k]` in
+/// image B; the sub-pixel peak is written to `out_b[k]` and its NCC score to
+/// `out_score[k]` (−1 when the patch/window falls outside either image).
+/// Coordinates are 2 floats (x,y) per point in each image's own pixel space.
+pano_status_t pano_cv_refine_points(const pano_image_t *img_a, const pano_image_t *img_b,
+                                    const float *a_pts, const float *b_guess, int32_t count,
+                                    int32_t half, int32_t search,
+                                    float *out_b, float *out_score);
 
 /// Free any buffer returned by the bridge.
 void pano_cv_free(void *ptr);

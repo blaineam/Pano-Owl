@@ -47,12 +47,32 @@ void pano_cv_free_seam_masks(pano_seam_mask_t *masks, int32_t count) {
     (void)masks; (void)count;
 }
 
+pano_status_t pano_cv_find_seams_remap(const pano_image_t *images, int32_t count,
+                                       const pano_warp_map_t *maps,
+                                       pano_seam_mask_t *out_masks) {
+    (void)images; (void)maps;
+    if (out_masks && count > 0) memset(out_masks, 0, sizeof(pano_seam_mask_t) * (size_t)count);
+    return PANO_ERR_NOT_IMPLEMENTED;
+}
+
 pano_status_t pano_cv_warp_points(const pano_camera_t *cameras, int32_t camera_count,
                                   pano_projection_t projection, double scale,
                                   const int32_t *frame_idx, float *pts,
                                   int32_t point_count) {
     (void)cameras; (void)camera_count; (void)projection; (void)scale;
     (void)frame_idx; (void)pts; (void)point_count;
+    return PANO_ERR_NOT_IMPLEMENTED;
+}
+
+pano_status_t pano_cv_refine_points(const pano_image_t *img_a, const pano_image_t *img_b,
+                                    const float *a_pts, const float *b_guess, int32_t count,
+                                    int32_t half, int32_t search,
+                                    float *out_b, float *out_score) {
+    (void)img_a; (void)img_b; (void)a_pts; (void)b_guess; (void)half; (void)search;
+    for (int k = 0; k < count; ++k) {
+        if (out_b) { out_b[k * 2] = 0; out_b[k * 2 + 1] = 0; }
+        if (out_score) out_score[k] = -1;
+    }
     return PANO_ERR_NOT_IMPLEMENTED;
 }
 
@@ -107,6 +127,7 @@ void pano_cv_free(void *ptr) { std::free(ptr); }
 #include <opencv2/stitching/detail/seam_finders.hpp>
 #include <opencv2/core/ocl.hpp>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 #include <queue>
 #include <algorithm>
@@ -143,6 +164,18 @@ void identity9(double out[9]) {
     memcpy(out, I, sizeof(I));
 }
 
+// Registration must be a pure function of its inputs. OpenCV's ORB→FLANN-LSH
+// matcher builds its hash tables from the process-global rand() stream, and
+// RANSAC draws from the per-thread cv::theRNG() — both are consumed by every
+// stitch, so the SECOND stitch in one process saw different matches than a
+// fresh launch (QA: identical frames registered rotational camGeo on first
+// run, then fell back to a degenerate 1.5-gigapixel planar composite on the
+// next). Re-seed both at every matching entry point.
+void seedMatchingRNGs() {
+    cv::setRNGSeed(0x5EED);
+    srand(0x5EED);
+}
+
 } // namespace
 
 extern "C" {
@@ -163,6 +196,8 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
     const int n = image_count;
     const bool affine = (model == PANO_CAMERA_AFFINE);
     const float conf = (match_conf > 0.f && match_conf <= 1.f) ? match_conf : 0.65f;
+
+    seedMatchingRNGs();
 
     // Allocate the full-size output up front; unmatched images stay valid=0.
     pano_camera_t *cams = (pano_camera_t *)calloc((size_t)n, sizeof(pano_camera_t));
@@ -276,6 +311,14 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
         }
 
         // 5) Best-effort camera params (focal/R) for the spherical/cylindrical path.
+        const bool camDiag = getenv("PANO_CV_DIAG") != nullptr;
+        if (camDiag) {
+            for (const auto &m : pairwise) {
+                if (m.src_img_idx < 0 || m.dst_img_idx < 0 || m.src_img_idx >= m.dst_img_idx) continue;
+                fprintf(stderr, "PANO_CV: edge %d-%d conf=%.3f inliers=%d matches=%zu\n",
+                        m.src_img_idx, m.dst_img_idx, m.confidence, m.num_inliers, m.matches.size());
+            }
+        }
         std::vector<CameraParams> cameras;
         bool haveCameras = false;
         try {
@@ -283,6 +326,11 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                 ? Ptr<Estimator>(makePtr<AffineBasedEstimator>())
                 : Ptr<Estimator>(makePtr<HomographyBasedEstimator>());
             if ((*estimator)(features, pairwise, cameras)) {
+                if (camDiag) {
+                    for (size_t i = 0; i < cameras.size(); ++i)
+                        fprintf(stderr, "PANO_CV: estimator cam %zu focal=%.3f ppx=%.1f ppy=%.1f\n",
+                                i, cameras[i].focal, cameras[i].ppx, cameras[i].ppy);
+                }
                 for (auto &cam : cameras) { Mat R; cam.R.convertTo(R, CV_32F); cam.R = R; }
                 // Seed focal from the EXIF prior (pixels) so a handful of bad homographies
                 // from repetitive texture can't send the focal estimate — and the canvas
@@ -295,11 +343,72 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                         cameras[i].ppy    = features[i].img_size.height * 0.5;
                     }
                 }
+                auto camsUsable = [](const std::vector<CameraParams> &cs) {
+                    for (const auto &c : cs) {
+                        if (!std::isfinite(c.focal) || c.focal <= 0) return false;
+                        Mat R64; c.R.convertTo(R64, CV_64F);
+                        for (int e = 0; e < 9; ++e)
+                            if (!std::isfinite(R64.at<double>(e / 3, e % 3))) return false;
+                    }
+                    return true;
+                };
                 Ptr<BundleAdjusterBase> adj = affine
                     ? Ptr<BundleAdjusterBase>(makePtr<BundleAdjusterAffinePartial>())
                     : Ptr<BundleAdjusterBase>(makePtr<BundleAdjusterRay>());
-                adj->setConfThresh(conf);
-                if ((*adj)(features, pairwise, cameras)) {
+                // The adjuster mutates its cameras in place and reports failure when the
+                // LM solve went singular (NaN params) — adjust a COPY so a failed attempt
+                // can't corrupt the estimator's (usable) cameras.
+                auto tryAdjust = [&](float thresh) {
+                    adj->setConfThresh(thresh);
+                    std::vector<CameraParams> attempt = cameras;
+                    if (!(*adj)(features, pairwise, attempt) || !camsUsable(attempt)) return false;
+                    cameras = std::move(attempt);
+                    return true;
+                };
+                bool adjusted = tryAdjust(conf);
+                if (!adjusted && !affine) {
+                    // Repetitive texture (grids, tiles, windows) aliases ORB matches into
+                    // spurious low-confidence edges between NON-overlapping frames; those
+                    // contradictory constraints make the ray solve singular (NaN) and the
+                    // whole adjustment reports failure even though the adjacent-frame edges
+                    // are excellent. Retry trusting only confident edges (OpenCV's ≥1.0
+                    // same-panorama threshold) — but only if those edges still connect
+                    // every kept frame, else the solve is under-constrained (gauge freedom
+                    // per component) and could place islands arbitrarily.
+                    const float strict = std::max(1.0f, conf);
+                    std::vector<int> parent(k);
+                    for (int i = 0; i < k; ++i) parent[i] = i;
+                    std::function<int(int)> find = [&](int x) {
+                        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+                        return x;
+                    };
+                    for (const auto &m : pairwise) {
+                        if (m.src_img_idx < 0 || m.dst_img_idx < 0) continue;
+                        if (m.confidence > strict)
+                            parent[find(m.src_img_idx)] = find(m.dst_img_idx);
+                    }
+                    bool connected = true;
+                    for (int i = 1; i < k && connected; ++i) connected = (find(i) == find(0));
+                    if (connected) adjusted = tryAdjust(strict);
+                    if (camDiag) fprintf(stderr, "PANO_CV: adjuster retry at conf %.2f %s\n",
+                                         strict, !connected ? "skipped (disconnected)"
+                                                            : (adjusted ? "ok" : "FAILED"));
+                }
+                if (camDiag) {
+                    fprintf(stderr, "PANO_CV: bundle adjuster %s\n", adjusted ? "ok" : "FAILED");
+                    for (size_t i = 0; i < cameras.size(); ++i)
+                        fprintf(stderr, "PANO_CV: cam %zu focal=%.3f\n", i, cameras[i].focal);
+                }
+                // Adjusted or not, the homography estimator's cameras are usable
+                // best-effort geometry (focals from autocalib, rotations chained from
+                // the pairwise homographies): for a rotational capture even an
+                // unadjusted spherical warp beats the planar fallback, which composes
+                // the same geometry onto a plane and stretches wildly. The AFFINE
+                // estimator sets no real focal (defaults to 1), so it still requires a
+                // successful adjustment.
+                haveCameras = (adjusted || !affine)
+                           && (cameras.size() == (size_t)k) && camsUsable(cameras);
+                if (haveCameras) {
                     // Guard a diverged solve: pull any non-finite / wildly-off focal back to
                     // the prior so one bad camera can't explode the median focal → canvas.
                     if (focal_prior > 0) {
@@ -315,10 +424,17 @@ pano_status_t pano_cv_register(const pano_image_t *images, int32_t image_count,
                         waveCorrect(rmats, WAVE_CORRECT_HORIZ);
                         for (size_t i = 0; i < cameras.size(); ++i) cameras[i].R = rmats[i];
                     }
-                    haveCameras = (cameras.size() == (size_t)k);
                 }
+            } else if (camDiag) {
+                fprintf(stderr, "PANO_CV: estimator FAILED\n");
             }
-        } catch (...) { haveCameras = false; }
+        } catch (const cv::Exception &e) {
+            if (camDiag) fprintf(stderr, "PANO_CV: camera estimation threw: %s\n", e.what());
+            haveCameras = false;
+        } catch (...) {
+            if (camDiag) fprintf(stderr, "PANO_CV: camera estimation threw (non-cv)\n");
+            haveCameras = false;
+        }
 
         // Median focal → canvas scale hint for the spherical warper.
         double medianFocal = 0;
@@ -676,6 +792,7 @@ pano_status_t pano_cv_group(const pano_image_t *images, int32_t image_count,
     const int n = image_count;
     const bool affine = (model == PANO_CAMERA_AFFINE);
     const float conf = (match_conf > 0.f && match_conf <= 1.f) ? match_conf : 0.65f;
+    seedMatchingRNGs();
     try {
         Ptr<Feature2D> finder = ORB::create(2500);
         std::vector<ImageFeatures> features(n);
@@ -850,6 +967,64 @@ pano_status_t pano_cv_find_seams(const pano_image_t *images, int32_t count,
     }
 }
 
+pano_status_t pano_cv_find_seams_remap(const pano_image_t *images, int32_t count,
+                                       const pano_warp_map_t *maps,
+                                       pano_seam_mask_t *out_masks) {
+    using namespace cv::detail;
+    if (!images || !maps || !out_masks || count <= 0) return PANO_ERR_INVALID_INPUT;
+    memset(out_masks, 0, sizeof(pano_seam_mask_t) * (size_t)count);
+    cv::ocl::setUseOpenCL(false);
+    try {
+        std::vector<Point> corners;
+        std::vector<UMat> warpedF;               // CV_32FC3 for the seam finder
+        std::vector<UMat> masks;                 // CV_8U, mutated in place by find()
+        std::vector<int> origIdx;
+        for (int i = 0; i < count; ++i) {
+            const pano_warp_map_t &mp = maps[i];
+            if (!mp.valid || !mp.xmap || !mp.ymap || mp.map_w <= 0 || mp.map_h <= 0) continue;
+            Mat bgr = toBGR(images[i]);
+            if (bgr.empty()) continue;
+            // The provided canvas→source maps ARE cv::remap's coordinate maps; negative
+            // (no-source) entries fall outside the image and land on the 0 border.
+            Mat mapx(mp.map_h, mp.map_w, CV_32F, const_cast<float *>(mp.xmap));
+            Mat mapy(mp.map_h, mp.map_w, CV_32F, const_cast<float *>(mp.ymap));
+            Mat warped, wmask;
+            remap(bgr, warped, mapx, mapy, INTER_LINEAR, BORDER_CONSTANT, Scalar::all(0));
+            Mat white(bgr.size(), CV_8U, Scalar::all(255));
+            remap(white, wmask, mapx, mapy, INTER_NEAREST, BORDER_CONSTANT, Scalar::all(0));
+            if (warped.empty() || wmask.empty()) continue;
+            Mat f; warped.convertTo(f, CV_32F);
+            corners.push_back(Point(mp.corner_x, mp.corner_y));
+            warpedF.push_back(f.getUMat(ACCESS_READ));
+            masks.push_back(wmask.getUMat(ACCESS_RW));
+            origIdx.push_back(i);
+        }
+        if (origIdx.size() < 2) return PANO_OK;   // nothing to seam
+
+        Ptr<SeamFinder> finder = makePtr<DpSeamFinder>(DpSeamFinder::COLOR_GRAD);
+        finder->find(warpedF, corners, masks);
+
+        for (size_t k = 0; k < origIdx.size(); ++k) {
+            Mat m = masks[k].getMat(ACCESS_READ).clone();
+            if (m.empty()) continue;
+            // Same wide pre-blur as pano_cv_find_seams (see that function's comment).
+            int kk = std::max(5, ((std::max(m.cols, m.rows) / 64) | 1));
+            cv::blur(m, m, cv::Size(kk, kk));
+            pano_seam_mask_t &out = out_masks[origIdx[k]];
+            out.width = m.cols; out.height = m.rows;
+            out.x = corners[k].x; out.y = corners[k].y;
+            out.mask = (uint8_t *)malloc((size_t)m.cols * m.rows);
+            if (!out.mask) { pano_cv_free_seam_masks(out_masks, count); return PANO_ERR_OUT_OF_MEMORY; }
+            for (int r = 0; r < m.rows; ++r)
+                memcpy(out.mask + (size_t)r * m.cols, m.ptr<uint8_t>(r), (size_t)m.cols);
+        }
+        return PANO_OK;
+    } catch (...) {
+        pano_cv_free_seam_masks(out_masks, count);
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
+}
+
 void pano_cv_free_seam_masks(pano_seam_mask_t *masks, int32_t count) {
     if (!masks) return;
     for (int i = 0; i < count; ++i) {
@@ -892,6 +1067,76 @@ pano_status_t pano_cv_warp_points(const pano_camera_t *cameras, int32_t camera_c
             if (f < 0 || f >= camera_count) return PANO_ERR_INVALID_INPUT;
             cv::Point2f out = warper->warpPoint(cv::Point2f(pts[k * 2], pts[k * 2 + 1]), Ks[f], Rs[f]);
             pts[k * 2] = out.x; pts[k * 2 + 1] = out.y;
+        }
+        return PANO_OK;
+    } catch (...) {
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
+}
+
+pano_status_t pano_cv_refine_points(const pano_image_t *img_a, const pano_image_t *img_b,
+                                    const float *a_pts, const float *b_guess, int32_t count,
+                                    int32_t half, int32_t search,
+                                    float *out_b, float *out_score) {
+    if (!img_a || !img_b || !a_pts || !b_guess || !out_b || !out_score ||
+        count <= 0 || half < 2 || search < 1)
+        return PANO_ERR_INVALID_INPUT;
+    for (int k = 0; k < count; ++k) {
+        out_b[k * 2] = b_guess[k * 2]; out_b[k * 2 + 1] = b_guess[k * 2 + 1];
+        out_score[k] = -1;
+    }
+    try {
+        Mat grayA, grayB;
+        cvtColor(toBGR(*img_a), grayA, COLOR_BGR2GRAY);
+        cvtColor(toBGR(*img_b), grayB, COLOR_BGR2GRAY);
+        const int tpl = 2 * half + 1;
+        const int win = tpl + 2 * search;
+        for (int k = 0; k < count; ++k) {
+            const int ax = (int)std::lround(a_pts[k * 2]), ay = (int)std::lround(a_pts[k * 2 + 1]);
+            const int bx = (int)std::lround(b_guess[k * 2]), by = (int)std::lround(b_guess[k * 2 + 1]);
+            if (ax - half < 0 || ay - half < 0 || ax + half >= grayA.cols || ay + half >= grayA.rows)
+                continue;
+            if (bx - half - search < 0 || by - half - search < 0 ||
+                bx + half + search >= grayB.cols || by + half + search >= grayB.rows)
+                continue;
+            Mat tplROI = grayA(cv::Rect(ax - half, ay - half, tpl, tpl));
+            Mat winROI = grayB(cv::Rect(bx - half - search, by - half - search, win, win));
+            Mat resp;
+            matchTemplate(winROI, tplROI, resp, TM_CCOEFF_NORMED);   // (2·search+1)² response
+            double minV, maxV; cv::Point minL, maxL;
+            minMaxLoc(resp, &minV, &maxV, &minL, &maxL);
+            if (!std::isfinite(maxV)) continue;
+            // Distinctness: a periodic texture (floor planks, shutter louvers) produces
+            // a comb of near-equal peaks and NCC happily locks one period off — which
+            // is worse than no constraint. Suppress a radius around the winner and
+            // require the runner-up to be clearly weaker.
+            {
+                Mat resp2 = resp.clone();
+                const int rad = 3;
+                cv::Rect blank(std::max(0, maxL.x - rad), std::max(0, maxL.y - rad),
+                               std::min(resp.cols - std::max(0, maxL.x - rad), 2 * rad + 1),
+                               std::min(resp.rows - std::max(0, maxL.y - rad), 2 * rad + 1));
+                resp2(blank).setTo(-1);
+                double second; minMaxLoc(resp2, nullptr, &second, nullptr, nullptr);
+                if (second > 0.9 * maxV) continue;   // ambiguous — leave score at -1
+            }
+            // Sub-pixel: 1-D parabola through the peak's neighbours in x and y.
+            float dx = 0, dy = 0;
+            if (maxL.x > 0 && maxL.x < resp.cols - 1) {
+                float l = resp.at<float>(maxL.y, maxL.x - 1), c = resp.at<float>(maxL.y, maxL.x),
+                      r = resp.at<float>(maxL.y, maxL.x + 1);
+                float den = l - 2 * c + r;
+                if (std::fabs(den) > 1e-6f) dx = std::max(-0.5f, std::min(0.5f, 0.5f * (l - r) / den));
+            }
+            if (maxL.y > 0 && maxL.y < resp.rows - 1) {
+                float t = resp.at<float>(maxL.y - 1, maxL.x), c = resp.at<float>(maxL.y, maxL.x),
+                      b = resp.at<float>(maxL.y + 1, maxL.x);
+                float den = t - 2 * c + b;
+                if (std::fabs(den) > 1e-6f) dy = std::max(-0.5f, std::min(0.5f, 0.5f * (t - b) / den));
+            }
+            out_b[k * 2]     = (float)(bx - search + maxL.x) + dx;
+            out_b[k * 2 + 1] = (float)(by - search + maxL.y) + dy;
+            out_score[k] = (float)maxV;
         }
         return PANO_OK;
     } catch (...) {

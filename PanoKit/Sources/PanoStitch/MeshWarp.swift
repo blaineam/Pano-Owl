@@ -99,7 +99,7 @@ enum MeshWarp {
                             fScale: Float,
                             projected: [SIMD2<Float>],
                             fdStep: Float,
-                            gridCell: Float = 384) -> [Int: FrameMesh] {
+                            gridCell: Float = 192) -> [Int: FrameMesh] {
         guard matches.count * 4 == projected.count, fdStep > 0 else { return [:] }
         var constraints: [[Constraint]] = Array(repeating: [], count: frameCount)
         for (k, m) in matches.enumerated() {
@@ -162,8 +162,13 @@ enum MeshWarp {
                 tx[idx] += wgt * c.d.x; ty[idx] += wgt * c.d.y; tw[idx] += wgt
             }
         }
-        let lambdaData: Float = 2.0, lambdaZero: Float = 0.05
-        for _ in 0..<200 {
+        // Data term must DOMINATE the Laplacian at constrained nodes or the solved
+        // field undershoots: at λ=2 a node with one constraint kept only ~1/3 of its
+        // correction (measured post-mesh residuals ~half of pre — sheared seams).
+        // λ=10 pins constrained nodes near their targets while the Laplacian still
+        // interpolates unconstrained ones; the weak zero prior keeps bare regions rigid.
+        let lambdaData: Float = 10.0, lambdaZero: Float = 0.05
+        for _ in 0..<500 {
             for yi in 0..<gh {
                 for xi in 0..<gw {
                     let i = yi * gw + xi

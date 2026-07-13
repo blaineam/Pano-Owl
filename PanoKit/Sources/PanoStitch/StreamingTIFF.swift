@@ -39,27 +39,33 @@ enum StreamingTIFF {
         var stripOffsets = [UInt64](), stripByteCounts = [UInt64]()
         var pos: UInt64 = 16
         for s in 0..<nStrips {
-            try Task.checkCancellation()   // user aborted → stop streaming the gigapixel encode promptly
-            let r0 = s * stripRows, rows = min(stripRows, height - r0)
-            try inH.seek(toOffset: UInt64(r0 * inRowBytes))
-            let inData = inH.readData(ofLength: rows * inRowBytes)
-            guard inData.count == rows * inRowBytes else { throw TIFFError.io }
-            var outData = Data(count: rows * outRowBytes)
-            outData.withUnsafeMutableBytes { dst in
-                inData.withUnsafeBytes { src in
-                    if sixteen {
-                        dst.copyMemory(from: src)                      // identical RGBA16-LE layout
-                    } else {
-                        let s16 = src.bindMemory(to: UInt16.self)
-                        let d8 = dst.bindMemory(to: UInt8.self)
-                        for i in 0..<(rows * width * 4) { d8[i] = UInt8(truncatingIfNeeded: s16[i] >> 8) }
+            // Pool per strip: FileHandle read/write traffic in NSData is AUTORELEASED,
+            // so without a drain the "streaming" encode retains every strip it has
+            // already written — the whole raw canvas (~790 MB at 100 MP), defeating
+            // the point of streaming (measured as the TIFF memory test's entire peak).
+            try autoreleasepool {
+                try Task.checkCancellation()   // user aborted → stop streaming the gigapixel encode promptly
+                let r0 = s * stripRows, rows = min(stripRows, height - r0)
+                try inH.seek(toOffset: UInt64(r0 * inRowBytes))
+                let inData = inH.readData(ofLength: rows * inRowBytes)
+                guard inData.count == rows * inRowBytes else { throw TIFFError.io }
+                var outData = Data(count: rows * outRowBytes)
+                outData.withUnsafeMutableBytes { dst in
+                    inData.withUnsafeBytes { src in
+                        if sixteen {
+                            dst.copyMemory(from: src)                      // identical RGBA16-LE layout
+                        } else {
+                            let s16 = src.bindMemory(to: UInt16.self)
+                            let d8 = dst.bindMemory(to: UInt8.self)
+                            for i in 0..<(rows * width * 4) { d8[i] = UInt8(truncatingIfNeeded: s16[i] >> 8) }
+                        }
                     }
                 }
+                stripOffsets.append(pos)
+                stripByteCounts.append(UInt64(outData.count))
+                out.write(outData)
+                pos += UInt64(outData.count)
             }
-            stripOffsets.append(pos)
-            stripByteCounts.append(UInt64(outData.count))
-            out.write(outData)
-            pos += UInt64(outData.count)
         }
 
         // --- IFD (BigTIFF: 8-byte tag count, 20-byte entries, 8-byte next-IFD) ---

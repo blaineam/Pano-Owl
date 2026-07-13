@@ -30,6 +30,74 @@ semantic versioning.
   shares only featureless wall with the rest (correctly excluded).
 
 ### Fixed
+- **Sheared edges at seams (field report 2026-07-12: cabinet/shutter/chair
+  edges visibly broken at 100% zoom despite a clean overview):** three-part
+  alignment overhaul, validated on the reporting capture with new
+  `mesh-residuals` diag telemetry (pre-mesh misalignment measured at
+  p50 17 px / p90 51 px on the full canvas — handheld translation the
+  rotation-only model cannot represent).
+  1. *Mesh solver actually reaches its targets:* data weight λ 2→10, control
+     grid 384→192 px, 500 relaxation iterations — constrained nodes previously
+     kept only ~⅓ of their correction, so the mesh removed barely half the
+     residual even at its own constraint points.
+  2. *Seam-line NCC constraints* (`pano_cv_refine_points`): registration
+     inliers sit where ORB found texture, rarely where the seam runs. The
+     ownership-transition band of every frame pair is now sampled and
+     NCC-refined between the reg-scale frames (periodic-texture distinctness
+     gate + per-pair median/MAD outlier filter — floor planks and shutter
+     louvers alias template matching one period off), and survivors feed the
+     mesh as ordinary correspondences exactly where misalignment is visible.
+  3. *Seams recut on mesh-corrected geometry* (`pano_cv_find_seams_remap`):
+     pass-1 seams saw raw camera warps, where a wall's alignment error and a
+     chair's parallax are indistinguishable (~2 px each at seam scale) — so
+     seams cut straight through close objects. After the mesh aligns
+     everything alignable, the recut sees pure parallax and routes around it:
+     the reporting capture's split chair back is whole again, shutters and
+     cabinet lines connect across seams. Cost ≈ +6 s on a 90 s, 240 MP stitch.
+- **Bundle-adjuster failure no longer silently discards camera geometry**:
+  repetitive texture (grids, tiles, windows) aliases ORB into spurious
+  low-confidence matches between non-overlapping frames; at the default match
+  confidence those contradictory constraints made BundleAdjusterRay's LM solve
+  go singular (NaN) and OpenCV reported failure — so perfectly good estimator
+  cameras (focal within 1% of truth) were thrown away and rotational captures
+  fell back to a stretched planar mosaic. The bridge now retries the
+  adjustment trusting only confident (≥ 1.0) edges when they still connect
+  every frame, and keeps the estimator's unadjusted cameras as a last resort
+  (homography model only — the affine estimator has no real focal).
+  Regression test: `AdjusterRetryTests` (the 48px-grid synthetic that
+  reproduced it — the failure was input-specific, not an iOS-slice quirk).
+- **`PanoResult.projection` reports the projection that actually composed** —
+  `.planar` when the projection path fell back — instead of echoing the
+  request. The 360° viewer no longer wraps a planar-fallback mosaic onto a
+  sphere, and `runtimeSpherical` now genuinely asserts the spherical warp ran
+  (it used to "pass" on a 6499×3192 planar composite of 0.9 MP of input).
+- **Device OOM on large foreground stitches** (field crash 2026-07-12: 14-frame
+  281 MP stitch jetsam-killed mid-compose at 3.3 GB): the Metal compose path
+  still built FULL-RES warp maps (~600–800 MB per frame at large footprints),
+  so the 200 MB map cache couldn't hold even one and every tile column rebuilt
+  them — with OpenCV's transient copy doubling each spike. Metal now uses the
+  same 8× subsampled grids the CPU path adopted in `6aaee45` (both compose
+  back-ends already upsample grids at slice time, ≤ 0.04 px), cutting resident
+  map memory from ~616 MB to ~10 MB and eliminating the rebuild churn.
+- **HDR fuse + BigTIFF encoder silently retained the whole canvas:**
+  `FileHandle.readData` returns autoreleased NSData, and neither strip loop
+  drained a pool — StreamingFuse held layers × canvas (~3 GB for a 3-layer
+  100 MP HDR, a guaranteed device OOM) and StreamingTIFF held the full raw
+  canvas (~790 MB at 100 MP) despite both being designed to stream. Per-strip
+  autorelease pools restore true streaming (HDR memory test: Δ3054 → Δ197 MB).
+- **Registration is deterministic again — same frames, same panorama:**
+  OpenCV's ORB→FLANN-LSH matcher hashes from the process-global `rand()`
+  stream and RANSAC draws from the per-thread `cv::theRNG()`, so the SECOND
+  stitch in one app session saw different matches than a fresh launch — QA
+  reproduced the same capture registering rotational on launch and then
+  falling back to a degenerate 1.5-gigapixel planar composite on the next run.
+  Both RNGs are now re-seeded at every matching entry point.
+- **Memory-budget tests measure per-test deltas and can't contaminate each
+  other:** the suite is serialized behind a process-wide stitch gate (shared
+  with the heavy runtime tests), samples footprint as a baseline delta instead
+  of the process-lifetime absolute, and carries separately calibrated
+  simulator vs device budgets (sim `phys_footprint` barely counts Metal
+  memory, so shared numbers misfired both ways).
 - **Round 2 of the field-report fixes (2026-07-12):**
   - *Guide transient (shift + late snap-back):* the post-capture re-anchor is
     now a ~2 s settle window that nulls the motion-referenced error every
