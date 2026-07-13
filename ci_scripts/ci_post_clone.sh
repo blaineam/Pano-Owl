@@ -20,6 +20,18 @@ done
 
 cd "$CI_PRIMARY_REPOSITORY_PATH"
 
+# OpenCV's Obj-C binding generator runs a bare `python` from inside an Xcode Run
+# Script phase. Those phases get a sanitized PATH that does NOT include the build
+# script's mktemp shim dir, so `python` resolves to /usr/bin/python — the
+# xcode-select stub — and dies ("Failed to locate 'python'"). Homebrew's bin IS
+# on the default PATH, so drop a durable python→python3 symlink there. Guarded so
+# it only acts when a real `python` is absent (e.g. Xcode Cloud, not a dev Mac).
+if ! command -v python >/dev/null 2>&1; then
+  BREW_BIN="$(brew --prefix)/bin"
+  ln -sf "$(command -v python3)" "${BREW_BIN}/python"
+  echo "Shimmed python → $(command -v python3) at ${BREW_BIN}/python"
+fi
+
 # CVBridge links a lean opencv2.xcframework that is gitignored (~90 MB). When it
 # isn't vendored yet, build it (also generates cv_headers). ~20 min cold.
 if [ -x "CVPrebuilt/build-opencv-xcframework.sh" ] && [ ! -d "PanoKit/Vendor/opencv2.xcframework" ]; then
