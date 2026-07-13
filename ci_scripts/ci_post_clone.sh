@@ -7,8 +7,16 @@ set -euo pipefail
 
 echo "=== Pano Owl: Xcode Cloud Post-Clone ==="
 
-echo "Installing XcodeGen..."
-brew install xcodegen
+# XcodeGen (project.yml → .xcodeproj). cmake + ninja are needed by OpenCV's
+# platforms/apple/build_xcframework.py (Xcode Cloud images ship neither) — the
+# post-clone failed at "FileNotFoundError: 'cmake'" without them. Only install
+# what's missing so warm runs stay fast.
+echo "Installing build tools (xcodegen, cmake, ninja)..."
+for tool in xcodegen cmake ninja; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    brew install "$tool"
+  fi
+done
 
 cd "$CI_PRIMARY_REPOSITORY_PATH"
 
