@@ -6,6 +6,8 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-07-13
+
 ### Added
 - **Pivot-drift coaching during capture:** the rotation-only stitch model
   assumes every frame shares one optical centre, so stance drift between
