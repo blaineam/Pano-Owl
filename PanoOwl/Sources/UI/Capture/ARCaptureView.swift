@@ -230,9 +230,33 @@ struct ARCaptureView: View {
                 Label("Soft focus — re-aim this spot", systemImage: "camera.metering.unknown")
                     .font(.caption).foregroundStyle(.orange)
             }
+            if cam.pivotDriftActive {
+                pivotDriftCoach
+            }
         }
         .padding(12)
         .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    /// Session-long stance-drift coaching: shows how far the camera has wandered from
+    /// the pivot anchor and an arrow pointing the way back. Every centimetre of drift
+    /// becomes parallax the stitcher can't fully hide on close objects, so the earlier
+    /// the user corrects, the cleaner the seams.
+    private var pivotDriftCoach: some View {
+        let d = cam.pivotDriftScreenDir
+        let hard = cam.pivotDriftCM > ARCaptureController.pivotDriftHardCM
+        return HStack(spacing: 6) {
+            if d != .zero {
+                Image(systemName: "arrow.up")
+                    .font(.caption.bold())
+                    .rotationEffect(.radians(atan2(d.x, -d.y)))
+            }
+            Text(String(format: hard ? "%.0f cm off your pivot — step back to keep seams clean"
+                                     : "%.0f cm off your pivot — drift back as you go", cam.pivotDriftCM))
+                .font(.caption)
+        }
+        .foregroundStyle(hard ? Color.red : Color.yellow)
+        .animation(.easeOut(duration: 0.2), value: hard)
     }
 
     private var controls: some View {

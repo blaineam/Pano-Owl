@@ -458,7 +458,8 @@ final class CameraController: NSObject {
     var settingsLocked = true            // lock AE/AWB/focus at start for matched frames
     var shape: Shape = .levelRow
     var guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
-                                                     horizontalFOV: 65, verticalFOV: 48, horizontalSweep: 360))
+                                                     horizontalFOV: 65, verticalFOV: 48, horizontalSweep: 360,
+                                                     overlap: ARCaptureController.pivotGridOverlap))
     /// Captured frames with capture direction + thumbnail — drives the spatial
     /// (AR-style) overlay and per-frame redo. `capturedURLs` stays for the stitch flow.
     var captures: [CapturedFrame] = []
@@ -595,7 +596,8 @@ final class CameraController: NSObject {
         // so it grows outward from your start and you stop whenever (tap Stitch).
         guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
                                                      horizontalFOV: fov, verticalFOV: fov * 0.75,
-                                                     horizontalSweep: 360, verticalSweep: 140))
+                                                     horizontalSweep: 360, verticalSweep: 140,
+                                                     overlap: ARCaptureController.pivotGridOverlap))
         aimTargetID = nil
     }
 

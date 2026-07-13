@@ -165,6 +165,30 @@ final class ARCaptureController: NSObject {
     }
     nonisolated static let driftLimitCM = 3.0
     nonisolated static let tiltLimitDeg = 5.0
+
+    // MARK: Pivot-drift coaching (whole session, ARKit-tracked — distinct from the
+    // CoreMotion hold-still drift above, which only covers the ~1 s capture pause).
+    /// Camera distance from the pivot anchor (cm), updated every AR frame in pivot mode.
+    var pivotDriftCM = 0.0
+    /// Unit direction the user should MOVE to return to the pivot, in current-orientation
+    /// screen axes (x right, y down). Zero when the offset is along the view axis.
+    var pivotDriftScreenDir = SIMD2<Double>(0, 0)
+    /// Coaching appears past the soft limit; past the hard limit auto-capture pauses so
+    /// parallax isn't silently baked into the frames (manual shutter still works).
+    nonisolated static let pivotDriftSoftCM = 8.0
+    nonisolated static let pivotDriftHardCM = 20.0
+    /// True when the drift coaching UI should show (pivot capture in progress, drifted).
+    var pivotDriftActive: Bool {
+        started && !usesPlane && !isGuide && pivotDriftCM > Self.pivotDriftSoftCM
+    }
+
+    /// Pivot grid overlap between adjacent cells. Was 0.5; 0.62 shrinks the angular step
+    /// to ~0.38×FOV (portrait yaw ≈ 21° instead of ~28°, ~1.4× the frames for the same
+    /// sweep). Denser cells mean adjacent frames are captured closer together in time
+    /// and stance, so each seam hides LESS translation parallax — the dominant remaining
+    /// stitch artifact on close objects — and every seam has more overlap to route
+    /// around what parallax remains.
+    nonisolated static let pivotGridOverlap = 0.62
     private var driftBaseline: CMAttitude?
     /// Translation dead-reckoning for the hold-still window. ZUPT-based — see
     /// DriftIntegrator; stillness can no longer accumulate phantom centimeters
@@ -543,6 +567,7 @@ final class ARCaptureController: NSObject {
         blurAttempts.removeAll()
         aimTargetID = nil; onTargetNow = false; preCaptureForward = nil
         activeRing = nil; frontierPoints = []; capturedPoints = []
+        pivotDriftCM = 0; pivotDriftScreenDir = .zero
         guideCells.removeAll(); guideCount = 0; guideCapturedPoints = []
         statusText = captureMode == .planar ? "Point at the surface to detect it"
             : (isGuide ? "Pan slowly to start tracking, then anchor your start point"
@@ -747,6 +772,23 @@ final class ARCaptureController: NSObject {
 
         if usesPlane { handlePlanar(frame); return }
 
+        // Pivot-drift coaching: every frame of a pivot capture should share ONE optical
+        // centre. Stance drift between frames becomes translation the rotation-only
+        // stitch model cannot represent — measured at 17–51 px of seam misalignment per
+        // ~20 cm of drift on a room-scale canvas (the "sheared edges" field reports).
+        // ARKit tracks the camera's world position continuously, so coach the user back
+        // toward the anchor instead of silently baking parallax into the capture.
+        if !isGuide {
+            let d = position(of: frame) - centerPos
+            pivotDriftCM = Double(simd_length(d)) * 100
+            // Direction the USER should move, in current-orientation screen axes
+            // (x right, y down) — viewMatrix applies the interface rotation for us.
+            let vm = frame.camera.viewMatrix(for: interfaceOrientation)
+            let back = vm * simd_float4(-d, 0)
+            let mag = simd_length(SIMD2(back.x, back.y))
+            pivotDriftScreenDir = mag > 1e-4 ? SIMD2(Double(back.x / mag), Double(-back.y / mag)) : .zero
+        }
+
         // Project captured frames + frontier dots; pick the active (nearest) frontier.
         capturedPoints = captures.compactMap { f in
             project(centerPos + worldDir(yaw: f.yaw, pitch: f.pitch) * radius, frame: frame).map { (f, $0) }
@@ -789,12 +831,18 @@ final class ARCaptureController: NSObject {
             // On a dot but not firing for a while (never settling) → nudge to shoot manually.
             onTargetFrames = onTargetNow ? onTargetFrames + 1 : 0
             suggestManualShutter = onTargetNow && !steady && cooldown == 0 && onTargetFrames > 45
-            statusText = onTargetNow
-                ? (isGuide ? "On target — shoot your camera, then tap ✓"
-                           : (steady ? "Hold steady…" : (suggestManualShutter ? "Hold still, or tap the shutter" : "Slow down to lock")))
-                : (isGuide ? "Pan / tilt to a purple dot" : "Aim at a purple dot")
+            let driftBlocked = !isGuide && pivotDriftCM > Self.pivotDriftHardCM
+            statusText = driftBlocked
+                ? "Paused — step back to your start point"
+                : onTargetNow
+                    ? (isGuide ? "On target — shoot your camera, then tap ✓"
+                               : (steady ? "Hold steady…" : (suggestManualShutter ? "Hold still, or tap the shutter" : "Slow down to lock")))
+                    : (isGuide ? "Pan / tilt to a purple dot" : "Aim at a purple dot")
             // Guide mode never auto-fires — the operator confirms each shot manually.
-            if onTargetNow, steady, autoCapture, cooldown == 0, !capturing, !isGuide { capture(cell: cell) }
+            // Past the hard drift limit auto-capture pauses: frames taken that far
+            // off-pivot carry parallax no stitch can hide. Manual shutter still fires
+            // (the operator may be dodging furniture deliberately).
+            if onTargetNow, steady, autoCapture, cooldown == 0, !capturing, !isGuide, !driftBlocked { capture(cell: cell) }
         } else {
             onTargetNow = false; activeRing = nil; suggestManualShutter = false; onTargetFrames = 0
             statusText = guidance.frontierTargets().isEmpty ? "Tap Stitch when done" : "Aim at a purple dot"
@@ -886,13 +934,14 @@ final class ARCaptureController: NSObject {
         // on how the phone is held. Portrait: screen-horizontal spans the sensor's *vertical*
         // FOV (narrow) and screen-vertical spans the *horizontal* FOV (wide). Landscape is the
         // reverse — a wider horizontal step but a narrower vertical step, so the grid grows
-        // extra rows. 0.5 overlap → adjacent cells half a frame apart (plenty for registration).
+        // extra rows.
         let portrait = captureOrientation.isPortrait
         let screenHFOV = portrait ? vfov : hfov
         let screenVFOV = portrait ? hfov : vfov
         guidance = CaptureGuidance(plan: CapturePlan(geometry: .rotational, projection: .spherical,
                                                      horizontalFOV: max(20, screenHFOV), verticalFOV: max(20, screenVFOV),
-                                                     horizontalSweep: 360, verticalSweep: 140, overlap: 0.5))
+                                                     horizontalSweep: 360, verticalSweep: 140,
+                                                     overlap: Self.pivotGridOverlap))
     }
 
     /// World point → view-space screen point, or nil if it's behind the camera/off-screen.

@@ -7,6 +7,20 @@ semantic versioning.
 ## [Unreleased]
 
 ### Added
+- **Pivot-drift coaching during capture:** the rotation-only stitch model
+  assumes every frame shares one optical centre, so stance drift between
+  frames becomes parallax that shears close-object seams. ARKit tracks the
+  camera's world position continuously, so the capture HUD now shows how far
+  you've wandered from the pivot anchor with an arrow pointing back; past a
+  soft limit (8 cm) it coaches, and past a hard limit (20 cm) auto-capture
+  pauses so parallax isn't silently baked in (manual shutter still fires).
+  This is distinct from the existing per-frame hold-still bubble, which only
+  covers the ~1 s capture pause.
+- **Denser capture grid** (pivot overlap 0.5 → 0.62, ~84 → ~126 cells for a
+  full sphere): adjacent frames are captured closer in angle, time, and
+  stance, so each seam spans less parallax and has more overlap to route
+  around what remains — the main lever left on close-object seam quality once
+  registration and blending are solid.
 - **Content-aware seam finding in the deghost compositor** (completes the
   2.0 hybrid-design plan item): OpenCV DpSeamFinder (COLOR_GRAD) runs on a
   ~1k-px seam canvas and routes blend boundaries AROUND content disagreement;
