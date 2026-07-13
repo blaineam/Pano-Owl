@@ -74,6 +74,14 @@ public struct Stitcher: Sendable {
         } else { try? line.data(using: .utf8)?.write(to: url) }
     }
 
+    /// Seam-canvas long side (px). Seams are found at a reduced scale for speed, but
+    /// the finder can only avoid what it can SEE: at 1024 px a bar-stool leg on a
+    /// 20k-px canvas is ~3 px wide and its parallax disagreement vanishes into the
+    /// cost blur, so seams cut straight through close thin objects. 1600 px keeps
+    /// DpSeamFinder fast (~seconds) while giving legs/chair edges enough pixels to
+    /// route around.
+    static let seamCanvasLongSide = 1600
+
     /// Registration resolution cap (longest side, px). Small + bounded — only
     /// used for feature matching, never for the output pixels. Kept modest because
     /// registration holds every frame at once (peak ∝ frames × this²).
@@ -661,7 +669,7 @@ public struct Stitcher: Sendable {
         var seams = [OutOfCoreCompositor.SeamInfo?](repeating: nil, count: urls.count)
         var seamMatches: [(i: Int, j: Int, si: SIMD2<Float>, sj: SIMD2<Float>)] = []
         if deghost, b.valid.count > 1, regCGs.count == urls.count {
-            let seamS = scale * 1024.0 / Double(max(canvasW, canvasH))
+            let seamS = scale * Double(Self.seamCanvasLongSide) / Double(max(canvasW, canvasH))
             let ratio = Float(seamS / scale)
             let masks = CVBackend.findSeams(cgImages: regCGs, cameras: cameras,
                                             projection: proj, scale: seamS)
@@ -758,7 +766,7 @@ public struct Stitcher: Sendable {
         // everything alignable IS aligned — the residual disagreement is pure
         // parallax, and the recut routes around it (whole chair from one frame).
         if deghost, !meshes.isEmpty, regCGs.count == urls.count {
-            let seamS = scale * 1024.0 / Double(max(canvasW, canvasH))
+            let seamS = scale * Double(Self.seamCanvasLongSide) / Double(max(canvasW, canvasH))
             let ratio = Float(seamS / scale)
             let regSizes = regCGs.map { (w: $0.width, h: $0.height) }
             if var sMaps = try? CVBackend.buildWarpMaps(cameras: cameras, sizes: regSizes,
