@@ -6,6 +6,26 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Changed
+- **Big panoramas blend about twice as fast, and run much cooler.** Blending
+  visits every source frame once per output tile, and the frame cache is far
+  smaller than a single full-resolution frame — so on the 232 MP / 16-frame
+  capture above, the same 16 photos were decoded from JPEG **1069 times** across
+  227 tiles (a 98% cache miss rate; a cache too small to hold a tile's working
+  set has no hit rate at all below full residency). That sustained decoding, not
+  the blending itself, is what heated the phone and consumed most of the run.
+  Each frame is now decoded and exposure-corrected exactly **once** into scratch
+  storage and memory-mapped back for each tile: 1069 decodes -> 16, and the
+  compose fell from 14m 48s to 8m 2s (-46%) on that capture. Peak memory dropped
+  too — a mapped file's pages are clean and file-backed, so a reload costs one
+  texture (~195 MB) instead of a decode buffer, a staging copy and a texture
+  (~585 MB): average per-tile peak 1350-1491 MB -> 1016-1206 MB. The panorama is
+  byte-for-byte identical either way (asserted against a full decode-per-tile
+  stitch). The scratch needs disk (~3.1 GB for that capture), so free space is
+  checked first and blending falls back to the previous decode-per-tile
+  behaviour when there isn't room, rather than failing; the files live in the
+  work directory the stitch already deletes when it finishes.
+
 ### Fixed
 - **Blending no longer runs out of memory on large captures.** A 16-frame,
   48.8 MP-per-frame capture (232 MP canvas) got the phone hot and was then killed

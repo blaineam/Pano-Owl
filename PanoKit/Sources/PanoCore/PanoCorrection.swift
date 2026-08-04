@@ -51,6 +51,17 @@ public struct PanoCorrection: Sendable, Equatable {
             && reorientYaw == 0 && reorientPitch == 0 && reorientRoll == 0
     }
 
+    /// True when the **Core Image** half of the chain (straighten · perspective · crop)
+    /// would actually change anything. The CoreGraphics half (rotate · reorient · bend)
+    /// already produces a finished CGImage, so when this is false the caller can return
+    /// it directly instead of pushing the whole canvas through `CIContext.createCGImage`
+    /// — which at 232 MP is another full-canvas allocation for a no-op. A reorient-only
+    /// edit (the default mode for a 360) hits this path.
+    public var needsCoreImageStage: Bool {
+        straightenRadians != 0 || cornerOffsets.contains { $0 != .zero }
+            || cropLeft != 0 || cropTop != 0 || cropRight != 0 || cropBottom != 0
+    }
+
     /// Rotate the image by `rotationQuarters` × 90° clockwise (CoreGraphics
     /// draw+makeImage keeps orientation consistent). No-op at 0.
     public func rotate(_ cg: CGImage) -> CGImage {

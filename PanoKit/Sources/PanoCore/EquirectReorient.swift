@@ -26,6 +26,12 @@ public enum EquirectReorient {
         return rotZ(r) * rotX(p) * rotY(y)
     }
 
+    /// Peak bytes of scratch this needs per output pixel: one RGBA8 source buffer plus
+    /// one RGBA8 destination buffer, both fully resident (the resample is a global
+    /// rotation of the sphere, so any output row can read any source row). Callers
+    /// sizing a canvas against a memory budget should use this rather than guessing.
+    public static let scratchBytesPerPixel = 8
+
     /// Apply a reorientation, returning a new equirectangular image of the same size.
     /// Longitude wraps; latitude clamps. Bilinear sampling.
     public static func apply(_ cg: CGImage, yawDeg: Double, pitchDeg: Double, rollDeg: Double) -> CGImage? {
@@ -36,53 +42,85 @@ public enum EquirectReorient {
         let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         let space = CGColorSpaceCreateDeviceRGB()
 
-        // Decode source into a known RGBA buffer (top-left origin).
-        var src = [UInt8](repeating: 0, count: bytesPerRow * h)
-        guard let sctx = CGContext(data: &src, width: w, height: h, bitsPerComponent: 8,
+        // Decode source into a known RGBA buffer (top-left origin: row 0 = top).
+        //
+        // A plain `draw` into a CGBitmapContext ALREADY lands row 0 = the image's top
+        // scanline — the bitmap backing store is top-down even though CG's drawing
+        // coordinate space is bottom-left. Adding the usual
+        // `translateBy(0, h) + scaleBy(1, -1)` here (as this once did) therefore made
+        // `src` bottom-up while the encode below still published row 0 as the top,
+        // so every reorientation came out vertically MIRRORED — and pitch ran the
+        // wrong way, because row 0 was being treated as the zenith when it held the
+        // nadir. Decode and encode must agree; both are top-down. See
+        // `reorientRoundTripsThroughOneDecoderWithoutFlipping`.
+        //
+        // Buffers are raw allocations rather than `[UInt8]` so their lifetimes are
+        // explicit: `src` is freed the moment the resample finishes, and `dst` is handed
+        // straight to the CGDataProvider. The old code wrapped `dst` in `Data(dst)`,
+        // which COPIES — a third full-canvas allocation. Measured on a 20301×11436
+        // (232 MP) stitch, that took the peak from 1926 MB to 2879 MB (8.3 → 12.4 B/px)
+        // on a device whose stitch log shows ~2 GB of headroom: the Apply crash.
+        // `ReorientMemoryTests` pins the ratio.
+        let byteCount = bytesPerRow * h
+        let src = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 64)
+        src.initializeMemory(as: UInt8.self, repeating: 0, count: byteCount)
+        var freedSrc = false
+        defer { if !freedSrc { src.deallocate() } }
+        guard let sctx = CGContext(data: src, width: w, height: h, bitsPerComponent: 8,
                                    bytesPerRow: bytesPerRow, space: space, bitmapInfo: bitmap) else { return cg }
-        sctx.translateBy(x: 0, y: CGFloat(h)); sctx.scaleBy(x: 1, y: -1)
         sctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
 
         // We map each DEST direction back to SOURCE via the transpose (inverse) of R.
         let Rt = rotation(yawDeg: yawDeg, pitchDeg: pitchDeg, rollDeg: rollDeg).transpose
-        var dst = [UInt8](repeating: 0, count: bytesPerRow * h)
+        // Not zero-filled: the loop below writes every byte of every pixel.
+        let dst = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 64)
+        var handedOffDst = false
+        defer { if !handedOffDst { dst.deallocate() } }
 
         // Precompute per-column longitude sin/cos (constant across rows).
         var sinLon = [Double](repeating: 0, count: w), cosLon = [Double](repeating: 0, count: w)
         for x in 0..<w { let lon = (Double(x) + 0.5) / Double(w) * 2 * .pi - .pi; sinLon[x] = sin(lon); cosLon[x] = cos(lon) }
 
-        src.withUnsafeBufferPointer { sp in
-            dst.withUnsafeMutableBufferPointer { dp in
-                let s = sp.baseAddress!, d = dp.baseAddress!
-                for y in 0..<h {
-                    let lat = .pi / 2 - (Double(y) + 0.5) / Double(h) * .pi
-                    let cosLat = cos(lat), sinLat = sin(lat)
-                    for x in 0..<w {
-                        let dir = SIMD3(cosLat * sinLon[x], sinLat, cosLat * cosLon[x])
-                        let sdir = Rt * dir
-                        let slon = atan2(sdir.x, sdir.z)
-                        let slat = asin(max(-1, min(1, sdir.y)))
-                        var u = (slon + .pi) / (2 * .pi) * Double(w) - 0.5
-                        let v = max(0, min(Double(h) - 1, (.pi / 2 - slat) / .pi * Double(h) - 0.5))
-                        u = u.truncatingRemainder(dividingBy: Double(w)); if u < 0 { u += Double(w) }
-                        let x0 = Int(u), y0 = Int(v)
-                        let x1 = (x0 + 1) % w, y1 = min(h - 1, y0 + 1)
-                        let fx = u - Double(x0), fy = v - Double(y0)
-                        let o = (y * w + x) * 4
-                        for c in 0..<4 {
-                            let p00 = Double(s[(y0 * w + x0) * 4 + c]), p10 = Double(s[(y0 * w + x1) * 4 + c])
-                            let p01 = Double(s[(y1 * w + x0) * 4 + c]), p11 = Double(s[(y1 * w + x1) * 4 + c])
-                            let top = p00 + (p10 - p00) * fx, bot = p01 + (p11 - p01) * fx
-                            d[o + c] = UInt8(max(0, min(255, (top + (bot - top) * fy).rounded())))
-                        }
+        do {
+            let s = src.assumingMemoryBound(to: UInt8.self)
+            let d = dst.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<h {
+                let lat = .pi / 2 - (Double(y) + 0.5) / Double(h) * .pi
+                let cosLat = cos(lat), sinLat = sin(lat)
+                for x in 0..<w {
+                    let dir = SIMD3(cosLat * sinLon[x], sinLat, cosLat * cosLon[x])
+                    let sdir = Rt * dir
+                    let slon = atan2(sdir.x, sdir.z)
+                    let slat = asin(max(-1, min(1, sdir.y)))
+                    var u = (slon + .pi) / (2 * .pi) * Double(w) - 0.5
+                    let v = max(0, min(Double(h) - 1, (.pi / 2 - slat) / .pi * Double(h) - 0.5))
+                    u = u.truncatingRemainder(dividingBy: Double(w)); if u < 0 { u += Double(w) }
+                    let x0 = Int(u), y0 = Int(v)
+                    let x1 = (x0 + 1) % w, y1 = min(h - 1, y0 + 1)
+                    let fx = u - Double(x0), fy = v - Double(y0)
+                    let o = (y * w + x) * 4
+                    for c in 0..<4 {
+                        let p00 = Double(s[(y0 * w + x0) * 4 + c]), p10 = Double(s[(y0 * w + x1) * 4 + c])
+                        let p01 = Double(s[(y1 * w + x0) * 4 + c]), p11 = Double(s[(y1 * w + x1) * 4 + c])
+                        let top = p00 + (p10 - p00) * fx, bot = p01 + (p11 - p01) * fx
+                        d[o + c] = UInt8(max(0, min(255, (top + (bot - top) * fy).rounded())))
                     }
                 }
             }
         }
 
+        // Source is dead once the resample is done — give the canvas back before the
+        // CGImage (and everything downstream) allocates anything else.
+        src.deallocate(); freedSrc = true
+
         // Build the result via a TOP-DOWN CGImage(provider:) — `dst` is filled row 0 =
-        // top, but CGContext.makeImage() reads bottom-up (which vertically flipped it).
-        guard let provider = CGDataProvider(data: Data(dst) as CFData) else { return cg }
+        // top, which is exactly what a provider-backed CGImage publishes as the top.
+        // The provider takes ownership of `dst` and frees it (no copy).
+        guard let provider = CGDataProvider(dataInfo: nil, data: dst, size: byteCount,
+                                            releaseData: { _, data, _ in
+                                                UnsafeMutableRawPointer(mutating: data).deallocate()
+                                            }) else { return cg }
+        handedOffDst = true
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
                        bytesPerRow: bytesPerRow, space: space,
                        bitmapInfo: CGBitmapInfo(rawValue: bitmap), provider: provider,

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import CryptoKit
 import simd
 @preconcurrency import Metal
 @testable import PanoStitch
@@ -122,8 +123,14 @@ struct TileResidencyTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let out = dir.appendingPathComponent("out.png")
 
+        // The sink is process-wide and Swift Testing runs suites concurrently, so a
+        // neighbouring suite's compose lands here too. Stamp this compositor and drop
+        // everything else — otherwise `maxHits` reads whatever the loudest concurrent
+        // fixture happened to produce (observed as 3, then 5, on a 2-source fixture).
+        let tag = Self.nextStatsTag()
+        comp.statsTag = tag
         let sink = StatSink()
-        OutOfCoreCompositor.tileStatsSink = { sink.add($0) }
+        OutOfCoreCompositor.tileStatsSink = { st in if st.tag == tag { sink.add(st) } }
         defer { OutOfCoreCompositor.tileStatsSink = nil }
 
         _ = try comp.compositeStreaming(
@@ -151,6 +158,17 @@ struct TileResidencyTests {
         private var stats: [OutOfCoreCompositor.TileStat] = []
         func add(_ s: OutOfCoreCompositor.TileStat) { lock.lock(); stats.append(s); lock.unlock() }
         var all: [OutOfCoreCompositor.TileStat] { lock.lock(); defer { lock.unlock() }; return stats }
+    }
+
+    /// Monotonic, process-unique tag so concurrently-running composes cannot be
+    /// mistaken for this test's own. Atomic because suites run in parallel.
+    private static let statsTagCounter = ManagedAtomicCounter()
+    static func nextStatsTag() -> Int { statsTagCounter.next() }
+
+    final class ManagedAtomicCounter: @unchecked Sendable {
+        private var value = 0
+        private let lock = NSLock()
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; value += 1; return value }
     }
 
     static func mb(_ b: Int) -> Int { b / 1_048_576 }
@@ -294,6 +312,12 @@ struct TileResidencyTests {
         print("CRASHCASE: residency budget = "
               + (unbounded.map { "\($0)MB (override)" } ?? "\(Self.mb(Stitcher.sourceResidencyBudget()))MB"))
 
+        // No tag filter here, unlike `compose(...)` above: this test drives the whole
+        // engine, so the compositor is created inside `Stitcher` and cannot be stamped
+        // from out here. It is safe because this case is opt-in (POPPY_CRASH_CASE=1)
+        // and takes minutes on a 232 MP capture — it is never run alongside the
+        // synthetic fixtures whose tiles would otherwise pollute it. If it ever
+        // becomes part of the default run, `Stitcher` needs to forward a tag.
         let sink = StatSink()
         OutOfCoreCompositor.tileStatsSink = { sink.add($0) }
         defer { OutOfCoreCompositor.tileStatsSink = nil }
@@ -307,18 +331,50 @@ struct TileResidencyTests {
         let req = StitchRequest(images: frames.map { PanoSourceImage(url: $0.url) },
                                 options: opts, outputDirectory: outDir,
                                 sourceCameras: frames.map { $0.camera })
+        // POPPY_SCRATCH=off replays the decode-per-tile-visit shape, so the decode count
+        // and wall-clock before/after come from the same capture and the same binary.
+        if ProcessInfo.processInfo.environment["POPPY_SCRATCH"] == "off" { Stitcher.scratchMode = .disabled }
+        defer { Stitcher.scratchMode = .auto }
+        Stitcher.lastSourceStats = nil
         let t0 = Date()
         let results = try await PanoEngine().stitch(req) { _ in }
         let secs = Date().timeIntervalSince(t0)
+        // The thermal number: full-resolution JPEG decodes + RGBA8 conversions actually
+        // performed. The compositor's `sourceLoads` counts LRU misses, which the
+        // decode-once scratch turns into memory-maps rather than removing. This test
+        // stitches through `PanoEngine`, so it reads the process-wide twin of the
+        // stats hook — safe because it runs alone (POPPY_CRASH_CASE + a `--filter`).
+        let src = Stitcher.lastSourceStats
+        let decodes = src?.decodes ?? -1
         let r = try #require(results.first)
+        // Output digest, so the decode-once and decode-per-visit replays of this
+        // capture can be compared byte for byte across two separate runs (the
+        // synthetic twin of this check is `SourceScratchTests`).
+        let digest = SHA256.hash(data: try Data(contentsOf: r.outputURL))
+            .map { String(format: "%02x", $0) }.joined()
         print("CRASHCASE: \(r.pixelWidth)x\(r.pixelHeight) "
-              + "(\(r.pixelWidth * r.pixelHeight / 1_000_000) MP) in \(Int(secs))s")
+              + "(\(r.pixelWidth * r.pixelHeight / 1_000_000) MP) in \(Int(secs))s, "
+              + "\(decodes) full-resolution decodes for \(frames.count) frames, "
+              + "scratch \(src?.scratchEnabled == true ? "on (\(src!.scratchFrames) frames, \(src!.scratchReuses) reloads, \(src!.scratchBytes / 1_048_576)MB)" : "off")")
+        print("CRASHCASE: sha256 \(digest)  \(r.outputURL.lastPathComponent)")
 
         let stats = sink.all
         try #require(!stats.isEmpty, "no tiles were composed")
         Self.report(stats)
 
         guard unbounded == nil else { return }   // control run: measure, don't assert
+
+        // Decode-once: on this capture the compose used to perform 1069 full-resolution
+        // decodes for 16 frames (98% LRU miss rate — see `SourceScratch`). With room on
+        // disk the scratch collapses that to one per frame; without room the gate falls
+        // back to decoding per visit, which is slower but still correct, so the
+        // assertion is conditioned on the same free-space check the gate makes.
+        if ProcessInfo.processInfo.environment["POPPY_SCRATCH"] != "off",
+           let free = SourceScratch.availableDiskBytes(at: outDir),
+           free > 8 * SourceScratch.minimumFreeReserveBytes {
+            #expect(decodes == frames.count,
+                    "\(decodes) decodes for \(frames.count) frames — sources are being re-decoded per tile again")
+        }
 
         // The property under test: the densest tiles must not cost meaningfully more
         // than the sparsest. Compare the worst tile at high overlap against the worst

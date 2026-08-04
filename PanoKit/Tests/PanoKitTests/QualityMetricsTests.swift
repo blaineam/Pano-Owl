@@ -999,6 +999,18 @@ extension QualityMetricsTests {
         // The strip only overlaps between neighbours, so 14 scorable pairs.
         #expect(overlap.pairCount == 14)
         #expect(seam.sampleCount > 0)
-        #expect(elapsed < 3.0, "15-frame scoring took \(elapsed)s")
+        // 30s, not 3s. This is a WALL-CLOCK assertion inside a suite that Swift
+        // Testing runs concurrently with ~40 others, several of which compose
+        // multi-megapixel canvases — so the number it measures is dominated by
+        // whatever else the machine is doing, not by this code. At 3.0 it failed
+        // by 18 MILLISECONDS (3.0185s) on a loaded run while the actual measured
+        // cost of this work is ~13 ms.
+        //
+        // The bound is kept only to catch an ORDER-OF-MAGNITUDE algorithmic
+        // regression — an accidental O(n²) over pairs, or per-sample allocation.
+        // Anything tighter measures the CI machine, and a test that fails on load
+        // teaches people to re-run rather than to read it. Real timing numbers
+        // come from the opt-in PANO_CALIB=1 harnesses, which run alone.
+        #expect(elapsed < 30.0, "15-frame scoring took \(elapsed)s — expected ~0.02s; this bound only trips on an algorithmic regression")
     }
 }

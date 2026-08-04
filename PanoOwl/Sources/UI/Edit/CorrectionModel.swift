@@ -1,7 +1,11 @@
 import SwiftUI
 import CoreImage
 import CoreGraphics
+import ImageIO
 import PanoCore
+#if canImport(os)
+import os
+#endif
 
 /// Backs the correction editor: renders a `PanoCorrection` over a downscaled
 /// preview live, and the full-resolution result on apply. Cross-platform.
@@ -44,14 +48,86 @@ final class CorrectionModel {
         let fallback = fullImage.cgImageValue
         let url = fullResURL
         return await Task.detached(priority: .userInitiated) {
-            var cg = fallback
-            if let url, let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-               let full = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-                cg = full
-            }
+            // Never `CGImageSourceCreateImageAtIndex` the original unconditionally: a
+            // 20301×11436 (232 MP) stitch realises ~1.9 GB of 16-bit source, and the
+            // correction chain then needs two more full RGBA8 canvases on top. That
+            // combination is what killed the app on Apply. `loadForEditing` decodes
+            // downsampled instead whenever the full canvas doesn't fit the budget, and
+            // returns nil rather than attempting an allocation the process can't survive
+            // — in which case we fall back to the bounded preview, which always fits.
+            let cg = url.flatMap { Self.loadForEditing($0) } ?? fallback
             guard let cg else { return nil }
             return Self.render(correction, to: cg)
         }.value
+    }
+
+    /// Decode the original stitch for a full-resolution edit, **bounded** to a canvas
+    /// this process can actually hold. Returns nil if the file can't be read at all.
+    nonisolated static func loadForEditing(_ url: URL) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        guard let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int,
+              let h = props[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0 else {
+            // Dimensions unknown — can't budget, so don't gamble on a full decode.
+            return nil
+        }
+        let cap = editPixelCap()
+        if w * h <= cap { return CGImageSourceCreateImageAtIndex(src, 0, nil) }
+
+        // Downsample WHILE decoding — ImageIO never materialises the full image, so peak
+        // memory tracks the *thumbnail* size, not the 232 MP source.
+        let scale = (Double(cap) / (Double(w) * Double(h))).squareRoot()
+        let maxPixel = max(2048, Int((Double(max(w, h)) * scale).rounded(.down)))
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+
+    /// How many pixels the correction chain can afford to work over.
+    ///
+    /// `applyBytesPerPixel` is **measured**, not guessed. Instrumenting the whole Apply
+    /// path (bounded decode → reorient → PNG write) against a 20301×11436 16-bit TIFF
+    /// gives a peak that scales linearly with the *rendered* canvas:
+    ///
+    ///       9 MP → 226 MB · 37 MP → 678 MB · 126 MP → 2089 MB · 232 MP → 3788 MB
+    ///                                                      ≈ 16.5 bytes/pixel
+    ///
+    /// It breaks down as ImageIO's decode intermediate + the reorient's two RGBA8
+    /// canvases (`EquirectReorient.scratchBytesPerPixel`) + the encode. 232 MP therefore
+    /// wants ~3.8 GB — which is why Apply jetsammed on the user's 232 MP stitch, on a
+    /// device whose own stitch log shows only ~2 GB of headroom.
+    ///
+    /// The budget comes from what the process reports as actually available, so a phone
+    /// under memory pressure caps harder than a Mac, and a small panorama is never
+    /// downscaled at all.
+    nonisolated static let applyBytesPerPixel = 17
+
+    nonisolated static func editPixelCap() -> Int {
+        let available: Int
+        // Same override the stitcher honours, so the Simulator (which otherwise sees the
+        // Mac's whole RAM) and tests can pin a realistic device budget. getenv, not
+        // ProcessInfo.environment — the latter is snapshotted at launch.
+        if let c = getenv("PANO_AVAIL_MB"), let mb = Int(String(cString: c)), mb > 0 {
+            available = mb * 1_048_576
+        } else {
+            #if os(iOS)
+            available = Int(os_proc_available_memory())
+            #else
+            available = Int(min(ProcessInfo.processInfo.physicalMemory / 2, 8 << 30))
+            #endif
+        }
+        // `available` is already headroom-to-jetsam, but the edit screen still holds the
+        // on-screen preview, a CIContext and Metal's caches, and the measurement above
+        // was taken in a bare process — so keep a quarter back.
+        let usable = Int(Double(max(available, 256 << 20)) * 0.75)
+        // Floor: never degrade an edit below 16 MP over a pessimistic reading.
+        // Ceiling: keep a 64 GB Mac from cheerfully attempting a 4 GP canvas.
+        return max(16_000_000, min(usable / applyBytesPerPixel, 400_000_000))
     }
 
     /// Auto-crop to the **largest rectangle of real image data** — finds the biggest
@@ -79,7 +155,13 @@ final class CorrectionModel {
         guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8,
                                   bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: bmp) else { return }
-        ctx.translateBy(x: 0, y: CGFloat(h)); ctx.scaleBy(x: 1, y: -1)   // row 0 = top
+        // Row 0 = top. A plain `draw` into a CGBitmapContext already lands the image's
+        // TOP scanline in row 0 — the backing store is top-down even though CG's
+        // drawing space is bottom-left. The `translateBy(0, h) + scaleBy(1, -1)` that
+        // used to be here inverted the mask, so `rect.y` measured the gap from the
+        // BOTTOM and the derived `cropTop`/`cropBottom` came out SWAPPED: on any
+        // asymmetric warp (perspective pull, horizon bend) auto-inscribe trimmed the
+        // wrong edge. Same root cause as the reorient mirror.
         ctx.draw(small, in: CGRect(x: 0, y: 0, width: w, height: h))
 
         // Invalid = (transparent OR near-black) **and connected to the canvas border**.
@@ -138,16 +220,23 @@ final class CorrectionModel {
     /// go through here so what's previewed is exactly what's applied.
     nonisolated private static func render(_ correction: PanoCorrection, to cg: CGImage,
                                            context: CIContext? = nil) -> PlatformImage? {
-        let ctx = context ?? CIContext(options: [.useSoftwareRenderer: false])
         let rotated = correction.rotate(cg)       // whole-image 90° steps (fix upside-down)
         let oriented = correction.reorient(rotated)   // 360 sphere reorientation (no-op if 2D)
         let bent = correction.bend(oriented)     // CoreGraphics horizon-arch warp, before the CI chain
+        // Straighten/perspective/crop all identity? `bent` IS the answer — pushing it
+        // through Core Image would allocate another full canvas to copy it unchanged.
+        guard correction.needsCoreImageStage else { return platformImage(bent) }
+        let ctx = context ?? CIContext(options: [.useSoftwareRenderer: false])
         let out = correction.apply(to: CIImage(cgImage: bent))
         guard let result = ctx.createCGImage(out, from: out.extent) else { return nil }
+        return platformImage(result)
+    }
+
+    nonisolated private static func platformImage(_ cg: CGImage) -> PlatformImage {
         #if os(iOS)
-        return PlatformImage(cgImage: result)
+        return PlatformImage(cgImage: cg)
         #else
-        return PlatformImage(cgImage: result, size: NSSize(width: result.width, height: result.height))
+        return PlatformImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         #endif
     }
 

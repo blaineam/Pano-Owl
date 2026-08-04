@@ -166,9 +166,22 @@ struct OutOfCoreCompositor {
         var sourceLoads: Int
         /// Command-buffer flushes inside the tile (batch boundaries).
         var batchFlushes: Int
+        /// Which compositor emitted this. The sink is process-wide but composes
+        /// are not: Swift Testing runs suites concurrently, so a neighbouring
+        /// suite's tiles land in whatever collector is installed. That is not
+        /// theoretical — it read `maxHits` as 3 and then 5 on a fixture built to
+        /// produce exactly 2, which looks precisely like a real residency
+        /// regression. Readers MUST filter on their own tag.
+        var tag: Int
     }
 
-    /// Test hook: receives one `TileStat` per composed tile. Never set in production.
+    /// Tag stamped onto every `TileStat` this compositor emits. A test sets a
+    /// unique value and ignores everything else, which makes its measurement
+    /// immune to any concurrent compose anywhere in the package.
+    var statsTag: Int = 0
+
+    /// Test hook: receives one `TileStat` per composed tile, from EVERY compositor
+    /// in the process. Never set in production. Filter on `TileStat.tag`.
     nonisolated(unsafe) static var tileStatsSink: (@Sendable (TileStat) -> Void)?
 
     // MARK: - Streaming compositor (no footprint scratch — bounded RAM AND disk)
@@ -452,7 +465,7 @@ struct OutOfCoreCompositor {
                         Self.tileStatsSink?(TileStat(tx: tx, ty: ty, tw: tw, th: th, hits: hits.count,
                                                      startBytes: fp0, peakBytes: peak, endBytes: end,
                                                      sourceLoads: sourceLoads - loads0,
-                                                     batchFlushes: batchFlushes))
+                                                     batchFlushes: batchFlushes, tag: statsTag))
                         Stitcher.diag("  tile \(tx),\(ty) \(tw)x\(th) hits=\(hits.count) inMem=\(inMemory) cpu=\(pipes == nil) peak=\(mb(peak))MB (+\(mb(peak - fp0))MB) fp=\(mb(end))MB avail=\(Stitcher.availMB())MB texCacheMB=\(mb(texBytes)) mapCacheMB=\(mb(mapBytes)) loads=\(sourceLoads - loads0) batches=\(batchFlushes + 1)")
                     }
 
@@ -900,6 +913,10 @@ struct OutOfCoreCompositor {
         // working set, so every tile re-decodes every frame it overlaps. That is a
         // wall-clock AND a thermal cost (sustained JPEG decode + texture upload), and
         // it is invisible in a footprint trace because each decode is transient.
+        // `sourceLoads` counts LRU MISSES — calls into `loadSource`. It does NOT count
+        // decodes: with the decode-once scratch (see `SourceScratch`) a miss is a
+        // memory-map, not a JPEG decode. The decode count is reported by the
+        // `STAGE source-scratch` line the Stitcher emits right after this one.
         Stitcher.diag("STAGE tiles-done: fp=\(Stitcher.footprintBytes() / 1_048_576)MB inMem=\(inMemory) encode=\(encodeOutput) sourceLoads=\(sourceLoads)")
         if inMemory {
             try FootprintProbe.measure("encode-inmemory \(canvasW)x\(canvasH)") {

@@ -24,6 +24,29 @@ struct CorrectionTests {
         #expect(out.minX == 0 && out.minY == 0)
     }
 
+    /// `autoInscribe` derives cropTop/cropBottom from a top-down mask, so which edge
+    /// each inset actually trims is a contract, not a detail. The existing crop test
+    /// uses symmetric insets and would not notice them being swapped.
+    @Test("cropTop trims the TOP edge, cropBottom the bottom (asymmetric)")
+    func cropEdgesAreNotSwapped() {
+        let w = 16, h = 16
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h { for x in 0..<w {
+            let o = (y * w + x) * 4
+            if y < h / 2 { buf[o] = 255 } else { buf[o + 2] = 255 }   // red top, blue bottom
+            buf[o + 3] = 255
+        } }
+        let cg = Self.image(fromTopDown: buf, w: w, h: h)
+
+        var c = PanoCorrection(); c.cropTop = 0.5          // remove the RED top half
+        let out = c.apply(to: CIImage(cgImage: cg))
+        let rendered = CIContext().createCGImage(out, from: out.extent)!
+        #expect(rendered.height == h / 2)
+        let red = Self.rowMeans(rendered, channel: 0), blue = Self.rowMeans(rendered, channel: 2)
+        #expect(blue.allSatisfy { $0 > 200 } && red.allSatisfy { $0 < 60 },
+                "cropTop must keep the BLUE bottom half (red=\(red) blue=\(blue))")
+    }
+
     @Test("Corner pull changes geometry without crashing")
     func perspective() {
         var c = PanoCorrection()
@@ -82,15 +105,121 @@ struct CorrectionTests {
         var c = PanoCorrection(); c.reorientYaw = 30   // pure horizontal spin: vertical stays put
         let out = c.reorient(cg)
 
-        // Read back top-down.
+        // Read back top-down. NOTE: a plain `draw` into a CGBitmapContext already
+        // lands row 0 = the image's TOP scanline. This read-back used to add
+        // `translateBy(0, h) + scaleBy(1, -1)`, which inverted it — exactly
+        // cancelling the identical inversion inside `EquirectReorient.apply`, so this
+        // test passed green while the shipped app mirrored every reorientation.
         var rb = [UInt8](repeating: 0, count: bpr * h)
         let rctx = CGContext(data: &rb, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
                              space: space, bitmapInfo: bitmap)!
-        rctx.translateBy(x: 0, y: CGFloat(h)); rctx.scaleBy(x: 1, y: -1)
         rctx.draw(out, in: CGRect(x: 0, y: 0, width: w, height: h))
         let topO = (2 * w + w / 2) * 4, botO = ((h - 3) * w + w / 2) * 4
         #expect(rb[topO] > rb[topO + 2], "top must stay RED (r=\(rb[topO]) b=\(rb[topO + 2])) — flipped if blue")
         #expect(rb[botO + 2] > rb[botO], "bottom must stay BLUE")
+    }
+
+    /// The flip regression, pinned WITHOUT depending on which vertical convention is
+    /// "right": decode the input and the output through the *same* decoder and require
+    /// a yaw-only reorientation (a pure horizontal spin) to leave the row order alone.
+    /// Any mirror inside `apply` — decode flipped but encode not, or vice versa — shows
+    /// up as reversed rows no matter what convention the decoder itself uses.
+    @Test("Reorient round-trips through one decoder without flipping")
+    func reorientRoundTripsThroughOneDecoderWithoutFlipping() {
+        let w = 64, h = 32
+        // Vertical ramp in RED (catches any mirror) + horizontal ramp in BLUE (proves
+        // the yaw actually resampled rather than short-circuiting to a passthrough).
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h { for x in 0..<w {
+            let o = (y * w + x) * 4
+            buf[o] = UInt8(y * 255 / (h - 1))
+            buf[o + 2] = UInt8(x * 255 / (w - 1))
+            buf[o + 3] = 255
+        } }
+        let cg = Self.image(fromTopDown: buf, w: w, h: h)
+
+        var c = PanoCorrection(); c.reorientYaw = 90
+        let out = c.reorient(cg)
+        #expect(out.width == w && out.height == h)
+
+        let before = Self.rowMeans(cg, channel: 0), after = Self.rowMeans(out, channel: 0)
+        // Row order preserved: the red ramp must still climb top → bottom.
+        #expect(after.first! < after.last!,
+                "vertical ramp inverted — reorient mirrored the image (first=\(after.first!) last=\(after.last!))")
+        for y in 0..<h {
+            #expect(abs(after[y] - before[y]) <= 6,
+                    "row \(y) moved vertically under a yaw-only spin: \(before[y]) → \(after[y])")
+        }
+        // …and the spin really happened (blue ramp shifted horizontally).
+        let colBefore = Self.columnMeans(cg, channel: 2), colAfter = Self.columnMeans(out, channel: 2)
+        #expect(zip(colBefore, colAfter).contains { abs($0 - $1) > 20 }, "yaw=90 did not spin the image")
+    }
+
+    /// Reorient's vertical direction is a real contract (row 0 is the ZENITH), not an
+    /// accident of the buffer convention: a positive pitch must resample the centre of
+    /// the output from ABOVE the equator, i.e. move content downward. With the decode
+    /// mirrored this ran backwards, which is why the flip hid for so long.
+    @Test("Reorient pitch samples from above the equator (vertical direction is pinned)")
+    func reorientPitchDirection() {
+        let w = 64, h = 32
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h { for x in 0..<w {
+            let o = (y * w + x) * 4
+            buf[o] = UInt8(y * 255 / (h - 1))   // dark at top, bright at bottom
+            buf[o + 3] = 255
+        } }
+        let cg = Self.image(fromTopDown: buf, w: w, h: h)
+
+        var c = PanoCorrection(); c.reorientPitch = 20
+        // Sample ON the prime meridian (x = w/2, where longitude ≈ 0). A pitch tilts the
+        // sphere about the x-axis, so the shift is +p at lon 0 and −p at lon 180 — a
+        // whole-row mean averages it back to zero and measures nothing.
+        let base = Self.pixel(cg, x: w / 2, y: h / 2, channel: 0)
+        let mid = Self.pixel(c.reorient(cg), x: w / 2, y: h / 2, channel: 0)
+        #expect(mid < base - 10,
+                "positive pitch must pull content down from above the equator (centre \(base) → \(mid))")
+    }
+
+    // MARK: - Orientation helpers (one decoder, used for both sides of a comparison)
+
+    /// Build a CGImage from an explicitly top-down RGBA8 buffer. `CGImage(provider:)`
+    /// is unambiguous: the first row of data IS the top scanline.
+    private static func image(fromTopDown buf: [UInt8], w: Int, h: Int) -> CGImage {
+        let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: bitmap),
+                       provider: CGDataProvider(data: Data(buf) as CFData)!,
+                       decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+    }
+
+    /// Decode to RGBA8. A plain `draw` into a CGBitmapContext puts row 0 at the top —
+    /// no y-flip transform. Both sides of every comparison go through this one function.
+    private static func decode(_ cg: CGImage) -> [UInt8] {
+        let w = cg.width, h = cg.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmap)!
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return px
+    }
+
+    private static func pixel(_ cg: CGImage, x: Int, y: Int, channel: Int) -> Double {
+        Double(decode(cg)[(y * cg.width + x) * 4 + channel])
+    }
+
+    private static func rowMeans(_ cg: CGImage, channel: Int) -> [Double] {
+        let w = cg.width, h = cg.height, px = decode(cg)
+        return (0..<h).map { y in
+            (0..<w).reduce(0.0) { $0 + Double(px[(y * w + $1) * 4 + channel]) } / Double(w)
+        }
+    }
+
+    private static func columnMeans(_ cg: CGImage, channel: Int) -> [Double] {
+        let w = cg.width, h = cg.height, px = decode(cg)
+        return (0..<w).map { x in
+            (0..<h).reduce(0.0) { $0 + Double(px[($1 * w + x) * 4 + channel]) } / Double(h)
+        }
     }
 
     @Test("Largest inscribed rectangle finds the biggest valid box")

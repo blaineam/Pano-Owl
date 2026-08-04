@@ -357,6 +357,11 @@ public struct Stitcher: Sendable {
         let workDir = request.outputDirectory.appendingPathComponent(".work-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
+        // Decode each source ONCE into the work directory and map it back per tile,
+        // instead of re-decoding it for every tile that overlaps it (98% of decodes on
+        // the capture that overheated a phone). Gated on free disk; nil ⇒ the compose
+        // paths keep decoding per visit. The work directory is removed above either way.
+        let sourceScratch = Self.openSourceScratch(in: workDir, fullSizes: fullSizes)
         var compositor = OutOfCoreCompositor(compute: compute)
         compositor.tileSize = compositorTileSize
         compositor.chunkSize = warpChunkSize
@@ -480,7 +485,7 @@ public struct Stitcher: Sendable {
                                                    gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
                                                    bitDepth: request.options.bitDepth, texBudget: budget,
                                                    mapBudget: min(budget, 200_000_000),   // warp maps are footprint-sized (big) — cache few
-                                                   outURL: outURL, report: report)
+                                                   outURL: outURL, scratch: sourceScratch, report: report)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -502,7 +507,8 @@ public struct Stitcher: Sendable {
                                       homographies: usedIdx.map { planarHomographies[$0] },
                                       fullSizes: fullSizes, fScales: fScales,
                                       deghost: request.options.deghost, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
-                                      bitDepth: request.options.bitDepth, texBudget: budget, outURL: outURL, report: report,
+                                      bitDepth: request.options.bitDepth, texBudget: budget, outURL: outURL,
+                                      scratch: sourceScratch, report: report,
                                       regCGs: usedIdx.map { regCGs[$0] })
             canvasW = r.w; canvasH = r.h; qp = r.quality
         }
@@ -574,9 +580,19 @@ public struct Stitcher: Sendable {
 
     // MARK: - Planar footprints (full-res homography, out-of-core)
 
+    /// Test hook: pin the source/map LRU budget.
+    ///
+    /// The floor in `cacheBudget()` is 150 MB, which comfortably holds every frame of
+    /// any *synthetic* fixture — so a test built from small images gets a 100% cache
+    /// hit rate and cannot observe the decode storm at all. Forcing the budget down to
+    /// roughly one frame reproduces the DEVICE's regime (a 350 MB cache against 195 MB
+    /// frames) at a size a test can afford. Same shape as `sourceResidencyOverrideBytes`.
+    nonisolated(unsafe) static var cacheBudgetOverrideBytes: Int?
+
     /// Per-cache RAM budget for the streaming compositor — bounded by live available
     /// memory on device so the texture/map caches can't push the app into a jetsam.
     private func cacheBudget() -> Int {
+        if let o = Self.cacheBudgetOverrideBytes { return o }
         // Source-texture + warp-map LRU budget. Decoupled from inMemoryBudgetBytes (which is
         // intentionally tiny so big panos stream out-of-core) — undersizing the cache only
         // costs reload speed, not correctness, but starving it would thrash. Bounded by live
@@ -617,6 +633,83 @@ public struct Stitcher: Sendable {
     /// asserting against a number nobody has ever observed.
     nonisolated(unsafe) static var sourceResidencyOverrideBytes: Int?
 
+    // MARK: - Decode-once source scratch
+
+    /// How the decode-once scratch (`SourceScratch`) is chosen.
+    ///  * `.auto` — enable when the free-space gate passes (production).
+    ///  * `.disabled` — never; every source is decoded on every tile visit, the
+    ///    behaviour before this existed and the fallback the gate selects.
+    ///  * `.forced` — enable without consulting free space, so a test can compare the
+    ///    two paths on a machine whose disk state it does not control.
+    enum ScratchMode: Sendable { case auto, disabled, forced }
+
+    /// Test hook only; production always runs `.auto`.
+    nonisolated(unsafe) static var scratchMode: ScratchMode = .auto
+
+    /// What one compose cost in source I/O.
+    struct SourceStats: Sendable {
+        /// Full-resolution decodes performed by this RUN (see `ImageIngest.fullDecodes`).
+        var decodes: Int
+        /// Frames written to the decode-once scratch; 0 when it was never enabled.
+        var scratchFrames: Int
+        /// Loads served by mapping the scratch instead of decoding.
+        var scratchReuses: Int
+        var scratchBytes: Int
+        var scratchEnabled: Bool
+    }
+
+    /// Test hook: receives one `SourceStats` when a compose finishes. An INSTANCE
+    /// property, not a static, so a test that measures decode counts is immune to the
+    /// stitches other suites are running concurrently in the same process.
+    var sourceStatsSink: (@Sendable (SourceStats) -> Void)?
+
+    /// Process-wide twin of `sourceStatsSink`, for tests that stitch through
+    /// `PanoEngine` and so never see the `Stitcher` instance. Carries the concurrency
+    /// hazard the instance hook avoids — only safe for tests that run alone.
+    nonisolated(unsafe) static var lastSourceStats: SourceStats?
+
+    /// Emit the compose's source-I/O telemetry to the diag log and both hooks.
+    private func reportSourceStats(ingest: ImageIngest, scratch: SourceScratch?) {
+        let s = SourceStats(decodes: ingest.fullDecodes.count,
+                            scratchFrames: scratch?.writes ?? 0,
+                            scratchReuses: scratch?.reuses ?? 0,
+                            scratchBytes: scratch?.bytesWritten ?? 0,
+                            scratchEnabled: scratch != nil)
+        Self.diag("STAGE source-scratch: decodes=\(s.decodes) "
+                  + (scratch.map { "enabled \($0.summary)" } ?? "disabled (decode per tile visit)"))
+        Self.lastSourceStats = s
+        sourceStatsSink?(s)
+    }
+
+    /// Open the decode-once scratch for a run, honouring `scratchMode` and the
+    /// free-space gate. Returns nil (→ decode per visit) when there isn't room.
+    ///
+    /// The gate matters: the scratch is ~3.1 GB for a 16-frame 48.8 MP capture, on top
+    /// of the ~1.85 GB raw canvas the out-of-core path already streams, and running a
+    /// device out of disk mid-stitch would lose the panorama outright — whereas
+    /// falling back only costs the decode time this optimisation was saving.
+    static func openSourceScratch(in dir: URL, fullSizes: [(w: Int, h: Int)]) -> SourceScratch? {
+        guard scratchMode != .disabled else { return nil }
+        let need = fullSizes.reduce(0) { $0 + $1.w * $1.h * 4 }
+        let free = SourceScratch.availableDiskBytes(at: dir)
+        let s = scratchMode == .forced
+            ? SourceScratch.openUnchecked(in: dir)
+            : SourceScratch.open(in: dir, expectedBytes: need)
+        diag("STAGE source-scratch-gate: needMB=\(need / 1_048_576) "
+             + "freeMB=\(free.map { String($0 / 1_048_576) } ?? "?") "
+             + "reserveMB=\(SourceScratch.reserveBytes(forScratch: need) / 1_048_576) "
+             + "enabled=\(s != nil)\(scratchMode == .forced ? " (forced)" : "")")
+        return s
+    }
+
+    /// A scratch is pointless — and against the design — for an IN-MEMORY compose:
+    /// that path exists precisely so a small pano writes nothing but its final image
+    /// (see `inMemoryBudgetBytes` and the iOS disk-writes jetsam it dodges), and it is
+    /// only chosen for canvases small enough that re-decoding costs little anyway.
+    static func enabledScratch(_ s: SourceScratch?, inMemory: Bool) -> SourceScratch? {
+        inMemory ? nil : s
+    }
+
     static func sourceResidencyBudget() -> Int {
         if let o = sourceResidencyOverrideBytes { return o }
         var b = 512_000_000
@@ -638,6 +731,7 @@ public struct Stitcher: Sendable {
                                urls: [URL], homographies: [simd_float3x3], fullSizes: [(w: Int, h: Int)],
                                fScales: [Double], deghost: Bool, gains: [SIMD3<Float>],
                                gainMaps: [[Float]], gainGrid: Int, bitDepth: BitDepth, texBudget: Int, outURL: URL,
+                               scratch: SourceScratch? = nil,
                                report: (StitchProgress.Stage, Double, String?) -> Void,
                                regCGs: [CGImage] = []) throws -> (w: Int, h: Int, quality: QualityPartial) {
         let exponent: Float = deghost ? 6 : 1
@@ -706,8 +800,10 @@ public struct Stitcher: Sendable {
                                            bytesPerFrameLuma: qBytesPerFrame)
         Self.diag("STAGE quality-planar: agreementP10=\(String(format: "%.3f", quality.overlap.agreementP10)) ghost=\(String(format: "%.3f", quality.overlap.ghostEnergy)) pairs=\(quality.overlap.pairCount) coverage=\(String(format: "%.3f", quality.coverage)) in \(String(format: "%.1f", quality.elapsedMs))ms")
 
+        let scratch = Self.enabledScratch(scratch, inMemory: compositor.inMemory)
         let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
-                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
+                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, scratch: scratch)
+        defer { reportSourceStats(ingest: ingest, scratch: scratch) }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                               textureBudget: texBudget, mapBudget: 0, multiBand: multiBand, deghost: deghost, loadSource: loadSource,
@@ -1219,21 +1315,54 @@ public struct Stitcher: Sendable {
     /// Per-backend source loader for the streaming compositor: decode the frame
     /// (same RGBA8 pixels either way), apply exposure compensation, and wrap it
     /// in the backend's representation.
+    ///
+    /// With a `scratch`, the decode + gain pass happens **once per frame** instead of
+    /// once per tile visit: the corrected pixels are copied out to a file and every
+    /// later visit maps that file straight into the texture. See `SourceScratch` for
+    /// why that is bit-identical, why it also lowers peak memory, and why it is
+    /// optional. `scratch == nil` is exactly the original decode-per-visit path, and
+    /// every failure inside the scratch falls back to it rather than failing a frame.
     private func makeSourceLoader(compute: OutOfCoreCompositor.Compute, ingest: ImageIngest, urls: [URL],
-                                  gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int)
+                                  gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
+                                  scratch: SourceScratch? = nil)
         -> (Int) -> (source: OutOfCoreCompositor.Source, width: Int, height: Int)? {
         let cap = fullFrameCap
         switch compute {
         case .metal(let ctx):
             return { idx in
-                guard let f = try? ingest.loadFullTexture(url: urls[idx], cap: cap) else { return nil }
+                let url = urls[idx]
+                if let scratch, let e = scratch.entry(for: url) {
+                    if let tex = try? ingest.loadScratchTexture(url: e.url, width: e.width, height: e.height) {
+                        scratch.noteReuse()
+                        return (.metal(tex), e.width, e.height)
+                    }
+                    scratch.invalidate(source: url)   // truncated/vanished → decode it again
+                }
+                guard let f = try? ingest.loadFullTexture(url: url, cap: cap) else { return nil }
                 self.applyExposure(f.texture, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, ctx: ctx)
+                // Store AFTER the gain pass, so the scratch holds precisely the texture
+                // the kernels are about to read — the gains are solved before the first
+                // tile and nothing mutates a source between loads.
+                scratch?.store(source: url, width: f.width, height: f.height) { dest in
+                    try ImageIngest.writeScratch(texture: f.texture, to: dest)
+                }
                 return (.metal(f.texture), f.width, f.height)
             }
         case .cpu:
             return { idx in
-                guard var img = try? ingest.loadFullCPU(url: urls[idx], cap: cap) else { return nil }
+                let url = urls[idx]
+                if let scratch, let e = scratch.entry(for: url) {
+                    if let img = try? ingest.loadScratchCPU(url: e.url, width: e.width, height: e.height) {
+                        scratch.noteReuse()
+                        return (.cpu(img), img.width, img.height)
+                    }
+                    scratch.invalidate(source: url)
+                }
+                guard var img = try? ingest.loadFullCPU(url: url, cap: cap) else { return nil }
                 self.applyExposureCPU(&img, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
+                scratch?.store(source: url, width: img.width, height: img.height) { dest in
+                    try ImageIngest.writeScratch(image: img, to: dest)
+                }
                 return (.cpu(img), img.width, img.height)
             }
         }
@@ -1270,6 +1399,7 @@ public struct Stitcher: Sendable {
                                    fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
                                    gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
                                    bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
+                                   scratch: SourceScratch? = nil,
                                    report: (StitchProgress.Stage, Double, String?) -> Void)
         throws -> (w: Int, h: Int, sphere: PanoExporter.SphereInfo?, quality: QualityPartial)? {
         let exponent: Float = deghost ? 6 : 1
@@ -1385,8 +1515,13 @@ public struct Stitcher: Sendable {
         }
 
         let finalScale = scale
+        // HDR composes every exposure layer through the out-of-core path (it needs each
+        // layer's raw file), so the scratch stays on for those even though `inMemory`
+        // is still whatever the single-layer decision said.
+        let scratch = Self.enabledScratch(scratch, inMemory: compositor.inMemory && exposureLayers == nil)
+        defer { reportSourceStats(ingest: ingest, scratch: scratch) }
         let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
-                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
+                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, scratch: scratch)
         // CPU runs build SUBSAMPLED warp maps: at scale/step, grid point
         // (i, j) is the pano direction of full-scale pixel ((corner+i)·step,
         // (corner+j)·step) EXACTLY (same angle), and the stored values are
@@ -1684,8 +1819,12 @@ public struct Stitcher: Sendable {
             var layerRaws: [URL] = []
             for (li, layerURLs) in layers.enumerated() {
                 let layerOut = outURL.deletingPathExtension().appendingPathExtension("layer\(li).heic")
+                // Each layer is a different set of source files; keep only the current
+                // layer's decoded frames on disk (see `SourceScratch.reset`).
+                scratch?.reset()
                 let loadLayerSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: layerURLs,
-                                                       gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
+                                                       gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
+                                                       scratch: scratch)
                 _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                                       textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost,
                                                       encodeOutput: false, loadSource: loadLayerSource, loadMap: loadMap,
