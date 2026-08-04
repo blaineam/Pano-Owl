@@ -21,6 +21,10 @@ struct ARCapturedFrame: Identifiable {
     let thumbnail: PlatformImage?
     /// HDR: the raw bracket frames (dark→bright), kept for exposure-layer stitching.
     var brackets: [URL]? = nil
+    /// Full capture-time camera state (rotation, intrinsics, gravity) measured by ARKit
+    /// for THIS frame, in the delivered image's own orientation. nil when the AR frame
+    /// wasn't available at the shutter. See `CaptureCameraGeometry`.
+    var camera: SourceCamera? = nil
 }
 
 /// ARKit-based panorama capture. World tracking gives a rock-solid, drift-free frame
@@ -54,6 +58,13 @@ final class ARCaptureController: NSObject {
     var statusText = "Move the phone slowly to start tracking"
     var captures: [ARCapturedFrame] = []
     var capturedURLs: [URL] { captures.map(\.url) }
+    /// Per-frame measured camera state, parallel to `capturedURLs`. nil when NO frame
+    /// carries one (so the caller falls back to the legacy look-direction array);
+    /// individual entries stay optional by design.
+    var capturedCameras: [SourceCamera?]? {
+        let cams = captures.map(\.camera)
+        return cams.contains(where: { $0 != nil }) ? cams : nil
+    }
     var autoCapture = true
     var lastWasBlurry = false
     /// Brief white flash when a frame is grabbed (masks the high-res capture hitch).
@@ -265,8 +276,36 @@ final class ARCaptureController: NSObject {
     private func persistManifest() {
         PendingCaptureStore.save(captures.map {
             .init(cellID: $0.cellID, file: $0.url.lastPathComponent, yaw: $0.yaw, pitch: $0.pitch,
-                  bracketFiles: $0.brackets?.map(\.lastPathComponent))
+                  bracketFiles: $0.brackets?.map(\.lastPathComponent),
+                  camera: $0.camera.map(PendingCaptureStore.StoredCamera.init))
         })
+    }
+
+    // MARK: - Capture-time camera state
+
+    /// ARKit camera state sampled at the instant the shutter fires, before the session is
+    /// paused for the AVCapture still. `ARFrame.camera.transform`/`.intrinsics` describe
+    /// the camera's NATIVE (landscape) image; the delivered still's own pixel dimensions
+    /// and EXIF orientation finish the job in `finishHybridCapture`.
+    private struct CameraSnapshot {
+        var rotation: simd_float3x3     // OpenCV camera→world, native-image basis
+        var intrinsics: CaptureCameraGeometry.PinholeIntrinsics
+    }
+    private var pendingCameraSnapshot: CameraSnapshot?
+
+    /// Unit "down" in the ARKit world frame. `makeConfig` runs `worldAlignment = .gravity`,
+    /// which DEFINES world +Y as the up vector opposing gravity — so down is exactly
+    /// (0, −1, 0), in the very same world frame `camera.transform` maps into. (`SourceCamera`
+    /// requires gravity and rotation to share a frame; converting the camera basis, as
+    /// `CaptureCameraGeometry` does, leaves the world basis untouched, so they still do.)
+    private static let arWorldDown = SIMD3<Float>(0, -1, 0)
+
+    private static func cameraSnapshot(of frame: ARFrame) -> CameraSnapshot {
+        let res = frame.camera.imageResolution
+        return CameraSnapshot(
+            rotation: CaptureCameraGeometry.openCVRotation(fromARKitTransform: frame.camera.transform),
+            intrinsics: .init(matrix: frame.camera.intrinsics,
+                              referenceSize: SIMD2(Float(res.width), Float(res.height))))
     }
 
     // MARK: - Lifecycle
@@ -400,7 +439,8 @@ final class ARCaptureController: NSObject {
             let url = d.appendingPathComponent(e.file)
             return ARCapturedFrame(cellID: e.cellID, url: url, yaw: e.yaw, pitch: e.pitch,
                                    thumbnail: PlatformImage.downsampled(contentsOf: url, maxPixel: 240),
-                                   brackets: e.bracketFiles.map { $0.map(d.appendingPathComponent) })
+                                   brackets: e.bracketFiles.map { $0.map(d.appendingPathComponent) },
+                                   camera: e.camera?.sourceCamera)
         }
         pendingRestoreIDs = captures.map(\.cellID)
         planBuilt = false   // buildPlan rebuilds the matching plan; the IDs re-mark after it
@@ -1061,6 +1101,7 @@ final class ARCaptureController: NSObject {
         captureCancelled = true
         holdStillActive = false
         captureGen &+= 1            // stale settle timers / photo completions bail out
+        pendingCameraSnapshot = nil // the pose it described is no longer the one shot
         avcam.stop { [weak self] in Task { @MainActor in self?.resumeAR() } }
         Task { try? await Task.sleep(nanoseconds: 220_000_000); flash = false }
         capturing = false
@@ -1087,6 +1128,11 @@ final class ARCaptureController: NSObject {
         if isGuide { checkOffGuideCell(cell); return }
         capturing = true
         captureGen &+= 1; captureCancelled = false; holdStillActive = true   // fresh hold-still window
+        // Sample the camera BEFORE `session.pause()` — ARKit stops publishing frames for
+        // the duration of the AVCapture still, so this is the last measurement available.
+        // The hold-still veto (≤3 cm, ≤5°) is what makes it a fair stand-in for the pose
+        // at the moment the shutter actually resolves ~0.3–0.85 s later.
+        pendingCameraSnapshot = session.currentFrame.map(Self.cameraSnapshot(of:))
         if captureMode == .pivot {
             preCaptureForward = session.currentFrame.map(forward(of:))
             preCaptureGyroAz = gyroAzIntegralDeg
@@ -1188,7 +1234,33 @@ final class ARCaptureController: NSObject {
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
         let pw = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
         let ph = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
-        Self.captureDiag("cell=\(cellID) \(pw)x\(ph) bytes=\(data.count) raw=\(rawCapture) hdr=\(hdrMode.rawValue) [\(avcam.lastConfigSummary)]")
+        // EXIF orientation matters as much as the dimensions: PanoKit decodes sources with
+        // the orientation BAKED IN, so the camera we describe must be the one for the
+        // DISPLAYED image, not the stored buffer.
+        let exifOrientation = (props?[kCGImagePropertyOrientation] as? UInt32) ?? 1
+        // Build the measured camera for this frame. The AR intrinsics refer to the (much
+        // smaller, sometimes differently-shaped) video stream, so they are rescaled onto
+        // the still's own pixel dimensions and then turned into the display orientation.
+        let snapshot = pendingCameraSnapshot
+        pendingCameraSnapshot = nil
+        var measuredCamera: SourceCamera?
+        if let snapshot, pw > 0, ph > 0 {
+            measuredCamera = CaptureCameraGeometry.sourceCamera(
+                openCVCameraToWorld: snapshot.rotation,
+                intrinsics: snapshot.intrinsics,
+                storedPixelSize: SIMD2(Float(pw), Float(ph)),
+                exifOrientation: exifOrientation,
+                gravity: Self.arWorldDown,
+                // No lens profile is available on this path: camera-calibration-data
+                // delivery (the only source of `lensDistortionLookupTable`) requires a
+                // virtual/dual-camera capture, and every lens here is a physical device.
+                // nil means "unknown", which lets the engine estimate k1 itself; inventing
+                // coefficients would be worse than measuring none.
+                radialDistortion: nil)
+        }
+        Self.captureDiag("cell=\(cellID) \(pw)x\(ph) exif=\(exifOrientation) "
+            + "arRef=\(snapshot.map { "\(Int($0.intrinsics.size.x))x\(Int($0.intrinsics.size.y))" } ?? "none") "
+            + "cam=\(measuredCamera != nil) bytes=\(data.count) raw=\(rawCapture) hdr=\(hdrMode.rawValue) [\(avcam.lastConfigSummary)]")
         // The AVCapture file already carries correct EXIF orientation — save the bytes.
         // Extension from the ACTUAL container (a silent ProRAW fallback delivers HEIC —
         // never name those .dng again).
@@ -1212,7 +1284,8 @@ final class ARCaptureController: NSObject {
         }
         let thumb = PlatformImage.downsampled(contentsOf: url, maxPixel: 240)
         captures.append(ARCapturedFrame(cellID: cellID, url: url, yaw: yaw, pitch: pitch,
-                                        thumbnail: thumb, brackets: bracketURLs))
+                                        thumbnail: thumb, brackets: bracketURLs,
+                                        camera: measuredCamera))
         guidance.markCaptured(cellID)
         persistManifest()   // durable → recoverable after a relaunch
         statusText = "Captured \(captures.count) — keep going, or tap Stitch."

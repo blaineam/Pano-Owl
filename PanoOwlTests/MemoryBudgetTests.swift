@@ -92,8 +92,13 @@ enum KitchenHarness {
             try? await Task.sleep(nanoseconds: 300_000_000)
             let baseline = footprintBytes()
             let peak = PeakTracker()
+            // 5 ms, not 25 ms. The encode peak lives and dies inside a single
+            // `CGImageDestinationFinalize` call, so a coarse sampler walks straight
+            // past it: at 25 ms this harness reported Δ1509 where a 5 ms probe
+            // measured Δ1667 on the same run, and the number wandered between runs.
+            // A budget test that under-reads its own peak is worse than no budget.
             let sampler = Task.detached(priority: .high) {
-                while !Task.isCancelled { await peak.note(footprintBytes()); try? await Task.sleep(nanoseconds: 25_000_000) }
+                while !Task.isCancelled { await peak.note(footprintBytes()); try? await Task.sleep(nanoseconds: 5_000_000) }
             }
             let results = try await engine.stitch(req)
             sampler.cancel()
@@ -142,7 +147,12 @@ struct MemoryBudgetTests {
         guard let (peakMB, baseMB, r) = try await KitchenHarness.run(budgetMB: 2500) else { return }
         print("MEMTEST-KITCHEN: \(r.pixelWidth)×\(r.pixelHeight) (\(r.pixelWidth*r.pixelHeight/1_000_000)MP) PEAK Δ\(peakMB)MB (baseline \(baseMB)MB) → .\(r.outputURL.pathExtension)")
         #expect(r.pixelWidth * r.pixelHeight > 20_000_000)
-        #expect(peakMB < KitchenHarness.cap(device: 1900, sim: 1600), "PEAK Δ\(peakMB)MB exceeds the device ceiling")
+        // Sim bar dropped 1600 → 1100 once `encodeRaw`'s ImageIO branch stopped
+        // realising the canvas at 16.1 B/px (measured Δ844 after; Δ1509 before, and
+        // that was itself an under-read — see the sampler note above). Left at 1600
+        // this would no longer catch a return to the old behaviour on a smaller
+        // canvas, which is the regression it exists to catch.
+        #expect(peakMB < KitchenHarness.cap(device: 1900, sim: 1100), "PEAK Δ\(peakMB)MB exceeds the device ceiling")
         #expect(FileManager.default.fileExists(atPath: r.outputURL.path))
     }
 

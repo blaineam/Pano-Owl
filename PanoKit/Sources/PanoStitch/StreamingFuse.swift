@@ -10,6 +10,13 @@ enum StreamingFuse {
     /// Fuse `layerURLs` (each width×height RGBA16-LE, top-down) into `outURL` (same format).
     static func fuseRaw16(layerURLs: [URL], width: Int, height: Int, to outURL: URL,
                           progress: (Double) -> Void = { _ in }) throws {
+        try FootprintProbe.measure("fuse \(layerURLs.count)x \(width)x\(height)") {
+            try fuseRaw16Impl(layerURLs: layerURLs, width: width, height: height, to: outURL, progress: progress)
+        }
+    }
+
+    private static func fuseRaw16Impl(layerURLs: [URL], width: Int, height: Int, to outURL: URL,
+                                      progress: (Double) -> Void) throws {
         precondition(layerURLs.count >= 2)
         let rowBytes = width * 8
         let stripRows = max(1, min(height, 8_000_000 / max(rowBytes, 1)))   // ~8 MB strips

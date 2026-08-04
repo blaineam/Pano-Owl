@@ -15,7 +15,7 @@
 //   • PanoKit/ is the local SPM engine package (PanoTypes, PanoMetal, PanoVision,
 //     PanoMetadata, PanoCapture, PanoViewer, PanoStitch, PanoCore + the CVBridge
 //     C++ shim over a vendored lean OpenCV xcframework), with PanoKitTests —
-//     93 tests, all green as of wiring.
+//     226 tests, all green (PanoKit package) as of this sweep.
 export default {
   name: 'Pano Owl',
   suites: {
@@ -66,11 +66,50 @@ export default {
       destination: 'platform=macOS',
       description: 'macOS build (PanoOwlMac scheme) — no XCTest target exists',
     },
+
+    // ── Stitch-quality regression corpus. Stitches every case under $PANO_CORPUS,
+    //    scores it with StitchQuality, and fails on a regression versus the frozen
+    //    corpus-baseline.json (plus per-case `expect` blocks). See docs/corpus.md.
+    //
+    //    Self-skipping when PANO_CORPUS is unset: the corpus is gigabytes of camera
+    //    originals versioned OUTSIDE this repo, so a machine that does not have it
+    //    must not go red. That also means a green here proves nothing on a machine
+    //    without the corpus — which is why it is NOT in release.requireGreen yet.
+    //
+    //    Note DEVELOPER_DIR: xcode-select points at Xcode-beta, whose Metal
+    //    toolchain is not installed, so a plain `swift build` fails at the shader
+    //    compile step.
+    corpus: {
+      type: 'cmd',
+      cmd: 'sh',
+      args: ['-c',
+        'if [ -z "$PANO_CORPUS" ]; then echo "PANO_CORPUS unset — skipping corpus suite (docs/corpus.md)"; exit 0; fi; ' +
+        'DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build -c release --package-path Tools/panocheck && ' +
+        'Tools/panocheck/.build/release/panocheck --baseline corpus-baseline.json --out build/panocheck'],
+      description: 'Stitch-quality corpus (panocheck): per-case expect blocks + regression vs frozen baseline',
+      tags: ['regression', 'quality'],
+    },
+
+    // ── The panocheck harness's own tests. Unlike `corpus` these need no images,
+    //    so they always run — and they are what stops the corpus silently passing
+    //    everything (expect-expression evaluation, unknown-key rejection, the
+    //    baseline regression gate).
+    panocheck: {
+      type: 'cmd',
+      cmd: 'swift',
+      args: ['test', '--package-path', 'Tools/panocheck'],
+      description: 'panocheck manifest parser, expect evaluator and baseline gate (42 tests, no corpus needed)',
+      tags: ['regression'],
+    },
   },
 
   // No dedicated migration harness; `core` carries the engine regressions
   // (backend parity, planar/spherical composition, adjuster retry).
   migration: ['core'],
 
-  release: { requireGreen: ['core', 'ios', 'macos'] },
+  // `corpus` is deliberately absent: it self-skips without $PANO_CORPUS, so
+  // requiring it green would be requiring a no-op. Add it once the corpus exists
+  // on the release machine and a baseline has been frozen from output someone
+  // actually looked at.
+  release: { requireGreen: ['core', 'ios', 'macos', 'panocheck'] },
 };

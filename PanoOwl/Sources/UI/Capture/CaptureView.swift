@@ -303,7 +303,10 @@ struct CaptureView: View {
             geoTag: PanoGeoTag(latitude: cam.coordinate?.latitude,
                                longitude: cam.coordinate?.longitude,
                                altitude: cam.altitude,
-                               headingDegrees: cam.heading))
+                               headingDegrees: cam.heading),
+            // Measured capture geometry when CoreMotion could supply it — `StitchRequest`
+            // derives the look-direction array from these, so never pass both.
+            sourceCameras: cam.capturedCameras)
         do {
             let results = try await engine.stitch(request)
             guard let first = results.first else { errorText = "No panorama produced."; return }

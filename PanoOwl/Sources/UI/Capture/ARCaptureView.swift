@@ -289,6 +289,9 @@ struct ARCaptureView: View {
                     handoff.pendingPlanar = cam.captureMode == .planar
                     handoff.pendingDirections = cam.captureMode == .pivot
                         ? cam.captures.map { PendingCaptureStore.direction(yaw: $0.yaw, pitch: $0.pitch) } : nil
+                    // The full measured cameras when ARKit gave them to us — these subsume
+                    // the directions above and additionally seed the solve / level the horizon.
+                    handoff.pendingCameras = cam.capturedCameras
                     handoff.pendingLayers = cam.capturedExposureLayers
                     handoff.pendingURLs = cam.capturedURLs
                 } label: {

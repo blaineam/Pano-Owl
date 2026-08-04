@@ -57,6 +57,15 @@ struct SyntheticStitchTests {
         #expect(r.pixelHeight > 330 && r.pixelHeight < 470,
                 "reconstructed height \(r.pixelHeight) should be ~\(fullH)")
         #expect(FileManager.default.fileExists(atPath: r.outputURL.path))
+
+        // CONTENT, not just size. The dimension bounds above passed for years while
+        // the planar path composed the two halves on the WRONG SIDES of each other
+        // (measured NCC 0.08) — a 680 px misplacement lands on the same canvas width
+        // as a correct placement. Only pixels can tell those apart, so assert the
+        // mosaic actually reconstructs the image it was cut from.
+        let m = try AffineMosaicTests.reconstructionNCC(r, source: original)
+        #expect(m.ncc >= AffineMosaicTests.nccFloor,
+                "reconstruction NCC \(m.ncc) at offset (\(m.dx),\(m.dy)) — the halves are misplaced")
     }
 
     @Test("Out-of-core: tiny tiles compose the same panorama as one big tile")
@@ -93,6 +102,13 @@ struct SyntheticStitchTests {
         // …and carry real content (no dropped/blank tiles).
         #expect(Self.averageLuminance(small.outputURL) > 0.03,
                 "tiled output should not be blank")
+        // "Not blank" is a much weaker claim than "correct": a misplaced mosaic is
+        // just as bright as a correct one. Both tilings must reconstruct the source.
+        for (label, r) in [("single-tile", big), ("multi-tile", small)] {
+            let m = try AffineMosaicTests.reconstructionNCC(r, source: original)
+            #expect(m.ncc >= AffineMosaicTests.nccFloor,
+                    "\(label) reconstruction NCC \(m.ncc) at offset (\(m.dx),\(m.dy))")
+        }
     }
 
     @Test("In-memory and disk compositing produce the same panorama")
@@ -125,6 +141,13 @@ struct SyntheticStitchTests {
         let lDisk = Self.averageLuminance(disk.outputURL), lMem = Self.averageLuminance(mem.outputURL)
         #expect(lMem > 0.03, "in-memory output should not be blank")
         #expect(abs(lDisk - lMem) < 0.02, "paths should match: disk \(lDisk) vs mem \(lMem)")
+        // Equal luminance between two paths says nothing about either being RIGHT —
+        // two identically-broken mosaics agree perfectly. Score both against the source.
+        for (label, r) in [("disk", disk), ("in-memory", mem)] {
+            let m = try AffineMosaicTests.reconstructionNCC(r, source: original)
+            #expect(m.ncc >= AffineMosaicTests.nccFloor,
+                    "\(label) reconstruction NCC \(m.ncc) at offset (\(m.dx),\(m.dy))")
+        }
     }
 
     /// Average luminance of an image file in [0,1] — a cheap "not blank" check.

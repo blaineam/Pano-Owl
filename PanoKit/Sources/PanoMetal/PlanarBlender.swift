@@ -26,6 +26,31 @@ public struct BandParams {
     public init(factor: Int32, exponent: Float) { self.factor = factor; self.exponent = exponent }
 }
 
+/// Matches `PyrParams` in Shaders.metal — one level of the Laplacian-pyramid blend.
+///
+/// `scale` exists purely for numerics: the detail bands' steepened weights and the
+/// linear-light colours they multiply are both small, and rgba16Float accumulators
+/// underflow long before the blend itself would be wrong. Scaling every weight by a
+/// constant parks the sums in half-float's well-conditioned range and cancels exactly
+/// in the normalize.
+public struct PyramidParams {
+    public var isBase: Int32
+    public var normalize: Int32
+    public var hasCoarser: Int32
+    public var _pad: Int32 = 0
+    public var beta: Float
+    public var scale: Float
+    public var gate: Float
+    public var _pad2: Float = 0
+    public init(isBase: Bool = false, normalize: Bool = false, hasCoarser: Bool = false,
+                beta: Float = 0, scale: Float = 1, gate: Float = 0) {
+        self.isBase = isBase ? 1 : 0
+        self.normalize = normalize ? 1 : 0
+        self.hasCoarser = hasCoarser ? 1 : 0
+        self.beta = beta; self.scale = scale; self.gate = gate
+    }
+}
+
 /// Warps a set of registered source textures into one canvas with feathered
 /// linear blending — the Apple-native planar stitch. (Multi-band blending is a
 /// later quality upgrade; feathering already hides seams well for typical sets.)

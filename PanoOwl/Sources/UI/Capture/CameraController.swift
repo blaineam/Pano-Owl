@@ -374,6 +374,10 @@ struct CapturedFrame: Identifiable {
     /// stays world-locked and gimbal-free (no drift when you tilt toward vertical).
     let worldDir: SIMD3<Double>
     let thumbnail: PlatformImage?
+    /// Measured capture-time camera state, as far as this (non-AR) path can measure it:
+    /// rotation + gravity from CoreMotion, focal/principal point from the lens' field of
+    /// view. No lens distortion profile — see `CameraController.appendCapture`.
+    var camera: SourceCamera? = nil
 }
 
 private final class PhotoDelegate: NSObject, AVCapturePhotoCaptureDelegate {
@@ -464,6 +468,12 @@ final class CameraController: NSObject {
     /// (AR-style) overlay and per-frame redo. `capturedURLs` stays for the stitch flow.
     var captures: [CapturedFrame] = []
     var capturedURLs: [URL] { captures.map(\.url) }
+    /// Measured cameras parallel to `capturedURLs`, or nil when none could be measured
+    /// (no CoreMotion — e.g. a Mac — or no usable field of view for the active format).
+    var capturedCameras: [SourceCamera?]? {
+        let cams = captures.map(\.camera)
+        return cams.contains(where: { $0 != nil }) ? cams : nil
+    }
     /// Bracketed HDR capture (−2/0/+2 EV fused per frame).
     var hdrCapture = false
     var supportsBracketing: Bool { cam.supportsBracketing }
@@ -745,6 +755,9 @@ final class CameraController: NSObject {
     private func capture(for targetID: Int) {
         guard !capturing else { return }
         capturing = true
+        // Freeze the attitude at the shutter — the photo (and, for HDR, the whole bracket)
+        // arrives asynchronously, by which time the user has usually started panning again.
+        pendingCaptureRotation = hasMotion ? currentRotation : nil
         if hdrCapture && cam.supportsBracketing {
             cam.captureBracket(targetID: targetID, biases: [-2, 0, 2]) { [weak self] datas, tid in
                 Task { @MainActor in await self?.handleBracket(datas: datas, targetID: tid) }
@@ -787,13 +800,49 @@ final class CameraController: NSObject {
         return (true, !acceptable)
     }
 
+    /// Unit "down" in CoreMotion's `.xArbitraryZVertical` reference frame: that frame is
+    /// defined with **Z vertical** (up, opposing gravity) and X pointing somewhere
+    /// arbitrary but fixed — so down is exactly (0, 0, −1), in the same world frame
+    /// `CMAttitude.rotationMatrix` (and therefore the rotation below) is expressed in.
+    private static let motionWorldDown = SIMD3<Float>(0, 0, -1)
+    /// Attitude sampled at the shutter, so the pose belongs to the frame that was shot.
+    private var pendingCaptureRotation: simd_double3x3?
+    private var hasMotion: Bool { motion?.isDeviceMotionActive == true }
+
+    /// Everything this path can measure about the camera for one delivered still.
+    /// Returns nil rather than guessing when the attitude or the lens FOV is unavailable.
+    private func measuredCamera(for url: URL) -> SourceCamera? {
+        guard let attitude = pendingCaptureRotation,
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let pw = props[kCGImagePropertyPixelWidth] as? Int,
+              let ph = props[kCGImagePropertyPixelHeight] as? Int, pw > 0, ph > 0,
+              // Focal comes from the active format's horizontal field of view — the only
+              // intrinsic AVCaptureDevice volunteers. There is no lens distortion profile
+              // here either: `lensDistortionLookupTable` arrives only with camera-
+              // calibration-data delivery, which needs a virtual/dual-camera capture.
+              let intr = CaptureCameraGeometry.intrinsics(horizontalFieldOfViewDegrees: lastFOV,
+                                                          size: SIMD2(Float(pw), Float(ph)))
+        else { return nil }
+        return CaptureCameraGeometry.sourceCamera(
+            openCVCameraToWorld: CaptureCameraGeometry.openCVRotation(fromCoreMotionReferenceToDevice: attitude),
+            intrinsics: intr,
+            storedPixelSize: SIMD2(Float(pw), Float(ph)),
+            exifOrientation: (props[kCGImagePropertyOrientation] as? UInt32) ?? 1,
+            gravity: Self.motionWorldDown,
+            radialDistortion: nil)
+    }
+
     /// Record a finished frame: thumbnail + capture direction, mark the target done.
     private func appendCapture(url: URL, targetID: Int, soft: Bool) {
         let target = guidance.plan.targets.first { $0.id == targetID }
+        let measured = measuredCamera(for: url)
+        pendingCaptureRotation = nil
         captures.append(CapturedFrame(targetID: targetID, url: url,
                                       yaw: target?.yawDegrees ?? yaw, pitch: target?.pitchDegrees ?? pitch,
                                       worldDir: currentWorldDir(),
-                                      thumbnail: PlatformImage.downsampled(contentsOf: url, maxPixel: 240)))
+                                      thumbnail: PlatformImage.downsampled(contentsOf: url, maxPixel: 240),
+                                      camera: measured))
         guidance.markCaptured(targetID)
         let softNote = soft ? " (soft — kept anyway)" : ""
         statusText = guidance.isComplete ? "All frames captured — ready to stitch."

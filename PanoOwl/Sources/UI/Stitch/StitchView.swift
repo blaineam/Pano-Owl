@@ -54,10 +54,11 @@ struct StitchView: View {
     private func consumeHandoff() {
         guard let urls = handoff.pendingURLs, !model.isBusy else { return }
         let dirs = handoff.pendingDirections, planar = handoff.pendingPlanar, layers = handoff.pendingLayers
+        let cams = handoff.pendingCameras
         handoff.pendingURLs = nil; handoff.pendingDirections = nil; handoff.pendingPlanar = false
-        handoff.pendingLayers = nil
+        handoff.pendingLayers = nil; handoff.pendingCameras = nil
         model.stitchTask = Task {
-            await model.stitchFromCaptured(urls, directions: dirs, planar: planar,
+            await model.stitchFromCaptured(urls, directions: dirs, cameras: cams, planar: planar,
                                            exposureLayers: layers, using: engine)
         }
     }
@@ -203,8 +204,9 @@ struct StitchView: View {
                 Button {
                     let urls = PendingCaptureStore.urls(), dirs = PendingCaptureStore.directions()
                     let layers = PendingCaptureStore.exposureLayers()
+                    let cams = PendingCaptureStore.cameras()
                     model.stitchTask = Task {
-                        await model.stitchFromCaptured(urls, directions: dirs,
+                        await model.stitchFromCaptured(urls, directions: dirs, cameras: cams,
                                                        exposureLayers: layers, using: engine)
                     }
                 } label: {
@@ -280,6 +282,21 @@ struct StitchView: View {
                      + (model.extraResultURLs.isEmpty ? "" : " · +\(model.extraResultURLs.count) more panoramas"))
                     .font(.footnote).foregroundStyle(.secondary)
 
+                // Measured quality. `.excellent`/`.good` show NOTHING — the whole point of
+                // the gate is that a warning still means something when it appears.
+                switch model.qualityVerdict {
+                case .silent:
+                    EmptyView()
+                case .unknown:
+                    Text(StitchQualityCopy.unknownQualityNote)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                case .warn:
+                    if let q = model.quality {
+                        StitchQualityBanner(quality: q) { model.showQualityReport = true }
+                    }
+                }
+
                 // Re-project / re-stitch the SAME frames from the result screen.
                 if model.canReproject {
                     VStack(alignment: .leading, spacing: 8) {
@@ -309,7 +326,11 @@ struct StitchView: View {
                 }
                 HStack {
                     Button {
-                        Task { await model.saveToPhotos() }
+                        // A fair/poor stitch is never saved out from under the user: the
+                        // report comes first, with real choices, and only "Keep it anyway"
+                        // lets the write through.
+                        if model.needsQualityGate { model.showQualityReport = true }
+                        else { Task { await model.saveToPhotos() } }
                     } label: {
                         Label(model.didSave ? "Saved ✓" : "Save to Photos",
                               systemImage: model.didSave ? "checkmark.circle.fill" : "square.and.arrow.down")
@@ -318,11 +339,21 @@ struct StitchView: View {
                     .buttonStyle(.borderedProminent)   // re-saveable: not disabled after a save
 
                     if let url = model.resultURL {
-                        ShareLink(item: url) {
-                            Label("Save to Files", systemImage: "folder.badge.plus")
-                                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                        // ShareLink can't intercept its own tap, so an unacknowledged
+                        // warning swaps it for a button that opens the report instead.
+                        if model.needsQualityGate {
+                            Button { model.showQualityReport = true } label: {
+                                Label("Save to Files", systemImage: "folder.badge.plus")
+                                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                            }
+                            .buttonStyle(.bordered)
+                        } else {
+                            ShareLink(item: url) {
+                                Label("Save to Files", systemImage: "folder.badge.plus")
+                                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.bordered)
                     }
                 }
 
@@ -347,6 +378,21 @@ struct StitchView: View {
                 NavigationStack { Pano360View(image: placed, title: "Panorama") }
             } else if let img = model.resultImage {
                 NavigationStack { Pano360View(image: img, title: "Panorama") }
+            }
+        }
+        .sheet(isPresented: $model.showQualityReport) {
+            if let q = model.quality {
+                StitchQualityReportView(
+                    quality: q,
+                    canRestitchWithoutDroppedFrames: model.canRestitchWithoutDroppedFrames,
+                    onKeep: { model.qualityAcknowledged = true },
+                    onRestitchPlacedOnly: {
+                        model.stitchTask = Task { await model.restitchWithPlacedFramesOnly(using: engine) }
+                    },
+                    onRetake: {
+                        model.reset()
+                        handoff.requestRetake = true   // RootView swings back to Capture (iOS)
+                    })
             }
         }
         .panoCover(isPresented: $showAdjust) {

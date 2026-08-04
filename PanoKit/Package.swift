@@ -14,6 +14,7 @@ let package = Package(
             targets: [
                 "PanoCore", "PanoStitch", "PanoMetal", "PanoVision",
                 "PanoMetadata", "PanoCapture", "PanoViewer", "PanoTypes",
+                "PanoQuality",
             ]
         )
     ],
@@ -61,6 +62,15 @@ let package = Package(
             resources: [.process("Shaders.metal")]
         ),
 
+        // Reference-free stitch quality metrics (overlap agreement, seam step,
+        // held-out residual, coverage) + the grading thresholds. Depends only on
+        // PanoTypes so PanoStitch can call it without a dependency cycle.
+        .target(
+            name: "PanoQuality",
+            dependencies: ["PanoTypes"],
+            path: "Sources/PanoQuality"
+        ),
+
         // GPano / GSpherical XMP + EXIF/GPS read & write.
         .target(
             name: "PanoMetadata",
@@ -93,7 +103,7 @@ let package = Package(
         // tile manager. The one impure dependency lives behind here.
         .target(
             name: "PanoStitch",
-            dependencies: ["CVBridge", "PanoMetal", "PanoVision", "PanoMetadata", "PanoTypes"],
+            dependencies: ["CVBridge", "PanoMetal", "PanoVision", "PanoMetadata", "PanoTypes", "PanoQuality"],
             path: "Sources/PanoStitch"
         ),
 
@@ -107,7 +117,7 @@ let package = Package(
 
         .testTarget(
             name: "PanoKitTests",
-            dependencies: ["PanoCore", "PanoStitch", "PanoMetadata", "PanoViewer", "PanoTypes"],
+            dependencies: ["PanoCore", "PanoStitch", "PanoMetadata", "PanoViewer", "PanoTypes", "PanoQuality"],
             path: "Tests/PanoKitTests"
         ),
     ],

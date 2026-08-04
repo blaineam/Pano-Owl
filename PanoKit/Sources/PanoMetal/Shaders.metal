@@ -8,6 +8,35 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// MARK: - Colour transfer (composite in LINEAR light)
+//
+// Source frames arrive as 8-bit sRGB-ENCODED bytes and the exported canvas is
+// sRGB-encoded too, but every pixel operation in between — exposure gain, band
+// splitting, weighted blending — is only correct on LINEAR radiance:
+//   • a multiplicative gain in gamma space darkens shadows far more than
+//     highlights (g·s^(1/2.2) ≠ (g·s)^(1/2.2)), which is exactly the "shadows
+//     went muddy after exposure compensation" failure mode;
+//   • a weighted average of gamma-encoded values is not the average of the
+//     light, so a blend across a seam bows away from the true tone — most
+//     visibly on smooth bright gradients (skies).
+// So: decode to linear immediately after sampling a source, do all arithmetic
+// in linear float (the working textures are rgba16Float — ~11 bits of MANTISSA
+// at every magnitude, i.e. far more shadow precision than 8-bit sRGB has), and
+// re-encode to sRGB only when the tile is written to the 16-bit canvas.
+static inline float3 srgb_to_linear(float3 c) {
+    c = clamp(c, 0.0, 1.0);
+    float3 lo = c / 12.92;
+    float3 hi = pow((c + 0.055) / 1.055, 2.4);
+    return select(hi, lo, c <= 0.04045);
+}
+
+static inline float3 linear_to_srgb(float3 c) {
+    c = max(c, 0.0);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+    return select(hi, lo, c <= 0.0031308);
+}
+
 // MARK: - Projection warp
 
 struct WarpParams {
@@ -101,10 +130,10 @@ kernel void warp_accumulate_homography(texture2d<float, access::sample>     src 
     if (w <= 0.0) return;
 
     constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
-    float4 c = src.sample(smp, uv);
+    float3 c = srgb_to_linear(src.sample(smp, uv).rgb);   // blend in linear light
 
     float4 a = accum.read(gid);
-    accum.write(a + float4(c.rgb * w, w), gid);
+    accum.write(a + float4(c * w, w), gid);
 }
 
 // Resolve the weighted accumulator to a straight-alpha image. Alpha marks valid
@@ -235,11 +264,11 @@ kernel void warp_maps_accumulate(texture2d<float, access::sample>     src   [[te
     if (w <= 0.0) return;
 
     constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
-    float4 c = src.sample(smp, float2(sx, sy));
+    float3 c = srgb_to_linear(src.sample(smp, float2(sx, sy)).rgb);   // blend in linear light
 
     uint2 acc = uint2(uint(cx), uint(cy));
     float4 a = accum.read(acc);
-    accum.write(a + float4(c.rgb * w, w), acc);
+    accum.write(a + float4(c * w, w), acc);
 }
 
 // MARK: - Two-band (multi-band-style) blending
@@ -262,7 +291,7 @@ kernel void warp_color_homography(texture2d<float, access::sample> src [[texture
     // A monotone centrality weight gives every overlap pixel a clear winner (clean seam).
     float w = clamp(dEdge / max(0.5 * float(min(p.srcW, p.srcH)), 1.0), 0.0, 1.0);
     constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
-    dst.write(float4(src.sample(smp, uv).rgb, w), gid);
+    dst.write(float4(srgb_to_linear(src.sample(smp, uv).rgb), w), gid);
 }
 
 kernel void warp_color_maps(texture2d<float, access::sample> src  [[texture(0)]],
@@ -279,7 +308,7 @@ kernel void warp_color_maps(texture2d<float, access::sample> src  [[texture(0)]]
     // warp_color_homography: a flat-1.0 interior makes deghost's winner-take-all tie.
     float w = clamp(dEdge / max(0.5 * float(min(p.srcW, p.srcH)), 1.0), 0.0, 1.0);
     constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
-    dst.write(float4(src.sample(smp, float2(sx, sy)).rgb, w), gid);
+    dst.write(float4(srgb_to_linear(src.sample(smp, float2(sx, sy)).rgb), w), gid);
 }
 
 // Content-aware seam ownership parameters for band_accumulate_deghost. `seam` is a
@@ -294,17 +323,22 @@ struct SeamParams {
 
 // Multiply a source texture's RGB in place by a per-channel exposure/white-balance gain
 // (from OpenCV's ChannelsCompensator) so frames match across seams before warping.
+// The gain is a RADIANCE ratio, so it is applied in LINEAR light and the result is
+// re-encoded to sRGB for the 8-bit store (the source texture is the pipeline's only
+// 8-bit stage; everything downstream is linear float).
 kernel void scale_rgb(texture2d<float, access::read_write> tex [[texture(0)]],
                       constant float3                       &gain [[buffer(0)]],
                       uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= tex.get_width() || gid.y >= tex.get_height()) return;
+    if (all(gain == float3(1.0))) return;          // identity ⇒ no re-quantization
     float4 c = tex.read(gid);
-    tex.write(float4(clamp(c.rgb * gain, 0.0, 1.0), c.a), gid);
+    float3 lin = clamp(srgb_to_linear(c.rgb) * gain, 0.0, 1.0);
+    tex.write(float4(linear_to_srgb(lin), c.a), gid);
 }
 
 // Like scale_rgb but the gain varies spatially: sample a small per-source gain map
 // (BlocksChannelsCompensator, source space) bilinearly. Matches local tone/vignette so a
-// single-source blend shows no seam.
+// single-source blend shows no seam. Same linear-light multiply as scale_rgb.
 kernel void scale_rgb_map(texture2d<float, access::read_write> tex     [[texture(0)]],
                           texture2d<float, access::sample>     gainMap [[texture(1)]],
                           uint2 gid [[thread_position_in_grid]]) {
@@ -312,8 +346,10 @@ kernel void scale_rgb_map(texture2d<float, access::read_write> tex     [[texture
     constexpr sampler smp(coord::normalized, address::clamp_to_edge, filter::linear);
     float2 uv = (float2(gid) + 0.5) / float2(tex.get_width(), tex.get_height());
     float3 gain = gainMap.sample(smp, uv).rgb;
+    if (all(gain == float3(1.0))) return;          // identity ⇒ no re-quantization
     float4 c = tex.read(gid);
-    tex.write(float4(clamp(c.rgb * gain, 0.0, 1.0), c.a), gid);
+    float3 lin = clamp(srgb_to_linear(c.rgb) * gain, 0.0, 1.0);
+    tex.write(float4(linear_to_srgb(lin), c.a), gid);
 }
 
 struct BandParams { int factor; float exponent; };
@@ -460,44 +496,187 @@ kernel void band_resolve(texture2d<float, access::read>  lowAcc  [[texture(0)]],
     }
 }
 
-// MARK: - Multi-band blend helpers (Laplacian pyramid)
+// MARK: - Multi-band blending (real Laplacian pyramid)
+//
+// The two-band split above is a compromise: ONE low/high separation leaves a
+// visible tone transition wherever a seam crosses a smooth high-contrast
+// gradient (skies, painted walls). These kernels implement a proper N-level
+// Burt–Adelson Laplacian pyramid blend, run per OUT-OF-CORE TILE:
+//
+//   G0 = warped source (linear rgb, coverage weight in .a)
+//   G(k+1) = weight-aware 5×5 gauss decimate of Gk           (pyr_down)
+//   Lk = Gk − upsample(G(k+1)),  base = G(levels-1)
+//   each level blended with its own weight exponent          (pyr_accumulate)
+//   collapse coarse→fine: out(k) = norm(acc k) + up(out k+1) (pyr_collapse)
+//
+// Weight conditioning: the detail bands use a steep, near-winner-take-all
+// weight so misaligned detail is not cross-blurred. A naive pow(w, 8) UNDERFLOWS
+// to zero in half-float for w below ~0.13, which silently drops the detail band
+// over most of every frame (the output falls back to the blurred base). So the
+// steepening uses exp(-beta·(1-w)), which is bounded below by exp(-beta), and
+// the whole weight is multiplied by a constant `scale` (256) that parks the
+// accumulated sums in half-float's well-conditioned range. `scale` cancels in
+// the normalize, so it changes nothing but the numerics.
 
-kernel void gaussian_blur_h(texture2d<float, access::sample> src [[texture(0)]],
-                            texture2d<float, access::write>  dst [[texture(1)]],
-                            uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
-    constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);
-    const float w[5] = {0.0625, 0.25, 0.375, 0.25, 0.0625};
-    float4 acc = 0.0;
-    for (int i = -2; i <= 2; ++i) {
-        acc += w[i + 2] * src.sample(s, float2(gid) + float2(float(i), 0.0));
-    }
-    dst.write(acc, gid);
+struct PyrParams {
+    int   isBase;      // 1 → coarsest level (blend the residual, not a Laplacian)
+    int   normalize;   // collapse: divide the accumulator by its weight sum
+    int   hasCoarser;  // a coarser level exists (accumulate: subtract it; collapse: add it)
+    int   _pad;
+    float beta;        // detail-band steepness (exp(-beta·(1-w)))
+    float scale;       // global weight scale — half-float conditioning only
+    float gate;        // coverage / trust threshold
+    float _pad2;
+};
+
+// Upsample the next-coarser level to this one, in PIXEL coordinates.
+//
+// This must NOT be a normalized-coordinate sample: successive levels round their
+// size UP, so on an odd level the ratio dstSize/srcSize is not exactly 2 and a
+// normalized sample stretches by an amount that depends on the tile's own width.
+// Two tiles covering the same canvas would then decompose it differently and
+// print a seam at every tile edge. A level-k pixel's centre sits at level-(k+1)
+// texel coordinate (gid + 0.5)/2 no matter how wide either level is — which is
+// also the classic ¾ ∕ ¼ Burt upsample.
+static inline float3 pyr_up(texture2d<float, access::sample> coarser, uint2 gid) {
+    constexpr sampler smp(coord::pixel, address::clamp_to_edge, filter::linear);
+    return coarser.sample(smp, (float2(gid) + 0.5) * 0.5).rgb;
 }
 
-kernel void gaussian_blur_v(texture2d<float, access::sample> src [[texture(0)]],
-                            texture2d<float, access::write>  dst [[texture(1)]],
-                            uint2 gid [[thread_position_in_grid]]) {
+// One level down: weight-aware 5×5 Burt gaussian + 2× decimate. The colour is
+// averaged PREMULTIPLIED by coverage and renormalized, so the blur never pulls
+// black from uncovered neighbours into the frame border (which would print a
+// dark halo along every warped edge); the weight itself is the plain kernel
+// average, i.e. the Gaussian pyramid of the blend mask.
+kernel void pyr_down(texture2d<float, access::read>  src [[texture(0)]],
+                     texture2d<float, access::write> dst [[texture(1)]],
+                     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
-    constexpr sampler s(coord::pixel, address::clamp_to_edge, filter::linear);
-    const float w[5] = {0.0625, 0.25, 0.375, 0.25, 0.0625};
-    float4 acc = 0.0;
-    for (int i = -2; i <= 2; ++i) {
-        acc += w[i + 2] * src.sample(s, float2(gid) + float2(0.0, float(i)));
+    const float k[5] = {0.0625, 0.25, 0.375, 0.25, 0.0625};
+    int sw = int(src.get_width()), sh = int(src.get_height());
+    int cx = int(gid.x) * 2, cy = int(gid.y) * 2;
+    float3 sum = 0.0; float wsum = 0.0, ksum = 0.0;
+    for (int dy = -2; dy <= 2; ++dy) {
+        int y = cy + dy;
+        if (y < 0 || y >= sh) continue;
+        for (int dx = -2; dx <= 2; ++dx) {
+            int x = cx + dx;
+            if (x < 0 || x >= sw) continue;
+            float kk = k[dx + 2] * k[dy + 2];
+            float4 c = src.read(uint2(uint(x), uint(y)));
+            sum  += c.rgb * (kk * c.a);
+            wsum += kk * c.a;
+            ksum += kk;
+        }
     }
-    dst.write(acc, gid);
+    dst.write(float4(wsum > 0.0 ? sum / wsum : float3(0.0),
+                     ksum > 0.0 ? wsum / ksum : 0.0), gid);
 }
 
-// Weighted accumulate of a band into the output canvas using a seam/feather mask.
-kernel void blend_accumulate(texture2d<float, access::read>       band  [[texture(0)]],
-                             texture2d<float, access::read>       mask  [[texture(1)]],
-                             texture2d<float, access::read_write>  accum [[texture(2)]],
-                             uint2 gid [[thread_position_in_grid]]) {
-    if (gid.x >= accum.get_width() || gid.y >= accum.get_height()) return;
-    float  w = mask.read(gid).r;
-    float4 c = band.read(gid);
-    float4 a = accum.read(gid);
-    accum.write(a + float4(c.rgb * w, w), gid);
+// Accumulate one source's contribution at one pyramid level.
+kernel void pyr_accumulate(texture2d<float, access::read>       cur     [[texture(0)]],
+                           texture2d<float, access::sample>     coarser [[texture(1)]],
+                           texture2d<float, access::read_write> acc     [[texture(2)]],
+                           constant PyrParams                   &p       [[buffer(0)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= cur.get_width() || gid.y >= cur.get_height()) return;
+    float4 c = cur.read(gid);
+    float w = c.a;
+    if (w <= 0.0) return;
+    float3 v = c.rgb;
+    if (p.hasCoarser != 0) {
+        v -= pyr_up(coarser, gid);
+    }
+    // Base: plain coverage weight (smooth exposure/colour cross-fade).
+    // Detail: steepened, so the sharpest frame at this pixel dominates.
+    float wp = p.isBase != 0 ? p.scale * w
+                             : p.scale * w * exp(-p.beta * (1.0 - w));
+    acc.write(acc.read(gid) + float4(v * wp, wp), gid);
+}
+
+// Deghost accumulate: the DETAIL levels are winner-take-all (only the single
+// frame that owns this pixel contributes, so a moving object is never doubled);
+// the BASE level still blends smoothly for exposure/colour, and the winner's own
+// base is kept as `best` for the resolve's precision/disagreement fallback.
+// Seam ownership is sampled per level (`sp.ratio` is pre-multiplied by 2^level).
+kernel void pyr_accumulate_deghost(texture2d<float, access::read>       cur     [[texture(0)]],
+                                   texture2d<float, access::sample>     coarser [[texture(1)]],
+                                   texture2d<float, access::read_write> best    [[texture(2)]],
+                                   texture2d<float, access::read_write> baseAcc [[texture(3)]],
+                                   texture2d<float, access::sample>     seam    [[texture(4)]],
+                                   constant PyrParams                   &p       [[buffer(0)]],
+                                   constant SeamParams                  &sp      [[buffer(1)]],
+                                   uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= cur.get_width() || gid.y >= cur.get_height()) return;
+    float4 c = cur.read(gid);
+    float w = c.a;
+    if (w <= 0.0) return;
+    float own = 1.0;
+    if (sp.ratio > 0.0) {
+        constexpr sampler ssmp(coord::pixel, address::clamp_to_edge, filter::linear);
+        own = seam.sample(ssmp, float2(gid) * sp.ratio + sp.offset).r;
+    }
+    float3 v = c.rgb;
+    if (p.hasCoarser != 0) {
+        v -= pyr_up(coarser, gid);
+    }
+    if (p.isBase != 0) {
+        // Steep pow(w,8) × own²: single-source across the interior, feathering
+        // over a thin band right at the seam (a wide fade makes misaligned close
+        // content translucent — see band_accumulate_deghost).
+        float wl = p.scale * pow(w, 8.0) * max(own * own, 1e-3);
+        baseAcc.write(baseAcc.read(gid) + float4(v * wl, wl), gid);
+    }
+    float wSel = w * own;                       // crisp winner switch at the seam
+    if (wSel > best.read(gid).a) best.write(float4(v, wSel), gid);
+}
+
+// Deghost base resolve: mix the blended base against the WINNER's own base by
+// how much the frames disagree there. Where they agree (only gain residual)
+// blend for seamless tone; where they diverge (misaligned close objects) take
+// the winner outright — a translucent ghost at any mix ratio is worse than a
+// tone step. Disagreement is measured on sRGB-ENCODED values so the tuned
+// 0.02/0.10 thresholds keep their perceptual meaning in linear light.
+kernel void pyr_resolve_base_deghost(texture2d<float, access::read>       baseAcc [[texture(0)]],
+                                     texture2d<float, access::read_write> best    [[texture(1)]],
+                                     constant PyrParams                   &p       [[buffer(0)]],
+                                     uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= best.get_width() || gid.y >= best.get_height()) return;
+    float4 lo = baseAcc.read(gid), b = best.read(gid);
+    float3 low = b.rgb;
+    if (lo.a > p.gate) {
+        float3 blended = lo.rgb / lo.a;
+        float t = smoothstep(0.02, 0.10, length(linear_to_srgb(blended) - linear_to_srgb(low)));
+        low = mix(blended, low, t);
+    }
+    best.write(float4(low, b.a), gid);
+}
+
+// Collapse one level: normalize this level's blend and add the already-collapsed
+// coarser level, upsampled with the SAME bilinear operator the Laplacian was
+// built with — which makes the whole pyramid a perfect reconstruction wherever
+// only one source covers a pixel.
+kernel void pyr_collapse(texture2d<float, access::read_write> acc     [[texture(0)]],
+                         texture2d<float, access::sample>     coarser [[texture(1)]],
+                         constant PyrParams                   &p       [[buffer(0)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= acc.get_width() || gid.y >= acc.get_height()) return;
+    float4 a = acc.read(gid);
+    float3 v = a.rgb;
+    if (p.normalize != 0) v = a.a > 0.0 ? a.rgb / a.a : float3(0.0);
+    if (p.hasCoarser != 0) v += pyr_up(coarser, gid);
+    acc.write(float4(v, a.a), gid);
+}
+
+// Finest level → straight-alpha tile. Alpha marks covered canvas (the exporter
+// auto-crops to it); the gate trims the sub-1% coverage tail that would
+// otherwise print a 1-px ring just outside the real content edge.
+kernel void pyr_finish(texture2d<float, access::read_write> acc [[texture(0)]],
+                       constant PyrParams                   &p   [[buffer(0)]],
+                       uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= acc.get_width() || gid.y >= acc.get_height()) return;
+    float4 a = acc.read(gid);
+    acc.write(a.a > p.gate ? float4(a.rgb, 1.0) : float4(0.0), gid);
 }
 
 // MARK: - Blur / sharpness scoring (variance of Laplacian)

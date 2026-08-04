@@ -48,9 +48,80 @@ struct OutOfCoreCompositor {
     /// Keep scratch in RAM and encode from memory (no temp files) — set by the
     /// Stitcher when the job fits the budget.
     var inMemory = false
+    /// Fall back to the retired TWO-band split (one low/high separation at 1/8
+    /// scale) instead of the Laplacian pyramid. Kept only so tests can measure
+    /// the pyramid against what it replaced — never set in production.
+    var legacyTwoBand = false
 
     init(compute: Compute) {
         self.compute = compute
+    }
+
+    // MARK: - Laplacian pyramid geometry
+    //
+    // Five levels: the coarsest band is 1/16 of canvas resolution, so exposure /
+    // colour cross-fade over ~32 canvas px (and with C1 continuity, through the
+    // bilinear collapse chain) instead of the two-band split's single ~8 px step
+    // — which is what removes the visible tone transition where a seam crosses a
+    // smooth high-contrast gradient.
+
+    static let pyramidLevels = 5
+
+    /// Adjacent tiles must agree EXACTLY where they meet, and a pyramid is not
+    /// shift-invariant: level k's sample grid is the padded origin plus multiples
+    /// of 2^k. Flooring every tile's padded origin to a multiple of 2^(L−1)
+    /// makes all tiles share one absolute grid, so overlapping padded regions
+    /// decompose identically.
+    static let pyramidAlign = 1 << (pyramidLevels - 1)          // 16
+
+    /// Halo — canvas processed around each tile but not written back — derived
+    /// from the pyramid's reach rather than guessed:
+    ///   • analysis: G_k(p) gathers G_(k−1) over ±2 nodes around 2p, so the
+    ///     level-0 footprint of a level-k node has radius ρ_k = ρ_(k−1) + 2^k,
+    ///     i.e. ρ_k = 2^(k+1) − 2 → 30 px at level 4;
+    ///   • synthesis: each bilinear upsample step pulls in ±1 coarser node, a
+    ///     further τ_k = 2^(k+1) − 2 → another 30 px.
+    /// An output pixel therefore depends on the warped canvas within
+    /// ρ + τ = 2·(2^L − 2) = 60 px. 64 is that bound rounded up to a multiple of
+    /// `pyramidAlign`; sweeping the halo against `tileBoundaryIdentity` shows
+    /// tiles diverge at 32 and are bit-identical from 48 up, so this ships with
+    /// ~16 px of measured margin on top of the analytic bound.
+    ///
+    /// Note the halo is only half the story: sources are also selected against
+    /// the PADDED rect (see the tile loop), because a halo built from different
+    /// content than the neighbour's is no halo at all.
+    static let pyramidHalo = 64
+
+    /// Constant multiplier on every blend weight (see `PyramidParams.scale`).
+    static let pyramidWeightScale: Float = 256
+
+    /// Level 0's detail steepness; halved per level so the blend widens as the
+    /// band coarsens (level 0 near winner-take-all → base a plain weighted mean).
+    static let pyramidBeta: Float = 8
+
+    /// Coverage gate on the finest level's accumulated weight, chosen to trim the
+    /// same sub-1%-coverage tail the two-band path's `Σw > 0.01` did: it is the
+    /// level-0 weight a lone source with w = 0.01 contributes.
+    static let pyramidGate: Float = pyramidWeightScale * 0.01 * expf(-pyramidBeta * 0.99)
+
+    /// Deghost base-band trust floor — the scaled twin of the two-band path's
+    /// 6.5e-5, below which the collapsed `pow(w,8)` sum stops being meaningful
+    /// and the winner's own base is used instead.
+    static let pyramidDeghostGate: Float = pyramidWeightScale * 6.5e-5
+
+    /// Pixel dimensions of every pyramid level of a `w × h` padded tile.
+    /// Successive halving with `ceil` means level k covers absolute canvas
+    /// columns [origin + 2^k·i, origin + 2^k·(i+1)) — a function of the ALIGNED
+    /// padded origin only, never of the tile's width, which is what lets two
+    /// tiles of different sizes agree.
+    static func levelSizes(_ w: Int, _ h: Int) -> [(w: Int, h: Int)] {
+        var out: [(w: Int, h: Int)] = []
+        var cw = max(1, w), ch = max(1, h)
+        for _ in 0..<pyramidLevels {
+            out.append((cw, ch))
+            cw = max(1, (cw + 1) / 2); ch = max(1, (ch + 1) / 2)
+        }
+        return out
     }
 
     enum CompError: Error { case io(String) }
@@ -115,11 +186,15 @@ struct OutOfCoreCompositor {
         struct MetalPipes {
             let ctx: MetalContext
             let clear, warpH, warpM, normalize: MTLComputePipelineState
-            let warpColorH, warpColorM, downsample, bandAcc, bandRes: MTLComputePipelineState?
+            let warpColorH, warpColorM: MTLComputePipelineState?
+            let downsample, bandAcc, bandRes: MTLComputePipelineState?          // legacy two-band
+            let pyrDown, pyrAcc, pyrBase, pyrCollapse, pyrFinish: MTLComputePipelineState?
         }
         let pipes: MetalPipes?
         switch compute {
         case .metal(let ctx):
+            let pyramid = multiBand && !legacyTwoBand
+            let twoBand = multiBand && legacyTwoBand
             pipes = MetalPipes(ctx: ctx,
                                clear: try ctx.pipeline("clear_rgba"),
                                warpH: try ctx.pipeline("warp_accumulate_homography"),
@@ -127,9 +202,14 @@ struct OutOfCoreCompositor {
                                normalize: try ctx.pipeline("normalize_accum"),
                                warpColorH: multiBand ? try ctx.pipeline("warp_color_homography") : nil,
                                warpColorM: multiBand ? try ctx.pipeline("warp_color_maps") : nil,
-                               downsample: multiBand ? try ctx.pipeline("downsample_box") : nil,
-                               bandAcc: multiBand ? try ctx.pipeline(deghost ? "band_accumulate_deghost" : "band_accumulate") : nil,
-                               bandRes: multiBand ? try ctx.pipeline(deghost ? "band_resolve_deghost" : "band_resolve") : nil)
+                               downsample: twoBand ? try ctx.pipeline("downsample_box") : nil,
+                               bandAcc: twoBand ? try ctx.pipeline(deghost ? "band_accumulate_deghost" : "band_accumulate") : nil,
+                               bandRes: twoBand ? try ctx.pipeline(deghost ? "band_resolve_deghost" : "band_resolve") : nil,
+                               pyrDown: pyramid ? try ctx.pipeline("pyr_down") : nil,
+                               pyrAcc: pyramid ? try ctx.pipeline(deghost ? "pyr_accumulate_deghost" : "pyr_accumulate") : nil,
+                               pyrBase: pyramid && deghost ? try ctx.pipeline("pyr_resolve_base_deghost") : nil,
+                               pyrCollapse: pyramid ? try ctx.pipeline("pyr_collapse") : nil,
+                               pyrFinish: pyramid ? try ctx.pipeline("pyr_finish") : nil)
         case .cpu:
             pipes = nil
         }
@@ -159,7 +239,9 @@ struct OutOfCoreCompositor {
                 seamTextures[job.index] = tex
             }
         }
-        let bandFactor = 8, halo = 96
+        let bandFactor = 8
+        let levels = Self.pyramidLevels
+        let halo = legacyTwoBand ? 96 : Self.pyramidHalo
 
         // LRU caches keyed by source index.
         var texCache: [Int: (source: Source, w: Int, h: Int, bytes: Int)] = [:]
@@ -205,17 +287,217 @@ struct OutOfCoreCompositor {
                 try Task.checkCancellation()   // user aborted the stitch → stop promptly
                 let tileBase = Double(doneTiles) / Double(totalTiles)
                 try autoreleasepool {
-                    let hits = jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), (tx, ty, tw, th)) }
+                    // Multi-band composes the tile PLUS a halo, and the halo is only
+                    // useful if it holds the same canvas the neighbouring tile sees —
+                    // so sources are selected against the PADDED rect. (Filtering on
+                    // the bare tile silently dropped any frame that missed the tile
+                    // but overlapped its halo, so the bands near that edge were built
+                    // from different content than next door: a seam at the tile edge
+                    // that no amount of halo could fix.)
+                    var px0 = max(0, tx - halo), py0 = max(0, ty - halo)
+                    if multiBand && !legacyTwoBand {
+                        px0 -= px0 % Self.pyramidAlign; py0 -= py0 % Self.pyramidAlign
+                    }
+                    let px1 = min(canvasW, tx + tw + halo), py1 = min(canvasH, ty + th + halo)
+                    let region = multiBand ? (px0, py0, px1 - px0, py1 - py0) : (tx, ty, tw, th)
+                    let hits = jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), region) }
                     if hits.isEmpty { return }
                     Stitcher.diag("  tile \(tx),\(ty) \(tw)x\(th) hits=\(hits.count) inMem=\(inMemory) cpu=\(pipes == nil) fp=\(Stitcher.footprintBytes() / 1_048_576)MB avail=\(Stitcher.availMB())MB texCacheMB=\(texBytes / 1_048_576) mapCacheMB=\(mapBytes / 1_048_576)")
 
                     if multiBand {
-                        // Process the tile + a halo so the low-frequency band is
+                        // Process the tile + a halo so the low-frequency bands are
                         // continuous across tile boundaries; write only the tile back.
-                        let px0 = max(0, tx - halo), py0 = max(0, ty - halo)
-                        let px1 = min(canvasW, tx + tw + halo), py1 = min(canvasH, ty + th + halo)
+                        // The padded ORIGIN is floored to the pyramid's alignment so
+                        // every tile decomposes the canvas on one shared grid — with a
+                        // sufficient halo that makes overlapping padded regions agree
+                        // to the last bit, which is what keeps tile seams invisible.
                         let pw = px1 - px0, ph = py1 - py0
                         let lw = (pw + bandFactor - 1) / bandFactor, lh = (ph + bandFactor - 1) / bandFactor
+
+                        if !legacyTwoBand {
+                            let sizes = Self.levelSizes(pw, ph)
+                            if let pipes, let warpColorH = pipes.warpColorH, let warpColorM = pipes.warpColorM,
+                               let pyrDown = pipes.pyrDown, let pyrAcc = pipes.pyrAcc,
+                               let pyrCollapse = pipes.pyrCollapse, let pyrFinish = pipes.pyrFinish {
+                                let ctx = pipes.ctx
+                                // gpyr: the CURRENT source's Gaussian pyramid (gpyr[0] is its
+                                // warped colour). apyr: the shared blend accumulator pyramid —
+                                // apyr[0] is CPU-readable and receives the collapsed result IN
+                                // PLACE, so there is no separate output texture. Total per-tile
+                                // working set ≈ 2·(4/3) tiles + the tiny deghost base, i.e. LESS
+                                // than the two-band path's five full-tile textures.
+                                var gpyr: [MTLTexture] = [], apyr: [MTLTexture] = []
+                                for (i, s) in sizes.enumerated() {
+                                    guard let g = ctx.makeWorkingTexture(width: s.w, height: s.h),
+                                          let a = ctx.makeWorkingTexture(width: s.w, height: s.h, cpuReadable: i == 0)
+                                    else { throw CompError.io("gpu") }
+                                    gpyr.append(g); apyr.append(a)
+                                }
+                                let base = sizes[levels - 1]
+                                let baseAcc = deghost ? ctx.makeWorkingTexture(width: base.w, height: base.h) : nil
+                                if deghost && baseAcc == nil { throw CompError.io("gpu") }
+                                guard let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
+                                for (i, a) in (apyr + (baseAcc.map { [$0] } ?? [])).enumerated() {
+                                    let s = i < levels ? sizes[i] : base
+                                    if let enc = cmd.makeComputeCommandEncoder() {
+                                        enc.setTexture(a, index: 0)
+                                        ctx.dispatch2D(enc, pipeline: pipes.clear, width: s.w, height: s.h); enc.endEncoding()
+                                    }
+                                }
+                                for job in hits {
+                                    guard case .metal(let src)? = source(job.index)?.0 else { continue }
+                                    if let hInv = job.hInv {
+                                        guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                        var p = WarpHomographyParams(hInv: hInv,
+                                            canvasOrigin: SIMD2(job.canvasRefOrigin.x + Int32(px0), job.canvasRefOrigin.y + Int32(py0)),
+                                            srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather, weightExponent: 1)
+                                        enc.setTexture(src, index: 0); enc.setTexture(gpyr[0], index: 1)
+                                        enc.setBytes(&p, length: MemoryLayout<WarpHomographyParams>.stride, index: 0)
+                                        ctx.dispatch2D(enc, pipeline: warpColorH, width: pw, height: ph); enc.endEncoding()
+                                    } else {
+                                        guard let m = map(job.index) else { continue }
+                                        let (xs, ys) = Self.sliceMap(m, px0: px0, py0: py0, pw: pw, ph: ph)
+                                        guard let xt = floatTexture(xs, width: pw, height: ph),
+                                              let yt = floatTexture(ys, width: pw, height: ph),
+                                              let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                        var p = WarpMapParams(tileOrigin: SIMD2(0, 0), tileW: Int32(pw), tileH: Int32(ph),
+                                                              srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather, weightExponent: 1)
+                                        enc.setTexture(src, index: 0); enc.setTexture(xt, index: 1); enc.setTexture(yt, index: 2); enc.setTexture(gpyr[0], index: 3)
+                                        enc.setBytes(&p, length: MemoryLayout<WarpMapParams>.stride, index: 0)
+                                        ctx.dispatch2D(enc, pipeline: warpColorM, width: pw, height: ph); enc.endEncoding()
+                                    }
+                                    for k in 1..<levels {
+                                        guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                        enc.setTexture(gpyr[k - 1], index: 0); enc.setTexture(gpyr[k], index: 1)
+                                        ctx.dispatch2D(enc, pipeline: pyrDown, width: sizes[k].w, height: sizes[k].h); enc.endEncoding()
+                                    }
+                                    for k in 0..<levels {
+                                        guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                        let isBase = k == levels - 1
+                                        var p = PyramidParams(isBase: isBase, hasCoarser: !isBase,
+                                                              beta: Self.pyramidBeta / Float(1 << k),
+                                                              scale: Self.pyramidWeightScale)
+                                        enc.setTexture(gpyr[k], index: 0)
+                                        enc.setTexture(gpyr[min(k + 1, levels - 1)], index: 1)
+                                        enc.setTexture(apyr[k], index: 2)
+                                        if deghost {
+                                            enc.setTexture(baseAcc, index: 3)
+                                            enc.setTexture(seamTextures[job.index] ?? dummySeamTex, index: 4)
+                                            // Level-k pixel gid ↔ padded-tile pixel gid·2^k, so the
+                                            // canvas→mask ratio scales with the level; the offset
+                                            // (which already folds in the padded origin) does not.
+                                            var sp = job.seam.map {
+                                                SeamParams(offset: $0.base + SIMD2(Float(px0), Float(py0)) * $0.ratio,
+                                                           ratio: $0.ratio * Float(1 << k))
+                                            } ?? SeamParams(offset: .zero, ratio: 0)
+                                            enc.setBytes(&sp, length: MemoryLayout<SeamParams>.stride, index: 1)
+                                        }
+                                        enc.setBytes(&p, length: MemoryLayout<PyramidParams>.stride, index: 0)
+                                        ctx.dispatch2D(enc, pipeline: pyrAcc, width: sizes[k].w, height: sizes[k].h); enc.endEncoding()
+                                    }
+                                }
+                                if deghost, let pyrBase = pipes.pyrBase, let baseAcc,
+                                   let enc = cmd.makeComputeCommandEncoder() {
+                                    var p = PyramidParams(gate: Self.pyramidDeghostGate)
+                                    enc.setTexture(baseAcc, index: 0); enc.setTexture(apyr[levels - 1], index: 1)
+                                    enc.setBytes(&p, length: MemoryLayout<PyramidParams>.stride, index: 0)
+                                    ctx.dispatch2D(enc, pipeline: pyrBase, width: base.w, height: base.h); enc.endEncoding()
+                                }
+                                // Collapse coarse → fine. Deghost's detail levels hold the
+                                // winner's own coefficients (already single-source), so only
+                                // the smooth-blend path normalizes by the weight sum.
+                                for k in stride(from: levels - 1, through: 0, by: -1) {
+                                    guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                    var p = PyramidParams(normalize: !deghost, hasCoarser: k < levels - 1)
+                                    enc.setTexture(apyr[k], index: 0)
+                                    // Never bind apyr[k] to both slots (read_write + sample);
+                                    // the coarser slot is unused at the base level.
+                                    enc.setTexture(k < levels - 1 ? apyr[k + 1] : gpyr[k], index: 1)
+                                    enc.setBytes(&p, length: MemoryLayout<PyramidParams>.stride, index: 0)
+                                    ctx.dispatch2D(enc, pipeline: pyrCollapse, width: sizes[k].w, height: sizes[k].h); enc.endEncoding()
+                                }
+                                if let enc = cmd.makeComputeCommandEncoder() {
+                                    // Deghost gates on the winner's RAW coverage weight (the same
+                                    // 0.01 the two-band resolve used); the smooth path on the
+                                    // finest level's accumulated weight.
+                                    var p = PyramidParams(gate: deghost ? 0.01 : Self.pyramidGate)
+                                    enc.setTexture(apyr[0], index: 0)
+                                    enc.setBytes(&p, length: MemoryLayout<PyramidParams>.stride, index: 0)
+                                    ctx.dispatch2D(enc, pipeline: pyrFinish, width: pw, height: ph); enc.endEncoding()
+                                }
+                                cmd.commit(); cmd.waitUntilCompleted()
+                                if let e = cmd.error { throw CompError.io("pyramid \(e.localizedDescription)") }
+                                try writeTile(apyr[0], srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
+                                              canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                            } else {
+                                // CPU twin of the Metal pyramid tile above — same passes,
+                                // same order, CPUCompute mirrors of the same kernels.
+                                var gpyr = sizes.map { CPUCompute.makeTile(width: $0.w, height: $0.h) }
+                                var apyr = sizes.map { CPUCompute.makeTile(width: $0.w, height: $0.h) }
+                                let base = sizes[levels - 1]
+                                var baseAcc = deghost ? CPUCompute.makeTile(width: base.w, height: base.h) : []
+                                let empty = CPUCompute.Tile()
+                                for (jn, job) in hits.enumerated() {
+                                    defer { report(tileBase + Double(jn + 1) / Double(hits.count) / Double(totalTiles)) }
+                                    guard case .cpu(let src)? = source(job.index)?.0 else { continue }
+                                    if let hInv = job.hInv {
+                                        CPUCompute.warpColorHomography(src: src, dst: &gpyr[0], tw: pw, th: ph,
+                                                                       hInv: hInv,
+                                                                       canvasOrigin: SIMD2(job.canvasRefOrigin.x + Int32(px0), job.canvasRefOrigin.y + Int32(py0)),
+                                                                       srcW: job.srcW, srcH: job.srcH)
+                                    } else {
+                                        guard let m = map(job.index) else { continue }
+                                        let (xs, ys) = Self.sliceMap(m, px0: px0, py0: py0, pw: pw, ph: ph)
+                                        CPUCompute.warpColorMaps(src: src, dst: &gpyr[0], tw: pw, th: ph,
+                                                                 xs: xs, ys: ys, srcW: job.srcW, srcH: job.srcH)
+                                    }
+                                    for k in 1..<levels {
+                                        let prev = gpyr[k - 1]
+                                        CPUCompute.pyrDown(src: prev, sw: sizes[k - 1].w, sh: sizes[k - 1].h,
+                                                           dst: &gpyr[k], dw: sizes[k].w, dh: sizes[k].h)
+                                    }
+                                    for k in 0..<levels {
+                                        let isBase = k == levels - 1
+                                        let coarser = isBase ? empty : gpyr[k + 1]
+                                        let cs = sizes[min(k + 1, levels - 1)]
+                                        if deghost {
+                                            CPUCompute.pyrAccumulateDeghost(cur: gpyr[k], w: sizes[k].w, h: sizes[k].h,
+                                                                            coarser: coarser, cw: cs.w, ch: cs.h,
+                                                                            best: &apyr[k], baseAcc: &baseAcc,
+                                                                            isBase: isBase, hasCoarser: !isBase,
+                                                                            scale: Self.pyramidWeightScale,
+                                                                            seamMask: job.seam?.bytes,
+                                                                            seamW: job.seam?.width ?? 0, seamH: job.seam?.height ?? 0,
+                                                                            seamOffset: (job.seam?.base ?? .zero) + SIMD2(Float(px0), Float(py0)) * (job.seam?.ratio ?? 0),
+                                                                            seamRatio: (job.seam?.ratio ?? 0) * Float(1 << k))
+                                        } else {
+                                            CPUCompute.pyrAccumulate(cur: gpyr[k], w: sizes[k].w, h: sizes[k].h,
+                                                                     coarser: coarser, cw: cs.w, ch: cs.h,
+                                                                     acc: &apyr[k], isBase: isBase, hasCoarser: !isBase,
+                                                                     beta: Self.pyramidBeta / Float(1 << k),
+                                                                     scale: Self.pyramidWeightScale)
+                                        }
+                                    }
+                                }
+                                if deghost {
+                                    CPUCompute.pyrResolveBaseDeghost(baseAcc: baseAcc, best: &apyr[levels - 1],
+                                                                     width: base.w, height: base.h,
+                                                                     gate: Self.pyramidDeghostGate)
+                                }
+                                for k in stride(from: levels - 1, through: 0, by: -1) {
+                                    let coarser = k < levels - 1 ? apyr[k + 1] : empty
+                                    let cs = sizes[min(k + 1, levels - 1)]
+                                    CPUCompute.pyrCollapse(acc: &apyr[k], width: sizes[k].w, height: sizes[k].h,
+                                                           coarser: coarser, cw: cs.w, ch: cs.h,
+                                                           normalize: !deghost, hasCoarser: k < levels - 1)
+                                }
+                                CPUCompute.pyrFinish(&apyr[0], width: pw, height: ph,
+                                                     gate: deghost ? 0.01 : Self.pyramidGate)
+                                try writeTileCPU(apyr[0], stride: pw, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
+                                                 canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                            }
+                            return
+                        }
 
                         if let pipes, let warpColorH = pipes.warpColorH, let warpColorM = pipes.warpColorM,
                            let downsample = pipes.downsample, let bandAcc = pipes.bandAcc, let bandRes = pipes.bandRes {
@@ -427,8 +709,11 @@ struct OutOfCoreCompositor {
         // itself realizes the full canvas — otherwise the two peak together and OOM.
         texCache.removeAll(); texOrder.removeAll(); texBytes = 0
         mapCache.removeAll(); mapOrder.removeAll(); mapBytes = 0
+        Stitcher.diag("STAGE tiles-done: fp=\(Stitcher.footprintBytes() / 1_048_576)MB inMem=\(inMemory) encode=\(encodeOutput)")
         if inMemory {
-            try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
+            try FootprintProbe.measure("encode-inmemory \(canvasW)x\(canvasH)") {
+                try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
+            }
         } else {
             try? outFH?.close()
             if encodeOutput {
@@ -526,8 +811,14 @@ struct OutOfCoreCompositor {
 
     // MARK: - IO helpers
 
-    /// Read a normalized tile (rgba16Float) and convert half→uint16 into the output
-    /// (RAM buffer or raw file).
+    /// Read a normalized LINEAR-light tile (rgba16Float) and convert it to the
+    /// canvas's 16-bit **sRGB-encoded** samples.
+    ///
+    /// This is the one place the pipeline leaves linear light: the raw16 canvas,
+    /// the streaming BigTIFF, the CGImage encode and the HDR layer fuse all treat
+    /// their samples as sRGB-encoded display values (`StreamingFuse` says so
+    /// explicitly), so re-encoding here keeps every downstream consumer correct
+    /// while everything upstream gets the linear arithmetic it needs.
     private func writeTile(_ tex: MTLTexture, srcX: Int = 0, srcY: Int = 0, tx: Int, ty: Int, tw: Int, th: Int,
                            canvasH: Int, outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
                            file outFH: FileHandle?) throws {
@@ -536,30 +827,41 @@ struct OutOfCoreCompositor {
             tex.getBytes(raw.baseAddress!, bytesPerRow: tw * 8,
                          from: MTLRegionMake2D(srcX, srcY, tw, th), mipmapLevel: 0)
         }
+        let lut = CPUCompute.linearHalfToSrgb16
         var u16 = [UInt16](repeating: 0, count: tw * 4)
         for ry in 0..<th {
-            for rx in 0..<(tw * 4) {
-                let h = Float(Float16(bitPattern: halfBytes[ry * tw * 4 + rx]))
-                u16[rx] = UInt16(max(0, min(1, h)) * 65535 + 0.5)
+            let base = ry * tw * 4
+            for rx in Swift.stride(from: 0, to: tw * 4, by: 4) {
+                u16[rx] = lut[Int(halfBytes[base + rx])]
+                u16[rx + 1] = lut[Int(halfBytes[base + rx + 1])]
+                u16[rx + 2] = lut[Int(halfBytes[base + rx + 2])]
+                // Alpha is coverage, not colour — no transfer function.
+                let a = Float(Float16(bitPattern: halfBytes[base + rx + 3]))
+                u16[rx + 3] = UInt16(max(0, min(1, a)) * 65535 + 0.5)
             }
             try writeTileRow(u16, ry: ry, tx: tx, ty: ty, tw: tw, canvasH: canvasH,
                              outRowBytes: outRowBytes, rawData: &rawData, useMemory: useMemory, file: outFH)
         }
     }
 
-    /// CPU-backend twin of `writeTile`: a normalized straight-alpha float tile
-    /// (row stride `stride`), converted float→uint16 with the same clamp.
+    /// CPU-backend twin of `writeTile`: a normalized straight-alpha LINEAR float
+    /// tile (row stride `stride`). Colour is rounded to Float16 first so both
+    /// backends walk the identical sRGB table and emit bit-identical rows.
     private func writeTileCPU(_ tile: CPUCompute.Tile, stride: Int, srcX: Int = 0, srcY: Int = 0,
                               tx: Int, ty: Int, tw: Int, th: Int,
                               canvasH: Int, outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
                               file outFH: FileHandle?) throws {
+        let lut = CPUCompute.linearHalfToSrgb16
         var u16 = [UInt16](repeating: 0, count: tw * 4)
         try tile.withUnsafeBufferPointer { tp in
             let t = tp.baseAddress!
             for ry in 0..<th {
                 let row = ((srcY + ry) * stride + srcX) * 4
-                for rx in 0..<(tw * 4) {
-                    u16[rx] = UInt16(max(0, min(1, t[row + rx])) * 65535 + 0.5)
+                for rx in Swift.stride(from: 0, to: tw * 4, by: 4) {
+                    u16[rx] = lut[Int(Float16(t[row + rx]).bitPattern)]
+                    u16[rx + 1] = lut[Int(Float16(t[row + rx + 1]).bitPattern)]
+                    u16[rx + 2] = lut[Int(Float16(t[row + rx + 2]).bitPattern)]
+                    u16[rx + 3] = UInt16(max(0, min(1, t[row + rx + 3])) * 65535 + 0.5)
                 }
                 try writeTileRow(u16, ry: ry, tx: tx, ty: ty, tw: tw, canvasH: canvasH,
                                  outRowBytes: outRowBytes, rawData: &rawData, useMemory: useMemory, file: outFH)
@@ -586,23 +888,107 @@ struct OutOfCoreCompositor {
         }
     }
 
+    /// Transient bytes-per-canvas-pixel the ImageIO single-image encode costs, MEASURED
+    /// with `FootprintProbe` on the 12449×8091 (100 MP) kitchen canvas rather than
+    /// guessed. `CGImageDestinationFinalize` realizes the whole canvas internally — the
+    /// probe reads fp0=94 MB → peak 1713 MB → end 94 MB, i.e. +1619 MB = 16.1 B/px for
+    /// the RGBA16 source. Narrowing the source to 8 bit first (`narrowTo8`) removes both
+    /// ImageIO's own 16-bit copy and its 16→8 conversion pass.
+    ///
+    /// The old model said a flat 12 B/px for both depths, which UNDER-counted the 8-bit
+    /// HEIC path by a third — that is how a 100 MP canvas got routed into a 1.6 GB
+    /// in-memory encode on a 2.5 GB budget.
+    static let imageIOBytesPerPixel8 = 10        // narrowed RGBA8 source → HEIC
+    static let imageIOBytesPerPixel10 = 16       // RGBA16 source → 10-bit HEIC (measured)
+    static let imageIOBytesPerPixel16 = 24       // RGBA16 source → 16-bit PNG (deflate buffers too)
+
+    /// Measured transient cost of the ImageIO encode for a given output depth. Only
+    /// `.eight` gets the narrowed 4 B/px source — `.ten` is a wide-gamut option a user
+    /// deliberately picked, so it keeps the full 16-bit canvas and pays for it (and the
+    /// honest number is what routes a large 10-bit canvas to the streaming encoder
+    /// instead of into a 1.6 GB encode).
+    static func imageIOBytesPerPixel(_ d: BitDepth) -> Int {
+        switch d {
+        case .eight: return imageIOBytesPerPixel8
+        case .ten: return imageIOBytesPerPixel10
+        case .sixteen: return imageIOBytesPerPixel16
+        }
+    }
+
     func encodeRaw(rawURL: URL, width: Int, height: Int, to url: URL, bitDepth: BitDepth,
                    xmpPacket: Data? = nil) throws {
-        // Encoding a CGImage realizes the WHOLE canvas (~width·height·(8 raw + ~4 out) bytes).
+        // ImageIO has no strip-wise encoder, so a single-image PNG/HEIC realizes the WHOLE
+        // canvas inside `CGImageDestinationFinalize` (see the measured constants above).
         // Above what memory can hold, stream a BigTIFF strip-by-strip instead (peak ≈ one
         // strip) — this is what lets a gigapixel pano export on a phone without an OOM. The
         // TIFF goes to the .tiff sibling; the caller uses whichever file exists.
-        // 16-bit PNG output buffers more than HEIC and doubles the on-disk size, so the
-        // 16-bit path streams at a quarter of available memory instead of half.
-        let cost = width * height * 12
-        if cost > Stitcher.availBytes() / 2 || (bitDepth == .sixteen && cost > Stitcher.availBytes() / 4) {
+        let cost = width * height * Self.imageIOBytesPerPixel(bitDepth)
+        if cost > Stitcher.availBytes() / 2 {
             let tiffURL = url.deletingPathExtension().appendingPathExtension("tiff")
-            try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height, bitDepth: bitDepth,
-                                    to: tiffURL, xmpPacket: xmpPacket)
+            try FootprintProbe.measure("encode-tiff \(width)x\(height) d\(bitDepth == .sixteen ? 16 : 8)") {
+                try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height, bitDepth: bitDepth,
+                                        to: tiffURL, xmpPacket: xmpPacket)
+            }
             return
         }
-        guard let provider = CGDataProvider(url: rawURL as CFURL) else { throw CompError.io("provider") }
-        try encode(provider: provider, width: width, height: height, to: url, bitDepth: bitDepth)
+        // 8-bit output throws away the low byte anyway, so do that narrowing OURSELVES,
+        // strip by strip (peak ≈ one strip), and hand ImageIO a 4 B/px source instead of
+        // an 8 B/px one. Measured on the 100 MP kitchen canvas this is the difference
+        // between a +1619 MB and a ~+900 MB encode: ImageIO copies whatever it is given
+        // and then converts it, so every byte removed from the source is removed twice.
+        var sourceURL = rawURL, sourceBits = 16
+        var scratch: URL?
+        defer { if let s = scratch { try? FileManager.default.removeItem(at: s) } }
+        if bitDepth == .eight {
+            let raw8 = url.deletingPathExtension().appendingPathExtension("raw8")
+            try FootprintProbe.measure("narrow8 \(width)x\(height)") {
+                try Self.narrowTo8(raw16URL: rawURL, width: width, height: height, to: raw8)
+            }
+            scratch = raw8; sourceURL = raw8; sourceBits = 8
+        }
+        try FootprintProbe.measure("encode-imageio \(width)x\(height) d\(bitDepth == .sixteen ? 16 : 8) src\(sourceBits) cost=\(cost / 1_048_576)MB avail=\(Stitcher.availMB())MB") {
+            // Map the source EXPLICITLY rather than letting CoreGraphics choose: mapped
+            // pages are clean and file-backed, so they never enter `phys_footprint` (the
+            // metric jetsam kills on) no matter how much of the canvas ImageIO touches.
+            guard let mapped = try? NSData(contentsOf: sourceURL, options: [.mappedIfSafe]),
+                  let provider = CGDataProvider(data: mapped as CFData) else { throw CompError.io("provider") }
+            try encode(provider: provider, width: width, height: height, to: url,
+                       bitDepth: bitDepth, sourceBits: sourceBits)
+        }
+    }
+
+    /// Strip-wise RGBA16-LE → RGBA8 narrowing (high byte of each channel — the exact
+    /// reduction `StreamingTIFF` does for 8-bit output). Peak ≈ one strip.
+    static func narrowTo8(raw16URL: URL, width: Int, height: Int, to outURL: URL) throws {
+        let inRowBytes = width * 8, outRowBytes = width * 4
+        let stripRows = max(1, min(height, 4_000_000 / max(inRowBytes, 1)))
+        FileManager.default.createFile(atPath: outURL.path, contents: nil)
+        guard let out = try? FileHandle(forWritingTo: outURL),
+              let inH = try? FileHandle(forReadingFrom: raw16URL) else { throw CompError.io("narrow8 open") }
+        defer { try? out.close(); try? inH.close() }
+        var row0 = 0
+        while row0 < height {
+            // Pool per strip: FileHandle.readData hands back AUTORELEASED NSData, so
+            // without a drain the narrowing retains every strip it has read — the whole
+            // raw canvas, which is precisely the cost this pass exists to avoid.
+            try autoreleasepool {
+                try Task.checkCancellation()
+                let rows = min(stripRows, height - row0)
+                try inH.seek(toOffset: UInt64(row0 * inRowBytes))
+                let inData = inH.readData(ofLength: rows * inRowBytes)
+                guard inData.count == rows * inRowBytes else { throw CompError.io("narrow8 read") }
+                var outData = Data(count: rows * outRowBytes)
+                outData.withUnsafeMutableBytes { dst in
+                    inData.withUnsafeBytes { src in
+                        let s16 = src.bindMemory(to: UInt16.self)
+                        let d8 = dst.bindMemory(to: UInt8.self)
+                        for i in 0..<(rows * width * 4) { d8[i] = UInt8(truncatingIfNeeded: s16[i] >> 8) }
+                    }
+                }
+                out.write(outData)
+                row0 += rows
+            }
+        }
     }
 
     private func encodeRaw(data: [UInt8], width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
@@ -616,12 +1002,16 @@ struct OutOfCoreCompositor {
         }
     }
 
-    private func encode(provider: CGDataProvider, width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
-        let info: CGBitmapInfo = [CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-                                  CGBitmapInfo.byteOrder16Little]
+    /// `sourceBits` describes the PROVIDER's layout (16 = RGBA16-LE, 8 = RGBA8);
+    /// `bitDepth` still selects the output container.
+    private func encode(provider: CGDataProvider, width: Int, height: Int, to url: URL,
+                        bitDepth: BitDepth, sourceBits: Int = 16) throws {
+        let info: CGBitmapInfo = sourceBits == 16
+            ? [CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), CGBitmapInfo.byteOrder16Little]
+            : [CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), CGBitmapInfo.byteOrder32Big]
         guard let cg = CGImage(width: width, height: height,
-                               bitsPerComponent: 16, bitsPerPixel: 64,
-                               bytesPerRow: width * 8, space: CGColorSpaceCreateDeviceRGB(),
+                               bitsPerComponent: sourceBits, bitsPerPixel: sourceBits * 4,
+                               bytesPerRow: width * sourceBits / 2, space: CGColorSpaceCreateDeviceRGB(),
                                bitmapInfo: info, provider: provider, decode: nil,
                                shouldInterpolate: false, intent: .defaultIntent) else {
             throw CompError.io("cgimage")
@@ -630,6 +1020,9 @@ struct OutOfCoreCompositor {
         guard let dst = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else {
             throw CompError.io("dest")
         }
+        // NB: the cost is all in Finalize. Point samples either side of these two calls
+        // read the same ~94 MB on a 100 MP canvas — only the polling FootprintProbe
+        // wrapping this whole function sees the realization in between.
         CGImageDestinationAddImage(dst, cg, nil)
         guard CGImageDestinationFinalize(dst) else { throw CompError.io("finalize") }
     }
@@ -649,5 +1042,61 @@ struct OutOfCoreCompositor {
 
     private func rectsIntersect(_ a: (Int, Int, Int, Int), _ b: (Int, Int, Int, Int)) -> Bool {
         a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+    }
+}
+
+/// Peak-footprint probe for the phases that are ONE long opaque call (the ImageIO
+/// encode, the strip loops) rather than a loop we can trace per iteration. The stage
+/// diags elsewhere sample `phys_footprint` at points; a peak that lives entirely
+/// inside `CGImageDestinationFinalize` is invisible to those, which is exactly how a
+/// 1.6 GB encode hid behind a compose loop that never exceeded ~100 MB.
+enum FootprintProbe {
+
+    /// Thread-safe max accumulator.
+    final class Peak: @unchecked Sendable {
+        private let lock = NSLock()
+        private var maxV = 0
+        private var running = true
+        func note(_ v: Int) { lock.lock(); if v > maxV { maxV = v }; lock.unlock() }
+        func stop() { lock.lock(); running = false; lock.unlock() }
+        var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return running }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return maxV }
+    }
+
+    /// Run `body`, polling `phys_footprint` on a background thread, and emit
+    /// `PHASE <label>: fp0=… peak=… (+Δ) end=…` to the crash-surviving stitch diag.
+    @discardableResult
+    static func measure<T>(_ label: String, _ body: () throws -> T) rethrows -> T {
+        try sample(label, body).value
+    }
+
+    /// `measure` plus the numbers: the peak `phys_footprint` seen while `body` ran and
+    /// the footprint it started from. Tests assert on `peak - start` to pin a phase as
+    /// strip-bounded rather than canvas-bounded — a point sample can't, because these
+    /// peaks live and die entirely inside one opaque framework call.
+    static func sample<T>(_ label: String, _ body: () throws -> T)
+        rethrows -> (value: T, start: Int, peak: Int) {
+        let fp0 = Stitcher.footprintBytes()
+        let peak = Peak()
+        peak.note(fp0)
+        let t = Thread {
+            while peak.isRunning {
+                peak.note(Stitcher.footprintBytes())
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+        }
+        t.stackSize = 64 * 1024
+        t.start()
+        defer {
+            peak.stop()
+            let end = Stitcher.footprintBytes()
+            let mb = { (b: Int) in b / 1_048_576 }
+            Stitcher.diag("PHASE \(label): fp0=\(mb(fp0))MB peak=\(mb(peak.value))MB (+\(mb(peak.value - fp0))MB) end=\(mb(end))MB")
+        }
+        let v = try body()
+        // Sample once more on this thread before the poller stops: a short phase can
+        // finish between two polls, and a peak nobody observed reads as no peak at all.
+        peak.note(Stitcher.footprintBytes())
+        return (v, fp0, peak.value)
     }
 }

@@ -60,7 +60,9 @@ struct PanoExporter {
         guard width > 0, height > 0 else { throw PanoError.io("Empty panorama after crop.") }
 
         let outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        try writeImage(ci, to: url, options: options, colorSpace: outputColorSpace)
+        try FootprintProbe.measure("exporter-write \(width)x\(height)") {
+            try writeImage(ci, to: url, options: options, colorSpace: outputColorSpace)
+        }
 
         // Equirectangular panoramas get GPano XMP so web viewers, Photos, and
         // Vision Pro render them as 360 and place the equatorial band correctly.
@@ -160,15 +162,57 @@ struct PanoExporter {
                                           sphere: sphere, heading: heading), into: url)
     }
 
-    /// Write GPS (lat/lon/alt) EXIF into the file. Reliable for HEIC/JPEG; PNG GPS
-    /// support is best-effort. Re-encodes via ImageIO, so it MERGES the source's
-    /// existing properties (EXIF/TIFF/etc.) instead of stripping them — and must
-    /// run BEFORE `injectGPano` (which is a lossless metadata-only rewrite).
-    static func injectGPS(_ geo: PanoGeoTag, into url: URL) {
+    /// How a geotag got attached — the re-encoding path is a fallback that should
+    /// never fire for the formats the pipeline produces, so tests pin it.
+    enum GPSInjection: String, Sendable { case lossless, reencoded, failed }
+
+    /// Write GPS (lat/lon/alt/heading) EXIF into the file **without touching the
+    /// pixels**.
+    ///
+    /// This used to re-encode the finished panorama through
+    /// `CGImageDestinationAddImage` just to carry a metadata field. For the default
+    /// HEIC output that meant a second generation of lossy compression on every
+    /// geotagged export — measured at 46.4 dB PSNR (mean |Δ| 0.81/channel, max 13)
+    /// against the pre-injection file, i.e. users who geotagged got a
+    /// measurably worse image than users who didn't, for a reason they could never
+    /// guess. It also realized the whole canvas in RAM (3.9 B/px on HEIC,
+    /// 8 B/px on 16-bit PNG), a second full-canvas peak right after the encoder's.
+    /// PNG, being a lossless codec, only ever paid the memory half of that.
+    ///
+    /// Two lossless techniques, picked by container:
+    ///
+    /// * **HEIC (and anything else ImageIO can rewrite in place)** —
+    ///   `CGImageDestinationCopyImageSource` with a mutated copy of the source's own
+    ///   `CGImageMetadata`, exactly like `injectGPano`. Note `kCGImageDestinationMergeMetadata`
+    ///   is deliberately **false** here: with merge on, ImageIO silently drops the GPS
+    ///   IFD (measured). Merging is unnecessary anyway — the metadata we hand it is a
+    ///   copy of what's already in the file.
+    /// * **PNG** — the EXIF block is spliced in as an `eXIf` chunk by `PNGMetadataWriter`.
+    ///   ImageIO *can* metadata-rewrite a PNG, but the result can never afterwards
+    ///   receive an XMP chunk, which silently destroys the GPano packet `injectGPano`
+    ///   writes next. The splice also seeds an XMP chunk for the same reason.
+    ///
+    /// Both leave the encoded image data byte-identical, so this is order-independent
+    /// with `injectGPano` — but the export still runs GPS first, and `GeoAnd360Tests`
+    /// pins that a geotag and a GPano packet survive together, in either order, in
+    /// every format. Peak cost is now 0.33 B/px instead of 3.9.
+    @discardableResult
+    static func injectGPS(_ geo: PanoGeoTag, into url: URL) -> GPSInjection {
         guard let lat = geo.latitude, let lon = geo.longitude,
               let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let type = CGImageSourceGetType(src),
-              let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
+              let type = CGImageSourceGetType(src) else { return .failed }
+        let isPNG = UTType(type as String)?.conforms(to: .png) ?? false
+        let wrote = isPNG
+            ? spliceGPSChunks(lat: lat, lon: lon, geo: geo, into: url)
+            : copyGPSMetadata(lat: lat, lon: lon, geo: geo, from: src, type: type, into: url)
+        // Trust nothing: confirm the geotag actually reads back before declaring the
+        // lossless path good. Reading properties doesn't decode pixels, so this is cheap.
+        if wrote, readsBackGPS(url) { return .lossless }
+        return reencodeWithGPS(lat: lat, lon: lon, geo: geo, into: url) ? .reencoded : .failed
+    }
+
+    /// EXIF GPS as ImageIO property keys.
+    private static func gpsProperties(lat: Double, lon: Double, geo: PanoGeoTag) -> [CFString: Any] {
         var gps: [CFString: Any] = [
             kCGImagePropertyGPSLatitude: abs(lat),
             kCGImagePropertyGPSLatitudeRef: lat >= 0 ? "N" : "S",
@@ -183,13 +227,73 @@ struct PanoExporter {
             gps[kCGImagePropertyGPSImgDirection] = h
             gps[kCGImagePropertyGPSImgDirectionRef] = "T"
         }
+        return gps
+    }
+
+    /// Metadata-only rewrite: pixel data is copied, never decoded or re-compressed.
+    private static func copyGPSMetadata(lat: Double, lon: Double, geo: PanoGeoTag,
+                                        from src: CGImageSource, type: CFString, into url: URL) -> Bool {
+        // Start from the file's own metadata so nothing already written (an XMP
+        // packet, TIFF fields) is lost when we hand this back as the whole record.
+        let md = CGImageSourceCopyMetadataAtIndex(src, 0, nil)
+            .flatMap { CGImageMetadataCreateMutableCopy($0) } ?? CGImageMetadataCreateMutable()
+        var props = gpsProperties(lat: lat, lon: lon, geo: geo)
+        // Altitude and image direction are EXIF RATIONALs. Handed a number, ImageIO
+        // writes denominator 1 and TRUNCATES the fraction (12.5 m → 12, a 359.5°
+        // heading → 359); handed the rational as a string it keeps it.
+        func rational(_ v: Double) -> String { "\(Int((abs(v) * 100).rounded()))/100" }
+        if let alt = geo.altitude { props[kCGImagePropertyGPSAltitude] = rational(alt) }
+        if let h = geo.headingDegrees { props[kCGImagePropertyGPSImgDirection] = rational(h) }
+        for (key, value) in props {
+            guard CGImageMetadataSetValueMatchingImageProperty(
+                md, kCGImagePropertyGPSDictionary, key, value as CFTypeRef) else { return false }
+        }
+        let tmp = url.deletingLastPathComponent()
+            .appendingPathComponent(".gps-\(UUID().uuidString).\(url.pathExtension)")
+        guard let dst = CGImageDestinationCreateWithURL(tmp as CFURL, type, 1, nil) else { return false }
+        let options: [CFString: Any] = [
+            kCGImageDestinationMergeMetadata: false,
+            kCGImageDestinationMetadata: md,
+        ]
+        guard CGImageDestinationCopyImageSource(dst, src, options as CFDictionary, nil) else {
+            try? FileManager.default.removeItem(at: tmp)
+            return false
+        }
+        return (try? FileManager.default.replaceItemAt(url, withItemAt: tmp)) != nil
+    }
+
+    /// PNG: splice the EXIF block in as a chunk, streaming the rest of the file
+    /// through untouched (bounded memory, whatever the canvas size).
+    private static func spliceGPSChunks(lat: Double, lon: Double, geo: PanoGeoTag, into url: URL) -> Bool {
+        let exif = ExifGPS(latitude: lat, longitude: lon,
+                           altitude: geo.altitude, headingDegrees: geo.headingDegrees)
+        return ((try? PNGMetadataWriter.insert(exif: exif.tiffBlock(),
+                                               xmpIfAbsent: exif.xmpPacket(), into: url)) ?? false)
+    }
+
+    private static func readsBackGPS(_ url: URL) -> Bool {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let gps = props[kCGImagePropertyGPSDictionary] as? [CFString: Any] else { return false }
+        return gps[kCGImagePropertyGPSLatitude] != nil && gps[kCGImagePropertyGPSLongitude] != nil
+    }
+
+    /// Last resort for a container neither lossless technique handles: decode and
+    /// re-encode, merging GPS into the existing properties. Lossy on lossy formats
+    /// and canvas-proportional in memory — that's why it's the fallback and why
+    /// `injectGPS` reports which path ran. Not private so `GeoTagTests` can measure
+    /// it as the control the lossless paths are compared against.
+    static func reencodeWithGPS(lat: Double, lon: Double, geo: PanoGeoTag, into url: URL) -> Bool {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let type = CGImageSourceGetType(src),
+              let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return false }
         // Keep whatever properties the encoder wrote (EXIF dims, color model…)
         // and add GPS — replacing the dict wholesale would strip them.
         var props = (CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]) ?? [:]
-        props[kCGImagePropertyGPSDictionary] = gps
-        guard let dst = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else { return }
+        props[kCGImagePropertyGPSDictionary] = gpsProperties(lat: lat, lon: lon, geo: geo)
+        guard let dst = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else { return false }
         CGImageDestinationAddImage(dst, image, props as CFDictionary)
-        CGImageDestinationFinalize(dst)
+        return CGImageDestinationFinalize(dst)
     }
 
     /// Embed the GPano fields as XMP via a **lossless metadata-only rewrite**

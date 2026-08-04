@@ -1,10 +1,50 @@
 import Foundation
+import simd
+import PanoCore
 
 /// Persists captured frames + a small manifest to a durable folder (Application Support),
 /// so a capture interrupted by a crash, backgrounding, or a full app close can be
 /// recovered and stitched after relaunch. The frames live here (not in /tmp, which iOS
 /// purges) until a new capture session starts or the user discards them.
 enum PendingCaptureStore {
+
+    /// A `SourceCamera` in a form JSON can carry, so a resumed session keeps the
+    /// measured capture geometry instead of falling back to the coarse look-direction.
+    /// Every field is plain scalars — `simd` types aren't `Codable`.
+    struct StoredCamera: Codable, Sendable {
+        var rotation: [Float]          // 9, column-major (matching simd_float3x3)
+        var focalPx: Float
+        var aspect: Float
+        var principalPoint: [Float]    // 2
+        var referenceSize: [Float]     // 2
+        var radialDistortion: [Float]? // 2
+        var gravity: [Float]?          // 3
+
+        init(_ c: SourceCamera) {
+            rotation = (0..<3).flatMap { col in (0..<3).map { row in c.rotation[col][row] } }
+            focalPx = c.focalPx
+            aspect = c.aspect
+            principalPoint = [c.principalPoint.x, c.principalPoint.y]
+            referenceSize = [c.referenceSize.x, c.referenceSize.y]
+            radialDistortion = c.radialDistortion.map { [$0.x, $0.y] }
+            gravity = c.gravity.map { [$0.x, $0.y, $0.z] }
+        }
+
+        var sourceCamera: SourceCamera? {
+            guard rotation.count == 9, principalPoint.count == 2, referenceSize.count == 2 else { return nil }
+            let m = simd_float3x3(columns: (SIMD3(rotation[0], rotation[1], rotation[2]),
+                                            SIMD3(rotation[3], rotation[4], rotation[5]),
+                                            SIMD3(rotation[6], rotation[7], rotation[8])))
+            return SourceCamera(rotation: m, focalPx: focalPx, aspect: aspect,
+                                principalPoint: SIMD2(principalPoint[0], principalPoint[1]),
+                                referenceSize: SIMD2(referenceSize[0], referenceSize[1]),
+                                radialDistortion: radialDistortion.flatMap {
+                                    $0.count == 2 ? SIMD2($0[0], $0[1]) : nil
+                                },
+                                gravity: gravity.flatMap { $0.count == 3 ? SIMD3($0[0], $0[1], $0[2]) : nil })
+        }
+    }
+
     struct Entry: Codable, Sendable {
         let cellID: Int
         let file: String        // filename within `dir` (0 EV / single frame)
@@ -13,10 +53,16 @@ enum PendingCaptureStore {
         /// HDR: raw bracket filenames (one per exposure, dark→bright), within `dir`.
         /// nil/absent for non-HDR captures — decodes from old manifests too.
         var bracketFiles: [String]?
+        /// Measured capture-time camera state. Absent in manifests written before 2.3
+        /// (and whenever ARKit had no frame at the shutter) — optional so old manifests
+        /// still decode.
+        var camera: StoredCamera?
 
-        init(cellID: Int, file: String, yaw: Double, pitch: Double, bracketFiles: [String]? = nil) {
+        init(cellID: Int, file: String, yaw: Double, pitch: Double, bracketFiles: [String]? = nil,
+             camera: StoredCamera? = nil) {
             self.cellID = cellID; self.file = file; self.yaw = yaw; self.pitch = pitch
             self.bracketFiles = bracketFiles
+            self.camera = camera
         }
     }
 
@@ -96,6 +142,13 @@ enum PendingCaptureStore {
         return SIMD3(cos(p) * cos(y), cos(p) * sin(y), sin(p))
     }
     static func directions() -> [SIMD3<Float>] { entries().map { direction(yaw: $0.yaw, pitch: $0.pitch) } }
+
+    /// Measured per-frame cameras (parallel to `urls()`), or nil when no entry has one —
+    /// e.g. a manifest written before the capture path recorded them.
+    static func cameras() -> [SourceCamera?]? {
+        let cams = entries().map { $0.camera?.sourceCamera }
+        return cams.contains(where: { $0 != nil }) ? cams : nil
+    }
     static var count: Int { entries().count }
     static var hasPending: Bool { count >= 2 }
 

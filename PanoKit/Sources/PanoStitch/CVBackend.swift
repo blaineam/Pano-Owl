@@ -28,8 +28,26 @@ enum CVBackend {
         geometry == .rotational ? PANO_CAMERA_HOMOGRAPHY : PANO_CAMERA_AFFINE
     }
 
+    /// Re-exported projection constants. The C enum's values live in `CVBridge`,
+    /// which only `PanoStitch` links — callers (and tests) that hold a
+    /// `pano_projection_t` from this API need a way to name one without importing it.
+    static let planarProjection      = PANO_PROJECTION_PLANAR
+    static let cylindricalProjection = PANO_PROJECTION_CYLINDRICAL
+    static let sphericalProjection   = PANO_PROJECTION_SPHERICAL
+
     /// Estimated camera for one image (kept so we can build projection maps in a
     /// second call without re-running registration).
+    ///
+    /// `focal`/`ppx`/`ppy`/`R` describe an IDEAL PINHOLE camera — the solve runs on
+    /// undistorted geometry because `BundleAdjusterRay` is a pure-rotation pinhole
+    /// model that cannot absorb real barrel distortion. `k1`/`k2` carry the lens
+    /// that was removed, and the bridge folds it back into every warp map and
+    /// warped point, so all source coordinates stay in the ORIGINAL frame.
+    ///
+    /// RESCALING: when rescaling a camera to full resolution, multiply
+    /// focal/ppx/ppy by the scale and COPY k1/k2 unchanged — they are in
+    /// normalised coordinates and are resolution-independent. Dropping them
+    /// silently reintroduces the distortion at full res.
     struct CVCamera {
         var focal: Double
         var aspect: Double
@@ -37,6 +55,23 @@ enum CVBackend {
         var ppy: Double
         var R: [Double]     // 9, row-major (absolute, wave-corrected)
         var valid: Bool
+        /// Brown–Conrady radial distortion (normalised coords). 0 = pinhole.
+        var k1: Double = 0
+        var k2: Double = 0
+    }
+
+    /// Feature detector for registration's second (geometry) stage. The O(n²)
+    /// topology pass always stays on cheap ORB; this selects what re-detects and
+    /// re-matches the pairs that survived it.
+    enum Detector: Int32 {
+        case auto = 0, orb = 1, sift = 2, akaze = 3
+    }
+
+    /// Horizon-levelling strategy. `.auto` uses a measured gravity vector when one
+    /// is supplied, otherwise picks none/horizontal/vertical by canvas plausibility
+    /// and skips correction entirely on a degenerate (single vertical column) capture.
+    enum WaveMode: Int32 {
+        case auto = 0, none = 1, horizontal = 2, vertical = 3, gravity = 4
     }
 
     /// One inlier correspondence between two frames (registration-scale source px).
@@ -49,12 +84,54 @@ enum CVBackend {
         var homographies: [simd_float3x3]   // image → reference (planar path)
         var valid: [Bool]
         var cameras: [CVCamera]             // for the projection (spherical) path
+        /// Which camera model produced `cameras`. LOAD-BEARING: under
+        /// `PANO_CAMERA_AFFINE` (the `.planar` / "Planar (scan)" capture mode)
+        /// OpenCV's `AffineBasedEstimator` does NOT fill `CameraParams` with a
+        /// pinhole rotation. It leaves focal = 1, aspect = 1, ppx = ppy = 0 (so
+        /// K is the identity) and stows a 2-D affine matrix in the `R` slot —
+        /// and that matrix runs the OPPOSITE way from the rotational one: it is
+        /// REFERENCE→IMAGE, the inverse of the image→reference transform.
+        ///
+        /// Everything that treats `R` as an orthonormal rotation is therefore
+        /// wrong under this model: transpose is not inverse (an affine's
+        /// translation column lands in the bottom row and turns the map
+        /// projective), the third column is not an optical axis, `focal` is not
+        /// a focal length and the median of them is not a canvas scale. Callers
+        /// must branch on this flag rather than sniffing the numbers.
+        var isAffine: Bool = false
         var warpedImageScale: Double        // median focal → pano scale
         var panoCount: Int
         /// Inlier feature correspondences (for local mesh warping); may be empty.
+        /// Coordinates are ORIGINAL (still-distorted) registration-image pixels.
         var matches: [MatchPoint] = []
+        /// Which detector actually drove the geometry solve.
+        var detectorUsed: Detector = .orb
+        /// Which levelling strategy was applied.
+        var waveModeUsed: WaveMode = .none
+        /// Shared radial k1 adopted for the set (0 = stayed pinhole).
+        var estimatedK1: Double = 0
+        /// Mean pairwise symmetric reprojection error (registration px) under the
+        /// final lens model, and the same measured at k1 = 0. The pair of numbers is
+        /// the A/B that justified (or rejected) the distortion model.
+        var residualPx: Double = 0
+        var residualPxPinhole: Double = 0
         /// True when camera estimation produced usable focal/rotation for warping.
-        var hasCameraGeometry: Bool { warpedImageScale > 0 && cameras.contains { $0.valid && $0.focal > 0 } }
+        ///
+        /// An AFFINE registration never qualifies, however well it solved: its
+        /// `focal = 1` is a placeholder, not a measurement, so the spherical /
+        /// cylindrical warper, the focal-derived canvas scale and the exposure
+        /// compensator (which warps through that same projection) would all be
+        /// operating on a fiction. Use `hasAbsoluteTransforms` for the planar
+        /// mosaic, which is the one consumer the affine solve genuinely serves.
+        var hasCameraGeometry: Bool {
+            !isAffine && warpedImageScale > 0 && cameras.contains { $0.valid && $0.focal > 0 }
+        }
+        /// True when the solve produced usable ABSOLUTE (drift-free) image→reference
+        /// transforms, under either camera model — the input `absoluteHomographies`
+        /// needs to replace the chained pairwise homographies for the planar mosaic.
+        var hasAbsoluteTransforms: Bool {
+            hasCameraGeometry || (isAffine && cameras.contains { $0.valid && $0.R.count == 9 })
+        }
     }
 
     /// Group images into separate panoramas (component label per image).
@@ -75,11 +152,32 @@ enum CVBackend {
         return (labels.map(Int.init), Int(count))
     }
 
+    /// Register a set of frames.
+    ///
+    /// - Parameters:
+    ///   - directions: legacy per-frame look direction. Subsumed by `sourceCameras`
+    ///     (they only drive the angular match mask + rescue corroboration).
+    ///   - focalPriorPx: a single set-wide EXIF-derived focal. Applied only to
+    ///     frames that have no measured focal of their own — a set where the user
+    ///     switched lenses mid-pan must not be flattened onto one median.
+    ///   - sourceCameras: capture-time camera state per frame (ARKit/AVFoundation).
+    ///     Measured rotations SEED the estimator/bundle adjuster, a measured focal
+    ///     beats `focalPriorPx`, a measured lens profile undistorts the frame before
+    ///     detection, and measured gravity levels the horizon. None of it ever
+    ///     PLACES a frame — features remain the only positional evidence.
+    ///   - estimateDistortion: when no frame supplies a measured lens, search for a
+    ///     single shared k1 for the set and adopt it only if it measurably reduces
+    ///     pairwise residual. Off by default: the resulting k1 has to be carried
+    ///     through every camera rescale downstream to be correct (see `CVCamera`).
     static func register(cgImages: [CGImage],
                          model: pano_camera_model_t,
                          matchConf: Float,
                          directions: [SIMD3<Float>]? = nil,
-                         focalPriorPx: Double = 0) throws -> Registration {
+                         focalPriorPx: Double = 0,
+                         sourceCameras: [SourceCamera?]? = nil,
+                         detector: Detector = .auto,
+                         waveMode: WaveMode = .auto,
+                         estimateDistortion: Bool = false) throws -> Registration {
         precondition(!cgImages.isEmpty)
         var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
         defer { buffers.forEach { free($0.ptr) } }
@@ -115,18 +213,62 @@ enum CVBackend {
             for i in 0..<n { f[i * 3] = dirs[i].x; f[i * 3 + 1] = dirs[i].y; f[i * 3 + 2] = dirs[i].z }
             dirFloats = f
         }
-        var result = pano_registration_t()
-        func callRegister(_ maskPtr: UnsafePointer<UInt8>?) -> pano_status_t {
-            if let dirFloats {
-                return dirFloats.withUnsafeBufferPointer {
-                    pano_cv_register(&cImages, Int32(n), model, matchConf, maskPtr, focalPriorPx, $0.baseAddress, &result)
+        // Capture-time priors. `SourceCamera` expresses its pixel-valued fields in
+        // `referenceSize` px, but registration runs on a downscaled working image —
+        // so focal and principal point are rescaled here. k1/k2 are in normalised
+        // coordinates and are deliberately NOT rescaled.
+        var cPriors: [pano_camera_prior_t]?
+        if let srcCams = sourceCameras, srcCams.count == n, srcCams.contains(where: { $0 != nil }) {
+            var ps = [pano_camera_prior_t](repeating: pano_camera_prior_t(), count: n)
+            for i in 0..<n {
+                ps[i].focal = 0; ps[i].aspect = 0; ps[i].ppx = -1; ps[i].ppy = -1
+                guard let sc = srcCams[i] else { continue }
+                let refW = Double(sc.referenceSize.x)
+                let s = refW > 0 ? Double(cgImages[i].width) / refW : 1
+                ps[i].has_rotation = 1
+                // simd_float3x3 is COLUMN-major: rotation[c][r]. The C struct is row-major.
+                var rm = [Double](repeating: 0, count: 9)
+                for r in 0..<3 { for c in 0..<3 { rm[r * 3 + c] = Double(sc.rotation[c][r]) } }
+                setRowMajor(&ps[i].R, rm)
+                if sc.focalPx > 0 { ps[i].focal = Double(sc.focalPx) * s }
+                ps[i].aspect = sc.aspect > 0 ? Double(sc.aspect) : 1
+                ps[i].ppx = Double(sc.principalPoint.x) * s
+                ps[i].ppy = Double(sc.principalPoint.y) * s
+                if let d = sc.radialDistortion, d.x != 0 || d.y != 0 {
+                    ps[i].has_distortion = 1; ps[i].k1 = Double(d.x); ps[i].k2 = Double(d.y)
+                }
+                if let g = sc.gravity, simd_length(g) > 0 {
+                    let gn = simd_normalize(g)
+                    ps[i].has_gravity = 1
+                    ps[i].gravity = (Double(gn.x), Double(gn.y), Double(gn.z))
                 }
             }
-            return pano_cv_register(&cImages, Int32(n), model, matchConf, maskPtr, focalPriorPx, nil, &result)
+            cPriors = ps
+        }
+
+        var cOpts = pano_register_opts_t()
+        cOpts.detector = detector.rawValue
+        cOpts.wave_mode = waveMode.rawValue
+        cOpts.estimate_distortion = estimateDistortion ? 1 : 0
+
+        var result = pano_registration_t()
+        func callRegister(_ maskPtr: UnsafePointer<UInt8>?,
+                          _ dirPtr: UnsafePointer<Float>?,
+                          _ priorPtr: UnsafePointer<pano_camera_prior_t>?) -> pano_status_t {
+            pano_cv_register_ex(&cImages, Int32(n), model, matchConf, maskPtr, focalPriorPx,
+                                dirPtr, priorPtr, &cOpts, &result)
+        }
+        func withPriors(_ maskPtr: UnsafePointer<UInt8>?, _ dirPtr: UnsafePointer<Float>?) -> pano_status_t {
+            guard let cPriors else { return callRegister(maskPtr, dirPtr, nil) }
+            return cPriors.withUnsafeBufferPointer { callRegister(maskPtr, dirPtr, $0.baseAddress) }
+        }
+        func withDirs(_ maskPtr: UnsafePointer<UInt8>?) -> pano_status_t {
+            guard let dirFloats else { return withPriors(maskPtr, nil) }
+            return dirFloats.withUnsafeBufferPointer { withPriors(maskPtr, $0.baseAddress) }
         }
         let status: pano_status_t = mask.map { mk in
-            mk.withUnsafeBufferPointer { callRegister($0.baseAddress) }
-        } ?? callRegister(nil)
+            mk.withUnsafeBufferPointer { withDirs($0.baseAddress) }
+        } ?? withDirs(nil)
         guard status == PANO_OK, let camPtr = result.cameras else { throw panoError(for: status) }
         defer { pano_cv_free(camPtr) }
 
@@ -139,7 +281,8 @@ enum CVBackend {
             homographies.append(matrix(fromRowMajor: cam.H))
             valid.append(cam.valid == 1)
             cameras.append(CVCamera(focal: cam.focal, aspect: cam.aspect, ppx: cam.ppx, ppy: cam.ppy,
-                                    R: rowMajorArray(cam.R), valid: cam.valid == 1))
+                                    R: rowMajorArray(cam.R), valid: cam.valid == 1,
+                                    k1: cam.k1, k2: cam.k2))
         }
         var matches: [MatchPoint] = []
         if let mp = result.matches, result.match_count > 0 {
@@ -152,8 +295,14 @@ enum CVBackend {
             }
         }
         return Registration(homographies: homographies, valid: valid, cameras: cameras,
+                            isAffine: model == PANO_CAMERA_AFFINE,
                             warpedImageScale: result.warped_image_scale, panoCount: Int(result.pano_count),
-                            matches: matches)
+                            matches: matches,
+                            detectorUsed: Detector(rawValue: result.detector_used) ?? .orb,
+                            waveModeUsed: WaveMode(rawValue: result.wave_mode_used) ?? .none,
+                            estimatedK1: result.estimated_k1,
+                            residualPx: result.residual_px,
+                            residualPxPinhole: result.residual_px_pinhole)
     }
 
     /// Build per-image projection warp maps for the spherical/cylindrical path.
@@ -177,6 +326,7 @@ enum CVBackend {
             cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
             cCams[i].valid = cameras[i].valid ? 1 : 0
             setRowMajor(&cCams[i].R, cameras[i].R)
+            cCams[i].k1 = cameras[i].k1; cCams[i].k2 = cameras[i].k2
         }
         let ws = sizes.map { Int32($0.w) }, hs = sizes.map { Int32($0.h) }
         var ox = [Int32](repeating: 0, count: n), oy = [Int32](repeating: 0, count: n)
@@ -200,6 +350,7 @@ enum CVBackend {
             cCams[i].ppy = cameras[i].ppy
             cCams[i].valid = cameras[i].valid ? 1 : 0
             setRowMajor(&cCams[i].R, cameras[i].R)
+            cCams[i].k1 = cameras[i].k1; cCams[i].k2 = cameras[i].k2
         }
         let ws = sizes.map { Int32($0.w) }
         let hs = sizes.map { Int32($0.h) }
@@ -223,11 +374,56 @@ enum CVBackend {
         }
     }
 
+    // MARK: - Exposure compensation
+
+    /// The set's shared radial (vignette) falloff, about each frame's own principal
+    /// point: `V(r) = exp(a1·r² + a2·r⁴)`, with r = 0 at the principal point and 1 at
+    /// the ideal-pinhole image corner. `V ≤ 1` is the LENS falloff — the gain maps
+    /// already carry its inverse, so nothing extra is applied downstream.
+    struct Vignette {
+        var a1: Double = 0
+        var a2: Double = 0
+        var valid: Bool = false
+        /// Devignetting multiplier at normalised radius `r` (1 when not estimated).
+        func gain(at r: Double) -> Double { valid ? exp(-(a1 * r * r + a2 * r * r * r * r)) : 1 }
+        /// Falloff at the frame corner — 1 means no vignette, 0.5 is one stop down.
+        var cornerFalloff: Double { valid ? exp(a1 + a2) : 1 }
+    }
+
+    /// Solver knobs shared by both exposure entry points. The defaults are the
+    /// shipping behaviour; the switches exist so tests can A/B them.
+    struct ExposureOptions {
+        /// Outer gain-solve iterations. One under-corrects a long pan (the Brown–Lowe
+        /// regulariser anchors every gain to 1); each further iteration re-solves on
+        /// cached block means, so it costs a solve rather than another pixel pass.
+        /// `nil` = the bridge default (4).
+        var iterations: Int? = nil
+        /// Estimate and factor out the shared radial term (spatial path only).
+        var vignette: Bool = true
+        /// LEGACY: solve on gamma-encoded sRGB values. Wrong for the linear-light
+        /// compositor — a gain fitted in gamma space overshoots when applied as a
+        /// radiance multiply. Only tests should ever set this.
+        var gammaSpace: Bool = false
+
+        var c: pano_exposure_opts_t {
+            pano_exposure_opts_t(iterations: Int32(iterations ?? 0),
+                                 no_vignette: vignette ? 0 : 1,
+                                 gamma_space: gammaSpace ? 1 : 0,
+                                 reserved: 0)
+        }
+    }
+
     /// Per-image per-channel exposure/white-balance gains that match the frames in
-    /// their overlaps (OpenCV ChannelsCompensator) — multiply each source's RGB by its
-    /// gain to remove auto-WB seam lines. Returns (1,1,1) per image on any failure.
+    /// their overlaps — multiply each source's RGB by its gain to remove auto-WB seam
+    /// lines. Returns (1,1,1) per image on any failure.
+    ///
+    /// The gain is a RADIANCE ratio and is solved in LINEAR light, because that is
+    /// how `scale_rgb` / `CPUCompute.applyGain` apply it. This is the scalar fallback
+    /// used when spatial gains are off; a scalar cannot carry a radial field, so no
+    /// vignette term is estimated here.
     static func exposureGains(cgImages: [CGImage], cameras: [CVCamera],
-                              projection: pano_projection_t, scale: Double) -> [SIMD3<Float>] {
+                              projection: pano_projection_t, scale: Double,
+                              options: ExposureOptions = ExposureOptions()) -> [SIMD3<Float>] {
         let n = cgImages.count
         var result = [SIMD3<Float>](repeating: SIMD3(1, 1, 1), count: n)
         guard n == cameras.count, n > 1, scale > 0 else { return result }
@@ -242,21 +438,15 @@ enum CVBackend {
                          width: Int32(b.w), height: Int32(b.h),
                          components: 4, bytes_per_component: 1, row_stride: b.stride)
         }
-        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: n)
-        for i in 0..<n {
-            cCams[i].focal = cameras[i].focal; cCams[i].aspect = cameras[i].aspect
-            cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
-            cCams[i].valid = cameras[i].valid ? 1 : 0
-            setRowMajor(&cCams[i].R, cameras[i].R)
-        }
+        var cCams = cCameras(cameras)
         var gains = [pano_gain_t](repeating: pano_gain_t(r: 1, g: 1, b: 1, valid: 0), count: n)
-        guard pano_cv_exposure_gains(&cImages, Int32(n), &cCams, projection, scale, &gains) == PANO_OK else { return result }
+        var cOpts = options.c
+        guard pano_cv_exposure_gains_ex(&cImages, Int32(n), &cCams, projection, scale,
+                                        &cOpts, &gains, nil) == PANO_OK else { return result }
         for i in 0..<n where gains[i].valid != 0 { result[i] = SIMD3(gains[i].r, gains[i].g, gains[i].b) }
         return result
     }
 
-    /// A small `grid`×`grid` RGB gain map per image (OpenCV BlocksChannelsCompensator),
-    /// in source space — matches local tone/vignette so a single-source blend leaves no
     /// Forward-project source points onto the canvas via the bridge's warpPoint —
     /// the exact convention the warp maps use. `points` pairs a frame index with a
     /// source position; returns canvas positions in the same order (nil on failure).
@@ -269,6 +459,7 @@ enum CVBackend {
             cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
             cCams[i].valid = cameras[i].valid ? 1 : 0
             setRowMajor(&cCams[i].R, cameras[i].R)
+            cCams[i].k1 = cameras[i].k1; cCams[i].k2 = cameras[i].k2
         }
         var idx = points.map { Int32($0.frame) }
         var pts = [Float](repeating: 0, count: points.count * 2)
@@ -310,18 +501,50 @@ enum CVBackend {
         let x: Int, y: Int
     }
 
+    /// Whole-region ownership of moving objects, applied after the seam is cut.
+    ///
+    /// A seam finder routes a LINE around disagreement; a person walking through an
+    /// overlap needs a REGION. The bridge finds connected components of inter-frame
+    /// disagreement and forces each whole component to one source frame — but only
+    /// where the evidence is unambiguous (see `pano_seam_opts_t`), because mangling
+    /// static content is far worse than leaving a seam where the DP put it.
+    ///
+    /// `.default` means OFF for `findSeams` (raw camera warps, where misalignment is
+    /// indistinguishable from motion) and ON for `findSeamsRemap` (mesh-corrected
+    /// maps, where the residual disagreement IS parallax or motion).
+    enum ObjectOwnership: Int32 {
+        case `default` = 0, off = 1, on = 2
+    }
+
+    /// Diagnostics from the region pass.
+    struct SeamStats {
+        var componentsConsidered = 0
+        var componentsOwned = 0
+        var pairsDeclined = 0
+    }
+
     /// Content-aware seams via the bridge (DpSeamFinder). `scale` is the SEAM-canvas
     /// warper scale — coordinates relate to any other canvas of the same cameras by
     /// a pure scale ratio. Returns nil per frame when no mask was produced.
     static func findSeams(cgImages: [CGImage], cameras: [CVCamera],
-                          projection: pano_projection_t, scale: Double) -> [SeamMask?] {
+                          projection: pano_projection_t, scale: Double,
+                          objectOwnership: ObjectOwnership = .default) -> [SeamMask?] {
+        findSeamsDetailed(cgImages: cgImages, cameras: cameras, projection: projection,
+                          scale: scale, objectOwnership: objectOwnership).masks
+    }
+
+    /// `findSeams` plus the region pass's diagnostics.
+    static func findSeamsDetailed(cgImages: [CGImage], cameras: [CVCamera],
+                                  projection: pano_projection_t, scale: Double,
+                                  objectOwnership: ObjectOwnership = .default)
+        -> (masks: [SeamMask?], stats: SeamStats) {
         let n = cgImages.count
         var result = [SeamMask?](repeating: nil, count: n)
-        guard n == cameras.count, n > 1, scale > 0 else { return result }
+        guard n == cameras.count, n > 1, scale > 0 else { return (result, SeamStats()) }
         var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
         defer { buffers.forEach { free($0.ptr) } }
         for cg in cgImages {
-            guard let b = try? Self.topLeftRGBA(from: cg) else { return result }
+            guard let b = try? Self.topLeftRGBA(from: cg) else { return (result, SeamStats()) }
             buffers.append(b)
         }
         var cImages = buffers.map { b in
@@ -329,15 +552,13 @@ enum CVBackend {
                          width: Int32(b.w), height: Int32(b.h),
                          components: 4, bytes_per_component: 1, row_stride: b.stride)
         }
-        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: n)
-        for i in 0..<n {
-            cCams[i].focal = cameras[i].focal; cCams[i].aspect = cameras[i].aspect
-            cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
-            cCams[i].valid = cameras[i].valid ? 1 : 0
-            setRowMajor(&cCams[i].R, cameras[i].R)
-        }
+        var cCams = cCameras(cameras)
         var masks = [pano_seam_mask_t](repeating: pano_seam_mask_t(), count: n)
-        guard pano_cv_find_seams(&cImages, Int32(n), &cCams, projection, scale, &masks) == PANO_OK else { return result }
+        var cOpts = pano_seam_opts_t(no_object_ownership: objectOwnership.rawValue,
+                                     reserved: (0, 0, 0))
+        var cStats = pano_seam_stats_t()
+        guard pano_cv_find_seams_ex(&cImages, Int32(n), &cCams, projection, scale,
+                                    &cOpts, &masks, &cStats) == PANO_OK else { return (result, SeamStats()) }
         defer { pano_cv_free_seam_masks(&masks, Int32(n)) }
         for i in 0..<n {
             guard let p = masks[i].mask, masks[i].width > 0, masks[i].height > 0 else { continue }
@@ -346,21 +567,33 @@ enum CVBackend {
                                  width: Int(masks[i].width), height: Int(masks[i].height),
                                  x: Int(masks[i].x), y: Int(masks[i].y))
         }
-        return result
+        return (result, SeamStats(componentsConsidered: Int(cStats.components_considered),
+                                  componentsOwned: Int(cStats.components_owned),
+                                  pairsDeclined: Int(cStats.pairs_declined)))
     }
 
     /// Seam estimation over caller-provided canvas→source maps (mesh-baked): the only
     /// content disagreement the finder sees is what the maps could NOT align — i.e.
     /// true parallax — so seams route around close objects. Maps and images must be
     /// index-aligned; frames with invalid maps are skipped.
-    static func findSeamsRemap(cgImages: [CGImage], maps: [WarpMap]) -> [SeamMask?] {
+    /// The moving-object region pass defaults ON here (see `ObjectOwnership`).
+    static func findSeamsRemap(cgImages: [CGImage], maps: [WarpMap],
+                               objectOwnership: ObjectOwnership = .default) -> [SeamMask?] {
+        findSeamsRemapDetailed(cgImages: cgImages, maps: maps,
+                               objectOwnership: objectOwnership).masks
+    }
+
+    /// `findSeamsRemap` plus the region pass's diagnostics.
+    static func findSeamsRemapDetailed(cgImages: [CGImage], maps: [WarpMap],
+                                       objectOwnership: ObjectOwnership = .default)
+        -> (masks: [SeamMask?], stats: SeamStats) {
         let n = cgImages.count
         var result = [SeamMask?](repeating: nil, count: n)
-        guard n == maps.count, n > 1 else { return result }
+        guard n == maps.count, n > 1 else { return (result, SeamStats()) }
         var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
         defer { buffers.forEach { free($0.ptr) } }
         for cg in cgImages {
-            guard let b = try? Self.topLeftRGBA(from: cg) else { return result }
+            guard let b = try? Self.topLeftRGBA(from: cg) else { return (result, SeamStats()) }
             buffers.append(b)
         }
         var cImages = buffers.map { b in
@@ -386,7 +619,11 @@ enum CVBackend {
                                        xmap: xb, ymap: yb, valid: 1)
         }
         var cMasks = [pano_seam_mask_t](repeating: pano_seam_mask_t(), count: n)
-        guard pano_cv_find_seams_remap(&cImages, Int32(n), &cMaps, &cMasks) == PANO_OK else { return result }
+        var cOpts = pano_seam_opts_t(no_object_ownership: objectOwnership.rawValue,
+                                     reserved: (0, 0, 0))
+        var cStats = pano_seam_stats_t()
+        guard pano_cv_find_seams_remap_ex(&cImages, Int32(n), &cMaps, &cOpts,
+                                          &cMasks, &cStats) == PANO_OK else { return (result, SeamStats()) }
         defer { pano_cv_free_seam_masks(&cMasks, Int32(n)) }
         for i in 0..<n {
             guard let p = cMasks[i].mask, cMasks[i].width > 0, cMasks[i].height > 0 else { continue }
@@ -395,22 +632,44 @@ enum CVBackend {
                                  width: Int(cMasks[i].width), height: Int(cMasks[i].height),
                                  x: Int(cMasks[i].x), y: Int(cMasks[i].y))
         }
-        return result
+        return (result, SeamStats(componentsConsidered: Int(cStats.components_considered),
+                                  componentsOwned: Int(cStats.components_owned),
+                                  pairsDeclined: Int(cStats.pairs_declined)))
     }
 
-    /// seam. Returns one flat `[Float]` per image (grid*grid*3, RGB row-major), all-1 on
-    /// failure. Apply by sampling the map (bilinear) over the source before warping.
+    /// A small `grid`×`grid` RGB gain map per image, in SOURCE space — matches local
+    /// tone so a single-source (winner-take-all) blend leaves no seam. Returns one
+    /// flat `[Float]` per image (grid*grid*3, RGB row-major), all-1 on failure. Apply
+    /// by sampling the map (bilinear, normalized coords) over the source before warping.
+    ///
+    /// The map is the product of two linear-light terms: the shared radial
+    /// devignetting gain `1/V(r)` and per-block gains solved on the devignetted
+    /// overlaps. Factoring the radial term out first is what kills the periodic
+    /// brightness scallop across a wide pan — every frame is darker at its own edges,
+    /// so the pattern repeats once per frame and a low-order block field can only
+    /// smear it.
     static func exposureGainMaps(cgImages: [CGImage], cameras: [CVCamera],
                                  projection: pano_projection_t, scale: Double,
-                                 grid: Int) -> [[Float]] {
+                                 grid: Int,
+                                 options: ExposureOptions = ExposureOptions()) -> [[Float]] {
+        exposureGainMapsDetailed(cgImages: cgImages, cameras: cameras, projection: projection,
+                                 scale: scale, grid: grid, options: options).maps
+    }
+
+    /// `exposureGainMaps` plus the radial term that was folded into the maps.
+    static func exposureGainMapsDetailed(cgImages: [CGImage], cameras: [CVCamera],
+                                         projection: pano_projection_t, scale: Double,
+                                         grid: Int,
+                                         options: ExposureOptions = ExposureOptions())
+        -> (maps: [[Float]], vignette: Vignette) {
         let n = cgImages.count
         let ident = [Float](repeating: 1, count: grid * grid * 3)
         var result = [[Float]](repeating: ident, count: n)
-        guard n == cameras.count, n > 1, scale > 0, grid >= 2 else { return result }
+        guard n == cameras.count, n > 1, scale > 0, grid >= 2 else { return (result, Vignette()) }
         var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
         defer { buffers.forEach { free($0.ptr) } }
         for cg in cgImages {
-            guard let b = try? Self.topLeftRGBA(from: cg) else { return result }
+            guard let b = try? Self.topLeftRGBA(from: cg) else { return (result, Vignette()) }
             buffers.append(b)
         }
         var cImages = buffers.map { b in
@@ -418,27 +677,39 @@ enum CVBackend {
                          width: Int32(b.w), height: Int32(b.h),
                          components: 4, bytes_per_component: 1, row_stride: b.stride)
         }
-        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: n)
-        for i in 0..<n {
+        var cCams = cCameras(cameras)
+        var flat = [Float](repeating: 1, count: n * grid * grid * 3)
+        var cOpts = options.c
+        var cVig = pano_vignette_t()
+        guard pano_cv_exposure_gain_maps_ex(&cImages, Int32(n), &cCams, projection, scale,
+                                            Int32(grid), Int32(grid), &cOpts,
+                                            &flat, &cVig) == PANO_OK else { return (result, Vignette()) }
+        let per = grid * grid * 3
+        for i in 0..<n { result[i] = Array(flat[i * per ..< (i + 1) * per]) }
+        let vig = Vignette(a1: cVig.a1, a2: cVig.a2, valid: cVig.valid != 0)
+        if ProcessInfo.processInfo.environment["POPPY_DEBUG"] == "1" {
+            let lo = flat.min() ?? 1, hi = flat.max() ?? 1
+            let nontrivial = result.filter { $0.contains { abs($0 - 1) > 1e-4 } }.count
+            print("DEBUG gainMaps: \(nontrivial)/\(n) non-trivial, range [\(String(format: "%.3f", lo)), \(String(format: "%.3f", hi))], vignette valid=\(vig.valid) V(1)=\(String(format: "%.3f", vig.cornerFalloff))")
+        }
+        return (result, vig)
+    }
+
+    // MARK: - Marshalling helpers
+
+    /// Marshal `CVCamera`s into the C struct. k1/k2 travel verbatim — they are in
+    /// normalised coordinates and dropping them silently reintroduces the distortion.
+    private static func cCameras(_ cameras: [CVCamera]) -> [pano_camera_t] {
+        var cCams = [pano_camera_t](repeating: pano_camera_t(), count: cameras.count)
+        for i in 0..<cameras.count {
             cCams[i].focal = cameras[i].focal; cCams[i].aspect = cameras[i].aspect
             cCams[i].ppx = cameras[i].ppx; cCams[i].ppy = cameras[i].ppy
             cCams[i].valid = cameras[i].valid ? 1 : 0
             setRowMajor(&cCams[i].R, cameras[i].R)
+            cCams[i].k1 = cameras[i].k1; cCams[i].k2 = cameras[i].k2
         }
-        var flat = [Float](repeating: 1, count: n * grid * grid * 3)
-        guard pano_cv_exposure_gain_maps(&cImages, Int32(n), &cCams, projection, scale,
-                                         Int32(grid), Int32(grid), &flat) == PANO_OK else { return result }
-        let per = grid * grid * 3
-        for i in 0..<n { result[i] = Array(flat[i * per ..< (i + 1) * per]) }
-        if ProcessInfo.processInfo.environment["POPPY_DEBUG"] == "1" {
-            let lo = flat.min() ?? 1, hi = flat.max() ?? 1
-            let nontrivial = result.filter { $0.contains { abs($0 - 1) > 1e-4 } }.count
-            print("DEBUG gainMaps: \(nontrivial)/\(n) non-trivial, range [\(String(format: "%.3f", lo)), \(String(format: "%.3f", hi))]")
-        }
-        return result
+        return cCams
     }
-
-    // MARK: - Marshalling helpers
 
     private typealias Mat9 = (Double, Double, Double, Double, Double, Double, Double, Double, Double)
 

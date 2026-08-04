@@ -118,8 +118,7 @@ struct MetadataFileTests {
         let url = dir.appendingPathComponent("geo360.heic")
         guard writeFixture(.heic, to: url) else { return }   // no HEIC encoder on this host
 
-        // Mirror Stitcher's order exactly: GPS (re-encode, merges properties)
-        // BEFORE the GPano lossless metadata rewrite.
+        // Mirror Stitcher's order exactly: GPS BEFORE the GPano metadata rewrite.
         PanoExporter.injectGPS(PanoGeoTag(latitude: 37.3349, longitude: -122.009,
                                           altitude: 50, headingDegrees: 217), into: url)
         try PanoExporter.injectGPano(.fullSphere(width: 4096, height: 2048, heading: 217), into: url)
@@ -137,5 +136,152 @@ struct MetadataFileTests {
         #expect((gps[kCGImagePropertyGPSLatitude] as? Double).map { abs($0 - 37.3349) < 0.01 } ?? false)
         #expect((gps[kCGImagePropertyGPSLongitudeRef] as? String) == "W")
         #expect((gps[kCGImagePropertyGPSImgDirection] as? Double).map { abs($0 - 217) < 1 } ?? false)
+    }
+}
+
+/// A geotagged 360 carries BOTH a GPS block and a GPano packet, and that
+/// combination is the fragile one: the export runs GPS first because running it
+/// afterwards used to strip the just-written GPano packet, and nothing pinned it.
+/// Every format the pipeline produces is covered, in both orders — the injections
+/// are now metadata-only on both sides, so neither may clobber the other.
+struct GeoAnd360Tests {
+
+    private func inject(_ url: URL, gpsFirst: Bool) throws {
+        let geo = PanoGeoTag(latitude: 37.3349, longitude: -122.009, altitude: 50, headingDegrees: 217)
+        let meta = GPanoMetadata.fullSphere(width: 4096, height: 2048, heading: 217, pitch: -3, roll: 1.5)
+        if gpsFirst {
+            #expect(PanoExporter.injectGPS(geo, into: url) == .lossless)
+            try PanoExporter.injectGPano(meta, into: url)
+        } else {
+            try PanoExporter.injectGPano(meta, into: url)
+            #expect(PanoExporter.injectGPS(geo, into: url) == .lossless)
+        }
+    }
+
+    @Test("Geotag + equirect GPano coexist, either order",
+          arguments: ExportFormat.allCases, [true, false])
+    func bothSurvive(format: ExportFormat, gpsFirst: Bool) throws {
+        let dir = try ExportFixture.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let before = dir.appendingPathComponent("before.\(format.ext)")
+        let url = dir.appendingPathComponent("geo360.\(format.ext)")
+        guard ExportFixture.write(format, to: before) else { return }
+        try FileManager.default.copyItem(at: before, to: url)
+
+        try inject(url, gpsFirst: gpsFirst)
+        let order = gpsFirst ? "GPS→GPano" : "GPano→GPS"
+
+        // The 360 tag — what makes Photos / visionOS / web viewers treat it as a sphere.
+        let xmp = try #require(ExportFixture.xmp(url), "\(format) \(order): no XMP packet")
+        let parsed = try #require(GPanoParser.parse(xmp: xmp), "\(format) \(order): GPano packet gone")
+        #expect(parsed.projectionType == "equirectangular")
+        #expect(parsed.fullPanoWidthPixels == 4096)
+        #expect(parsed.fullPanoHeightPixels == 2048)
+        #expect(parsed.poseHeadingDegrees == 217)
+        #expect(parsed.posePitchDegrees == -3)
+        #expect(parsed.poseRollDegrees == 1.5)
+
+        // …alongside the geotag.
+        let gps = try #require(ExportFixture.gps(url), "\(format) \(order): geotag gone")
+        #expect((gps[kCGImagePropertyGPSLatitude] as? Double).map { abs($0 - 37.3349) < 0.001 } ?? false)
+        #expect((gps[kCGImagePropertyGPSLongitudeRef] as? String) == "W")
+        #expect((gps[kCGImagePropertyGPSImgDirection] as? Double).map { abs($0 - 217) < 0.02 } ?? false)
+
+        // …and neither pass touched a pixel.
+        #expect(ExportFixture.maxPixelDelta(before, url) == 0,
+                "\(format) \(order): metadata injection altered the image")
+    }
+}
+
+/// The hand-rolled EXIF/PNG writers behind the PNG geotag path, checked directly
+/// rather than only through ImageIO's read-back.
+struct ExifGPSTests {
+
+    @Test("The EXIF block is a well-formed little-endian TIFF with a GPS IFD")
+    func tiffBlockShape() throws {
+        let data = ExifGPS(latitude: 37.3349, longitude: -122.009,
+                           altitude: 50, headingDegrees: 217).tiffBlock()
+        #expect(Array(data.prefix(4)) == [0x49, 0x49, 0x2A, 0x00])          // "II", 42
+        func u16(_ o: Int) -> Int { Int(data[o]) | Int(data[o + 1]) << 8 }
+        func u32(_ o: Int) -> Int { (0..<4).reduce(0) { $0 | Int(data[o + $1]) << (8 * $1) } }
+        #expect(u32(4) == 8)                                                 // IFD0 offset
+        #expect(u16(8) == 1)                                                 // one entry…
+        #expect(u16(10) == 0x8825)                                           // …the GPS IFD pointer
+        let gpsIFD = u32(18)
+        #expect(gpsIFD == 26)
+        let count = u16(gpsIFD)
+        #expect(count == 9)                                                  // version, lat×2, lon×2, alt×2, dir×2
+        var tags: [Int] = []
+        for i in 0..<count { tags.append(u16(gpsIFD + 2 + i * 12)) }
+        #expect(tags == tags.sorted(), "EXIF requires tag-ascending entries")
+        #expect(tags == [0, 1, 2, 3, 4, 5, 6, 16, 17])
+        // Every out-of-line value offset must land inside the block.
+        #expect(u32(gpsIFD + 2 + 12 * count) == 0)                           // no next IFD
+    }
+
+    @Test("Omitted fields are omitted, not defaulted")
+    func optionalFields() {
+        let data = ExifGPS(latitude: 1, longitude: 2).tiffBlock()
+        let gpsIFD = 26
+        #expect(Int(data[gpsIFD]) | Int(data[gpsIFD + 1]) << 8 == 5)         // version + lat/lon refs & values
+    }
+
+    @Test("PNG chunk splice keeps every other chunk byte-identical")
+    func pngSplicePreservesChunks() throws {
+        let dir = try ExportFixture.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let before = dir.appendingPathComponent("b.png"), after = dir.appendingPathComponent("a.png")
+        #expect(ExportFixture.write(.png16, to: before))
+        try FileManager.default.copyItem(at: before, to: after)
+
+        let exif = ExifGPS(latitude: 37.3349, longitude: -122.009, altitude: 50, headingDegrees: 217)
+        #expect(try PNGMetadataWriter.insert(exif: exif.tiffBlock(), xmpIfAbsent: exif.xmpPacket(), into: after))
+
+        let originalIDAT = try Self.chunks(before).filter { $0.type == "IDAT" }
+        let rewrittenIDAT = try Self.chunks(after).filter { $0.type == "IDAT" }
+        #expect(!originalIDAT.isEmpty)
+        #expect(originalIDAT == rewrittenIDAT, "compressed image data was rewritten")
+
+        let types = try Self.chunks(after).map(\.type)
+        #expect(types.first == "IHDR")
+        #expect(types.contains("eXIf"))
+        #expect(types.contains("iTXt"))
+        #expect(types.last == "IEND")
+
+        // Re-running replaces the eXIf rather than accumulating chunks, and leaves the
+        // existing XMP (which by then may hold the GPano packet) alone.
+        #expect(try PNGMetadataWriter.insert(exif: exif.tiffBlock(), xmpIfAbsent: exif.xmpPacket(), into: after))
+        let again = try Self.chunks(after).map(\.type)
+        #expect(again.filter { $0 == "eXIf" }.count == 1)
+        #expect(again.filter { $0 == "iTXt" }.count == 1)
+    }
+
+    @Test("A non-PNG file is rejected rather than corrupted")
+    func rejectsNonPNG() throws {
+        let dir = try ExportFixture.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("not.png")
+        try Data("this is not a PNG".utf8).write(to: url)
+        #expect(throws: PNGMetadataWriter.WriteError.self) {
+            try PNGMetadataWriter.insert(exif: ExifGPS(latitude: 1, longitude: 2).tiffBlock(),
+                                         xmpIfAbsent: nil, into: url)
+        }
+        #expect(try Data(contentsOf: url) == Data("this is not a PNG".utf8))
+    }
+
+    private struct Chunk: Equatable { let type: String; let data: Data }
+
+    private static func chunks(_ url: URL) throws -> [Chunk] {
+        let bytes = try Data(contentsOf: url)
+        var out: [Chunk] = []
+        var i = 8
+        while i + 8 <= bytes.count {
+            let length = (0..<4).reduce(0) { $0 << 8 | Int(bytes[i + $1]) }
+            let type = String(decoding: bytes[(i + 4)..<(i + 8)], as: UTF8.self)
+            out.append(Chunk(type: type, data: bytes[(i + 8)..<min(bytes.count, i + 8 + length)]))
+            i += 12 + length
+            if type == "IEND" { break }
+        }
+        return out
     }
 }

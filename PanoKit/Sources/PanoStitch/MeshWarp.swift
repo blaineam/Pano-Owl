@@ -86,6 +86,34 @@ enum MeshWarp {
     /// correspondence bend geometry visibly.
     static let maxDisplacement: Float = 96
 
+    /// One frame's half of a correspondence's residual, expressed in that frame's
+    /// SOURCE pixels — `nil` when the correspondence is un-alignable and the mesh
+    /// therefore ignores it (non-finite projection, degenerate Jacobian, or a
+    /// displacement past `maxDisplacement`).
+    ///
+    /// This is the mesh's admissibility test, factored out so that the quality
+    /// residual reported to the user is measured over exactly the correspondences
+    /// the warp was allowed to act on. Without that agreement the reported number
+    /// mixes "the seam shears by N px" with "this match is wrong / this content is
+    /// un-alignable and the seam finder single-sources it" — and a handful of the
+    /// latter (spurious inliers between frames that barely overlap are routine)
+    /// drags a p90 into the hundreds while every pixel on screen is fine.
+    /// Gross misalignment is not thereby hidden: `PanoQuality.overlapAgreement` and
+    /// `ghostEnergy` measure it densely, cannot be filtered by construction, and
+    /// grade independently.
+    @inline(__always)
+    static func halfDisplacement(residual: SIMD2<Float>,
+                                 Jx: SIMD2<Float>, Jy: SIMD2<Float>) -> SIMD2<Float>? {
+        guard residual.x.isFinite, residual.y.isFinite else { return nil }
+        let det = Jx.x * Jy.y - Jy.x * Jx.y
+        guard abs(det) > 1e-9 else { return nil }
+        let hv = residual * 0.5
+        let d = SIMD2((Jy.y * hv.x - Jy.x * hv.y) / det,
+                      (-Jx.y * hv.x + Jx.x * hv.y) / det)
+        guard d.x.isFinite, d.y.isFinite, simd_length(d) <= Self.maxDisplacement else { return nil }
+        return d
+    }
+
     /// Build per-frame meshes from canvas-space residuals.
     ///
     /// - matches: correspondences in SUBSET indices at REGISTRATION scale
@@ -108,17 +136,12 @@ enum MeshWarp {
             let ciy = projected[k * 4 + 2]     // + fdStep in source y
             let cj  = projected[k * 4 + 3]     // frame j's matching point
             let residual = cj - ci
-            guard residual.x.isFinite, residual.y.isFinite else { continue }
             // Local Jacobian ∂canvas/∂src for frame i (columns from finite diffs).
-            let Jx = (cix - ci) / fdStep, Jy = (ciy - ci) / fdStep
-            let det = Jx.x * Jy.y - Jy.x * Jx.y
-            guard abs(det) > 1e-9 else { continue }
             // Invert: d_src = J⁻¹ · (residual/2). Each frame moves halfway. The
             // Jacobian was measured in FULL-res source px, so dSrc already is too.
-            let hv = residual * 0.5
-            let dSrc = SIMD2((Jy.y * hv.x - Jy.x * hv.y) / det,
-                             (-Jx.y * hv.x + Jx.x * hv.y) / det)
-            guard simd_length(dSrc) <= Self.maxDisplacement else { continue }
+            guard let dSrc = Self.halfDisplacement(residual: residual,
+                                                   Jx: (cix - ci) / fdStep,
+                                                   Jy: (ciy - ci) / fdStep) else { continue }
             let siFull = m.si * fScale, sjFull = m.sj * fScale
             if m.i < frameCount { constraints[m.i].append(Constraint(s: siFull, d: dSrc)) }
             // Frame j takes the opposite half. Its Jacobian differs from i's, but

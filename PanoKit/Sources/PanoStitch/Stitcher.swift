@@ -5,6 +5,7 @@ import ImageIO
 @preconcurrency import Metal
 import PanoTypes
 import PanoMetal
+import PanoQuality
 import CVBridge
 #if canImport(os)
 import os
@@ -81,6 +82,57 @@ public struct Stitcher: Sendable {
     /// DpSeamFinder fast (~seconds) while giving legs/chair edges enough pixels to
     /// route around.
     static let seamCanvasLongSide = 1600
+
+    /// Canvas long side (px) at which reference-free quality is measured.
+    /// Deliberately IDENTICAL to `seamCanvasLongSide` so scoring can consume the
+    /// seam pass's mesh-baked warp maps and ownership masks verbatim — no second
+    /// warp, no full-resolution pass, and `maskToMapScale` is exactly 1.
+    static var qualityCanvasLongSide: Int { seamCanvasLongSide }
+
+    /// Fraction of mesh correspondences withheld from the mesh fit, whose residual
+    /// is the honest (unbiased) alignment number reported to the user. The mesh is
+    /// FITTED to the other correspondences, so a residual measured at fitted points
+    /// is optimistic by construction. Lowered automatically (never silently — see
+    /// `heldOutPartition`) when a sparse set cannot spare the points.
+    public var heldOutFraction: Double = 0.2
+
+    /// Search registration for a single shared radial k1 when no frame supplies a
+    /// measured lens profile. Safe to leave on only because `composeProjection`'s
+    /// full-resolution camera rescale now carries k1/k2 through verbatim; dropping
+    /// them would reintroduce the distortion at full res.
+    public var estimateDistortion: Bool = true
+
+    /// What the reference-free scoring pass cost in memory, recorded by whichever
+    /// compose path ran. Instrumentation, not policy: `PanoOwlTests/MemoryBudgetTests`
+    /// measures the whole-pipeline peak but lives in the app target, so this is how a
+    /// package test can see the scoring pass's own contribution to it (and prove the
+    /// buffers are released before the compose starts, which is what keeps the two
+    /// peaks from stacking).
+    struct QualityCost: Sendable {
+        /// Peak footprint above the pre-scoring baseline, in bytes.
+        var transientBytes = 0
+        /// Footprint still above the baseline once scoring has released everything.
+        var retainedBytes = 0
+        /// Frames scored, and the luma bytes ONE frame occupies — the term that used
+        /// to be multiplied by the frame count and held for the whole pass.
+        var frameCount = 0
+        var bytesPerFrameLuma = 0
+    }
+    /// Last stitch's scoring cost. Written once per compose; read by the package
+    /// memory test. Not thread-safe by design — one stitch at a time.
+    nonisolated(unsafe) static var lastQualityCost = QualityCost()
+
+    /// Measured (ungraded) quality signals produced by a compose path. `run`
+    /// completes these with the frame counts / projections and calls
+    /// `PanoQuality.grade`.
+    struct QualityPartial {
+        var residual = PanoQuality.ResidualReport()
+        var overlap = PanoQuality.OverlapReport()
+        var seam = PanoQuality.SeamReport()
+        var coverage: Double = 1
+        /// Wall-clock spent measuring, in milliseconds (diagnostics only).
+        var elapsedMs: Double = 0
+    }
 
     /// Registration resolution cap (longest side, px). Small + bounded — only
     /// used for feature matching, never for the output pixels. Kept modest because
@@ -209,7 +261,16 @@ public struct Stitcher: Sendable {
                                              model: CVBackend.cameraModel(for: request.options.geometry),
                                              matchConf: request.options.matchConfidence,
                                              directions: request.sourceDirections,
-                                             focalPriorPx: Self.exifFocalPriorPx(urls: urls, regCGs: regCGs))
+                                             focalPriorPx: Self.exifFocalPriorPx(urls: urls, regCGs: regCGs),
+                                             // Capture-time camera state (rotations, focal, lens profile,
+                                             // gravity). Pixel-valued fields are expressed in the frame's
+                                             // `referenceSize` and rescaled to the registration image inside
+                                             // `register`; k1/k2 are normalised and deliberately are not.
+                                             sourceCameras: request.sourceCameras,
+                                             // Detector/wave strategy stay on `.auto` — the two-stage
+                                             // detector and the plausibility-based leveller pick better
+                                             // than a fixed choice here could.
+                                             estimateDistortion: estimateDistortion)
             // Capture directions are corroboration only (see pano_cv_register): they
             // reinforce sparse feature edges during rescue but NEVER place a frame on
             // their own — a frame with no usable feature support stays out rather
@@ -218,7 +279,23 @@ public struct Stitcher: Sendable {
         }
         let usedIdx = (0..<regCGs.count).filter { validMask[$0] }
         guard !usedIdx.isEmpty else { throw PanoError.needMoreImages }
+        // A stitch that placed exactly ONE of several supplied frames is not a
+        // panorama — it is a single-frame passthrough handed over with a Save
+        // button, which is precisely the "ship something broken rather than
+        // refuse" behaviour driving refunds. Refuse instead.
+        //
+        // The two legitimate one-frame paths are untouched: `regCGs.count == 1`
+        // is the deliberate single-image passthrough (registration is skipped
+        // entirely above), and multi-panorama grouping never routes a lone frame
+        // here at all (`guard idxs.count >= 2` skips it before recursing).
+        guard regCGs.count == 1 || usedIdx.count >= 2 else {
+            Self.diag("STAGE register-done: placed \(usedIdx.count)/\(regCGs.count) frames → needMoreImages (a single placed frame is not a panorama)")
+            throw PanoError.needMoreImages
+        }
         Self.diag("STAGE register-done: used=\(usedIdx.count)/\(regCGs.count) hasCamGeo=\(registration?.hasCameraGeometry ?? false) dirs=\(request.sourceDirections != nil) fp=\(Self.footprintBytes() / 1_048_576)MB")
+        if let reg = registration {
+            Self.diag("STAGE register-detail: detector=\(reg.detectorUsed) wave=\(reg.waveModeUsed) k1=\(String(format: "%.5f", reg.estimatedK1)) residualPx=\(String(format: "%.2f", reg.residualPx)) pinholeResidualPx=\(String(format: "%.2f", reg.residualPxPinhole))")
+        }
         try Task.checkCancellation()   // abort cleanly between registration and warp
         if ProcessInfo.processInfo.environment["POPPY_DEBUG"] == "1", let reg = registration {
             let ang = Self.maxViewAngle(usedIdx.map { reg.cameras[$0] }) * 180 / .pi
@@ -287,17 +364,22 @@ public struct Stitcher: Sendable {
                            || request.options.projection == .cylindrical
 
         // Planar mosaic: the chained pairwise homographies (cam.H) accumulate drift and
-        // ghost. When we have bundle-adjusted camera geometry, rebuild each frame's
-        // homography to a CENTRAL reference frame straight from the (drift-free, wave-
-        // corrected) rotations — a flat rectilinear pano that aligns as well as the
-        // spherical path, just projected onto a plane instead of a sphere. Falls back to
-        // the chained homographies for affine/scanner captures with no camera geometry.
+        // ghost. When the solve produced absolute per-frame transforms, rebuild each
+        // frame's homography straight from those (drift-free, wave-corrected) — a flat
+        // rectilinear pano that aligns as well as the spherical path, just projected
+        // onto a plane instead of a sphere. Falls back to the chained homographies when
+        // the solve produced nothing usable.
+        //
+        // `affine:` is not optional: the affine estimator's transforms run
+        // reference→image and are not orthonormal, so the rotational formula reads
+        // them backwards (see absoluteHomographies).
         var planarHomographies = homographies
-        if let reg = registration, reg.hasCameraGeometry {
-            planarHomographies = Self.absoluteHomographies(cameras: reg.cameras, valid: validMask)
+        if let reg = registration, reg.hasAbsoluteTransforms {
+            planarHomographies = Self.absoluteHomographies(cameras: reg.cameras, valid: validMask,
+                                                           affine: reg.isAffine)
         }
-        let outURL = request.outputDirectory.appendingPathComponent(
-            "Panorama-\(Int(Date().timeIntervalSince1970)).\(request.options.bitDepth == .sixteen ? "png" : "heic")")
+        let outURL = Self.uniqueOutputURL(in: request.outputDirectory,
+                                          ext: request.options.bitDepth == .sixteen ? "png" : "heic")
 
         var sphere: PanoExporter.SphereInfo?
         var canvasW = 0, canvasH = 0
@@ -354,7 +436,7 @@ public struct Stitcher: Sendable {
             let ok = layers.allSatisfy { $0.count == request.images.count }
             return ok && layers.count >= 2 ? layers.map { layer in usedIdx.map { layer[$0] } } : nil
         }
-        var projResult: (w: Int, h: Int, sphere: PanoExporter.SphereInfo?)?
+        var projResult: (w: Int, h: Int, sphere: PanoExporter.SphereInfo?, quality: QualityPartial)?
         if wantsProjection, let reg = registration, reg.hasCameraGeometry {
             do {
                 projResult = try composeProjection(ingest: ingest, compositor: &compositor,
@@ -385,8 +467,9 @@ public struct Stitcher: Sendable {
             }
         }
         var actualProjection: PanoProjection = request.options.projection
+        var qp = QualityPartial()
         if let r = projResult {
-            canvasW = r.w; canvasH = r.h; sphere = r.sphere
+            canvasW = r.w; canvasH = r.h; sphere = r.sphere; qp = r.quality
         } else {
             // The planar fallback (no camera geometry, or the projection compose
             // failed) produces a flat mosaic — report it as such so consumers (the
@@ -398,8 +481,9 @@ public struct Stitcher: Sendable {
                                       homographies: usedIdx.map { planarHomographies[$0] },
                                       fullSizes: fullSizes, fScales: fScales,
                                       deghost: request.options.deghost, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
-                                      bitDepth: request.options.bitDepth, texBudget: budget, outURL: outURL, report: report)
-            canvasW = r.w; canvasH = r.h
+                                      bitDepth: request.options.bitDepth, texBudget: budget, outURL: outURL, report: report,
+                                      regCGs: usedIdx.map { regCGs[$0] })
+            canvasW = r.w; canvasH = r.h; qp = r.quality
         }
 
         guard canvasW > 0, canvasH > 0 else { throw PanoError.needMoreImages }
@@ -407,13 +491,17 @@ public struct Stitcher: Sendable {
         // to encode in RAM; otherwise it wrote PNG/HEIC to outURL. Use whichever exists.
         let tiffURL = outURL.deletingPathExtension().appendingPathExtension("tiff")
         let finalURL = FileManager.default.fileExists(atPath: tiffURL.path) ? tiffURL : outURL
-        // Metadata injection rewrites via CGImageSource/Destination, which would re-realize the
-        // whole image — skip it for the gigapixel TIFF path (it would defeat the streaming).
+        // Skip metadata injection for the gigapixel TIFF path: even a metadata-only
+        // rewrite goes through CGImageSource/Destination, which would re-realize the
+        // whole image and defeat the streaming encoder. That path carries its GPano
+        // XMP as a TIFF tag written inline instead.
         if finalURL == outURL {
-            // GPS first: it re-encodes via ImageIO, and running it AFTER the XMP pass
-            // used to strip the just-written GPano packet — the export lost its 360
-            // tag whenever a geotag was present. injectGPano is a lossless
-            // metadata-only rewrite (CopyImageSource + merge), so it goes last.
+            // GPS first, then GPano. Both are lossless metadata-only rewrites now, so
+            // neither strips the other and the tests pin BOTH orders — but GPS stays
+            // first because that is the order that was debugged. It did not used to be
+            // lossless: injectGPS re-encoded through ImageIO, which cost a second lossy
+            // HEIC generation on every geotagged panorama (measured 46.4 dB PSNR against
+            // the pre-injection pixels) plus a canvas-proportional memory peak.
             if !request.geoTag.isEmpty { PanoExporter.injectGPS(request.geoTag, into: outURL) }
             if let sphere {
                 try? PanoExporter.injectEquirectGPano(into: outURL, width: canvasW, height: canvasH,
@@ -421,10 +509,32 @@ public struct Stitcher: Sendable {
             }
         }
 
+        // Verdict. Every measured field comes from intermediates the pipeline already
+        // built (seam-scale warp maps, ownership masks, registration-scale frames,
+        // footprints) — `grade` turns them into the user-facing grade + warnings.
+        // `nil` is reserved for the single-image passthrough, where there is no
+        // alignment to measure and "unknown" is the honest answer.
+        let quality: StitchQuality? = regCGs.count == 1 ? nil : PanoQuality.grade(
+            StitchQuality(residualP50: qp.residual.p50,
+                          residualP90: qp.residual.p90,
+                          residualMax: qp.residual.max,
+                          residualSampleCount: qp.residual.count,
+                          overlapAgreementP10: qp.overlap.agreementP10,
+                          overlapAgreementMedian: qp.overlap.agreementMedian,
+                          ghostEnergy: qp.overlap.ghostEnergy,
+                          seamStepP95: qp.seam.stepP95,
+                          framesUsed: usedIdx.count, framesSupplied: regCGs.count,
+                          coverage: qp.coverage,
+                          projectionRequested: request.options.projection,
+                          projectionActual: actualProjection))
+        if let q = quality {
+            Self.diag("STAGE quality: grade=\(q.grade.rawValue) heldOutResidual[p50=\(String(format: "%.1f", q.residualP50)) p90=\(String(format: "%.1f", q.residualP90)) max=\(String(format: "%.1f", q.residualMax)) n=\(q.residualSampleCount)] agreement[p10=\(String(format: "%.3f", q.overlapAgreementP10)) med=\(String(format: "%.3f", q.overlapAgreementMedian)) pairs=\(qp.overlap.pairCount)] ghost=\(String(format: "%.3f", q.ghostEnergy)) seamStepP95=\(String(format: "%.2f", q.seamStepP95)) coverage=\(String(format: "%.3f", q.coverage)) frames=\(q.framesUsed)/\(q.framesSupplied) proj=\(q.projectionRequested)→\(q.projectionActual) warnings=\(q.warnings.count) scoringMs=\(String(format: "%.1f", qp.elapsedMs))")
+        }
+
         report(.export, 1.0, "Done")
         return [PanoResult(outputURL: finalURL, pixelWidth: canvasW, pixelHeight: canvasH,
                            bitDepth: request.options.bitDepth, projection: actualProjection,
-                           sourceImageIndices: usedIdx)]
+                           sourceImageIndices: usedIdx, quality: quality)]
     }
 
     /// Exposure-fuse a set of brackets (same scene) into one well-exposed image.
@@ -469,7 +579,8 @@ public struct Stitcher: Sendable {
                                urls: [URL], homographies: [simd_float3x3], fullSizes: [(w: Int, h: Int)],
                                fScales: [Double], deghost: Bool, gains: [SIMD3<Float>],
                                gainMaps: [[Float]], gainGrid: Int, bitDepth: BitDepth, texBudget: Int, outURL: URL,
-                               report: (StitchProgress.Stage, Double, String?) -> Void) throws -> (w: Int, h: Int) {
+                               report: (StitchProgress.Stage, Double, String?) -> Void,
+                               regCGs: [CGImage] = []) throws -> (w: Int, h: Int, quality: QualityPartial) {
         let exponent: Float = deghost ? 6 : 1
         let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
         let fRef = fScales.first ?? 1
@@ -500,6 +611,42 @@ public struct Stitcher: Sendable {
                                         feather: feather, weightExponent: exponent, hInv: fullH[i].inverse,
                                         canvasRefOrigin: SIMD2(Int32(minX), Int32(minY)))
         }
+        // Quality: measured BEFORE the (long) compose so a cancellation mid-compose
+        // costs nothing extra, and from the same geometry the compose is about to use.
+        // The planar path has no cameras and no seam masks, so the metrics available
+        // here are the dense photometric ones (which are exactly the unbiased ones)
+        // plus coverage. Deliberately NO residual: the only correspondences are the
+        // ones the homographies were fitted to, and there is no way to refit them
+        // without those points — reporting a subset of a fitted residual would be
+        // precisely the optimistic number this work exists to remove, so the field
+        // stays at count 0 ("no honest residual available") and `grade` ignores it.
+        var quality = QualityPartial()
+        let qT0 = Date()
+        let qFP0 = Self.footprintBytes()
+        var qFPPeak = qFP0
+        var qBytesPerFrame = 0
+        quality.coverage = PanoQuality.coverage(footprints: rects, canvasW: canvasW, canvasH: canvasH)
+        if regCGs.count == urls.count {
+            let maps = Self.planarQualityMaps(fullH: fullH, rects: rects, regCGs: regCGs,
+                                              fScales: fScales, minX: minX, minY: minY,
+                                              canvasW: canvasW, canvasH: canvasH,
+                                              longSide: Self.qualityCanvasLongSide)
+            // Exposure-compensated and (past `qualityLumaBudgetBytes`) rebuilt per pair
+            // rather than held — same contract as the projection path above.
+            let luma = Self.qualityLumaProvider(regCGs: regCGs, gains: gains,
+                                                gainMaps: gainMaps, gainGrid: gainGrid)
+            qBytesPerFrame = luma.bytesPerFrame
+            quality.overlap = PanoQuality.overlapAgreement(maps: maps, imageCount: regCGs.count,
+                                                           image: luma.provider)
+            qFPPeak = Swift.max(qFPPeak, Self.footprintBytes())
+        }
+        quality.elapsedMs = Date().timeIntervalSince(qT0) * 1000
+        Self.lastQualityCost = QualityCost(transientBytes: Swift.max(0, qFPPeak - qFP0),
+                                           retainedBytes: Swift.max(0, Self.footprintBytes() - qFP0),
+                                           frameCount: regCGs.count,
+                                           bytesPerFrameLuma: qBytesPerFrame)
+        Self.diag("STAGE quality-planar: agreementP10=\(String(format: "%.3f", quality.overlap.agreementP10)) ghost=\(String(format: "%.3f", quality.overlap.ghostEnergy)) pairs=\(quality.overlap.pairCount) coverage=\(String(format: "%.3f", quality.coverage)) in \(String(format: "%.1f", quality.elapsedMs))ms")
+
         let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
                                           gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
@@ -507,7 +654,474 @@ public struct Stitcher: Sendable {
                                               textureBudget: texBudget, mapBudget: 0, multiBand: multiBand, deghost: deghost, loadSource: loadSource,
                                               loadMap: nil, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
                                               to: outURL)
-        return (canvasW, canvasH)
+        return (canvasW, canvasH, quality)
+    }
+
+    // MARK: - Quality measurement helpers
+
+    /// Registration-scale luminance (0…255) of a frame, in the same top-left-origin
+    /// buffer convention the warp maps' source coordinates address.
+    ///
+    /// ROW ORDER IS LOAD-BEARING. `CVBackend.topLeftRGBA` — the buffer registration
+    /// measures its correspondences in, and therefore the buffer the warp maps' source
+    /// coordinates address — and `ImageIngest.decodeRGBA8` (the compositor's documented
+    /// single source of truth for source pixels) both flip the CGContext before
+    /// drawing. A plain `ctx.draw` produces the vertical MIRROR of that, so every
+    /// quality sample reads the wrong row. It fails in a way that looks
+    /// content-dependent rather than broken: a vertical flip commutes with an
+    /// x-translation, so horizontally-panned pairs still scored ~0.88 while any pair
+    /// separated vertically went negative. Measured against registration's own inlier
+    /// correspondences (ground truth independent of the warp maps), the same 14 real
+    /// frames correlate 0.4822 as drawn without the flip and 0.9539 with it; whole-
+    /// panorama `agreementP10` moves −0.338 → +0.767.
+    ///
+    /// EXPOSURE. The compose multiplies every source by the per-block gain map (or the
+    /// scalar per-frame gain) the pipeline solved before it writes a pixel, so scoring
+    /// raw luma measures banding the user never sees — on the real Kitchen set the raw
+    /// per-frame mean luma spans 117.3…164.9, a 48-luma auto-exposure swing that
+    /// compensation removes. Pass the same `gains`/`gainMaps`/`gainGrid` the source
+    /// loader gets and the returned luma is the luma the panorama will actually carry.
+    /// Compensation is applied exactly as `applyGainMap`/`applyGain` apply it — in
+    /// LINEAR light, re-encoded and rounded to the 8-bit store — because that round
+    /// trip is not a no-op at the magnitudes involved.
+    ///
+    /// - Parameters:
+    ///   - gain: scalar per-channel radiance gain, or `nil` for none.
+    ///   - gainMap: `grid`×`grid`×3 spatial gain map (takes precedence over `gain`,
+    ///     mirroring `applyExposure`'s map-else-scalar routing), or `nil` for none.
+    ///   - gainGrid: side of `gainMap`'s square grid.
+    static func lumaImage(_ cg: CGImage,
+                          gain: SIMD3<Float>? = nil,
+                          gainMap: [Float]? = nil,
+                          gainGrid: Int = 0) -> PanoQuality.FrameImage {
+        let w = cg.width, h = cg.height
+        guard w > 1, h > 1 else { return PanoQuality.FrameImage(luma: [], width: 0, height: 0) }
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        rgba.withUnsafeMutableBytes { buf in
+            guard let base = buf.baseAddress,
+                  let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        let n = w * h
+        var luma = [Float](repeating: 0, count: n)
+        // Which compensation applies — map first, then scalar, then none. Same routing
+        // (and same all-ones short-circuit) as `applyExposure`, so a frame whose map
+        // could not be estimated is scored raw here exactly as it is composed raw.
+        var map: [Float]?
+        if let m = gainMap, gainGrid > 0, m.count >= gainGrid * gainGrid * 3,
+           m.prefix(gainGrid * gainGrid * 3).contains(where: { abs($0 - 1) > 1e-4 }) {
+            map = m
+        }
+        var scalar: SIMD3<Float>?
+        if map == nil, let g = gain, g != SIMD3<Float>(1, 1, 1) { scalar = g }
+
+        rgba.withUnsafeBufferPointer { rp in
+            guard let src = rp.baseAddress else { return }
+            luma.withUnsafeMutableBufferPointer { lp in
+                guard let dst = lp.baseAddress else { return }
+                if map == nil && scalar == nil {
+                    Self.lumaPlain(src, dst, n)
+                } else {
+                    Self.lumaCompensated(src, dst, w: w, h: h, map: map, scalar: scalar, grid: gainGrid)
+                }
+            }
+        }
+        return PanoQuality.FrameImage(luma: luma, width: w, height: h)
+    }
+
+    /// Pixels per pass of the two luma kernels below. The staging buffers are the
+    /// scoring pass's largest transient, and the previous whole-image staging array
+    /// was `4 × width × height` FLOATS — four times the size of the result it
+    /// produced, and live simultaneously with every already-computed frame's luma.
+    /// A fixed window gives vDSP identical (elementwise, therefore bit-identical)
+    /// work for ~1 MB regardless of frame size.
+    private static let lumaChunkPixels = 65_536
+
+    /// Rec.601 luma, no compensation. vDSP rather than a scalar loop: the scalar
+    /// version measured ~140 ms per 1.5 MP frame in a debug build — enough to
+    /// dominate the whole scoring pass.
+    private static func lumaPlain(_ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<Float>, _ n: Int) {
+        var f = [Float](repeating: 0, count: lumaChunkPixels * 4)
+        var start = 0
+        while start < n {
+            let count = Swift.min(lumaChunkPixels, n - start)
+            f.withUnsafeMutableBufferPointer { fp in
+                let fb = fp.baseAddress!
+                vDSP_vfltu8(src + start * 4, 1, fb, 1, vDSP_Length(count * 4))
+                let out = dst + start
+                var c: Float = 0.299
+                vDSP_vsmul(fb, 4, &c, out, 1, vDSP_Length(count))
+                c = 0.587
+                vDSP_vsma(fb + 1, 4, &c, out, 1, out, 1, vDSP_Length(count))
+                c = 0.114
+                vDSP_vsma(fb + 2, 4, &c, out, 1, out, 1, vDSP_Length(count))
+            }
+            start += count
+        }
+    }
+
+    /// sRGB → linear for all 256 byte values. The forward transfer only ever sees a
+    /// byte, so it is a table rather than a `powf`; only the inverse needs real work.
+    private static let srgbToLinear256: [Float] = (0..<256).map { CPUCompute.srgbToLinear(Float($0) / 255) }
+
+    /// Rec.601 luma of the EXPOSURE-COMPENSATED frame: linearize, apply the gain,
+    /// re-encode to sRGB and round to the 8-bit store — the sequence
+    /// `CPUCompute.applyGainMap` / `applyGain` perform on the pixels the compositor
+    /// warps — then combine into luma.
+    ///
+    /// Done as three `powf`s per pixel this costs ~475 ms per 0.8 MP frame in a debug
+    /// build, which is more than every metric in the pass put together. Instead the
+    /// whole chain (linearize → gain → re-encode → quantize → luma weight) is
+    /// precomputed as a byte-indexed table, because a channel only ever has 256
+    /// possible input values:
+    ///
+    ///  * SCALAR gain: three 256-entry tables, and the result is EXACT — `luma =
+    ///    Tr[r] + Tg[g] + Tb[b]`, two adds per pixel.
+    ///  * GAIN MAP: one such table triple per grid CELL, bilinearly blended per pixel
+    ///    using the same normalized/clamped weights `applyGainMap` uses. Blending the
+    ///    table outputs rather than the gains is not algebraically identical to
+    ///    blending the gains first, but the transfer is smooth and neighbouring cells
+    ///    differ by well under a percent, so the discrepancy is ~1e-5 luma — orders of
+    ///    magnitude below the quantization already in the 8-bit source.
+    ///
+    /// The tables are built with one batched vForce call rather than 200k scalar
+    /// `powf`s, so building them is cheaper than a single row of the naive loop.
+    private static func lumaCompensated(_ src: UnsafePointer<UInt8>, _ dst: UnsafeMutablePointer<Float>,
+                                        w: Int, h: Int, map: [Float]?, scalar: SIMD3<Float>?, grid: Int) {
+        let n = w * h
+        let cells = map == nil ? 1 : grid * grid
+        // table[(cell * 3 + channel) * 256 + byte] = that channel's WEIGHTED
+        // contribution to the compensated luma.
+        var table = [Float](repeating: 0, count: cells * 3 * 256)
+        let lumaWeight: [Float] = [0.299, 0.587, 0.114]
+        srgbToLinear256.withUnsafeBufferPointer { lp in
+            let lut = lp.baseAddress!
+            table.withUnsafeMutableBufferPointer { tp in
+                let t = tp.baseAddress!
+                // Stage 1: linear radiance × gain, straight into the table's slots.
+                if let m = map {
+                    m.withUnsafeBufferPointer { gp in
+                        guard let g = gp.baseAddress else { return }
+                        for c in 0..<cells {
+                            for ch in 0..<3 {
+                                let gain = g[c * 3 + ch]
+                                let base = (c * 3 + ch) * 256
+                                for v in 0..<256 { t[base + v] = lut[v] * gain }
+                            }
+                        }
+                    }
+                } else {
+                    let g = scalar ?? SIMD3<Float>(1, 1, 1)
+                    for ch in 0..<3 {
+                        let gain = g[ch], base = ch * 256
+                        for v in 0..<256 { t[base + v] = lut[v] * gain }
+                    }
+                }
+                // Stage 2: the inverse transfer, batched.
+                var enc = [Float](repeating: 0, count: cells * 3 * 256)
+                var exponent: Float = 1 / 2.4
+                var count = Int32(cells * 3 * 256)
+                enc.withUnsafeMutableBufferPointer { ep in
+                    let e = ep.baseAddress!
+                    vvpowsf(e, &exponent, t, &count)
+                    for ch in 0..<3 {
+                        let wgt = lumaWeight[ch]
+                        for c in 0..<cells {
+                            let base = (c * 3 + ch) * 256
+                            for v in 0..<256 {
+                                let x = t[base + v]
+                                let s = x <= 0.0031308 ? x * 12.92 : 1.055 * e[base + v] - 0.055
+                                t[base + v] = wgt * (Swift.min(Swift.max(s, 0), 1) * 255).rounded()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        table.withUnsafeBufferPointer { tp in
+            let t = tp.baseAddress!
+            guard map != nil else {
+                for k in 0..<n {
+                    let p = k * 4
+                    dst[k] = t[Int(src[p])] + t[256 + Int(src[p + 1])] + t[512 + Int(src[p + 2])]
+                }
+                return
+            }
+            // Per-column cell indices and weights: they depend only on x, so they are
+            // computed once for the frame rather than once per pixel.
+            var cx0 = [Int](repeating: 0, count: w), cx1 = [Int](repeating: 0, count: w)
+            var wx = [Float](repeating: 0, count: w)
+            for x in 0..<w {
+                let fx = (Float(x) + 0.5) / Float(w) * Float(grid) - 0.5
+                let f0 = fx.rounded(.down)
+                let i0 = Swift.min(Swift.max(Int(f0), 0), grid - 1)
+                cx0[x] = i0; cx1[x] = Swift.min(i0 + 1, grid - 1)
+                wx[x] = Swift.min(Swift.max(fx - f0, 0), 1)
+            }
+            cx0.withUnsafeBufferPointer { x0p in
+            cx1.withUnsafeBufferPointer { x1p in
+            wx.withUnsafeBufferPointer { wxp in
+                let x0 = x0p.baseAddress!, x1 = x1p.baseAddress!, tx = wxp.baseAddress!
+                for y in 0..<h {
+                    let fy = (Float(y) + 0.5) / Float(h) * Float(grid) - 0.5
+                    let g0 = fy.rounded(.down)
+                    let j0 = Swift.min(Swift.max(Int(g0), 0), grid - 1)
+                    let j1 = Swift.min(j0 + 1, grid - 1)
+                    let ty = Swift.min(Swift.max(fy - g0, 0), 1)
+                    let rowTop = j0 * grid, rowBot = j1 * grid
+                    let row = y * w
+                    for x in 0..<w {
+                        let p = (row + x) * 4
+                        let r = Int(src[p]), gg = Int(src[p + 1]), bb = Int(src[p + 2])
+                        let fx = tx[x]
+                        let a = x0[x], b = x1[x]
+                        let c00 = (rowTop + a) * 768, c10 = (rowTop + b) * 768
+                        let c01 = (rowBot + a) * 768, c11 = (rowBot + b) * 768
+                        let v00 = t[c00 + r] + t[c00 + 256 + gg] + t[c00 + 512 + bb]
+                        let v10 = t[c10 + r] + t[c10 + 256 + gg] + t[c10 + 512 + bb]
+                        let v01 = t[c01 + r] + t[c01 + 256 + gg] + t[c01 + 512 + bb]
+                        let v11 = t[c11 + r] + t[c11 + 256 + gg] + t[c11 + 512 + bb]
+                        let top = v00 + (v10 - v00) * fx
+                        let bot = v01 + (v11 - v01) * fx
+                        dst[row + x] = top + (bot - top) * ty
+                    }
+                }
+            }}}
+        }
+    }
+
+    /// Every frame's scoring luma, exposure-compensated exactly as the compose will
+    /// compensate the pixels it writes — the same map-else-scalar routing
+    /// `makeSourceLoader` applies, so the metrics measure the panorama the user gets
+    /// rather than the frames as they came off the sensor.
+    ///
+    /// The compose paths do NOT call this: they go through `qualityLumaProvider`,
+    /// which builds the same buffers but does not necessarily hold them all at once.
+    /// This is the whole-set form, for callers (the calibration suite) that want the
+    /// frames as an array.
+    static func qualityLuma(regCGs: [CGImage], gains: [SIMD3<Float>],
+                            gainMaps: [[Float]], gainGrid: Int) -> [PanoQuality.FrameImage] {
+        (0..<regCGs.count).map { i in
+            lumaImage(regCGs[i],
+                      gain: i < gains.count ? gains[i] : nil,
+                      gainMap: i < gainMaps.count ? gainMaps[i] : nil,
+                      gainGrid: gainGrid)
+        }
+    }
+
+    /// How much registration-scale luma the scoring pass may hold at once.
+    ///
+    /// Below this the frames are materialised up front (one decode each) and the
+    /// scoring is a plain array walk. Above it the supplier keeps a bounded
+    /// least-recently-used set of the same size and rebuilds the rest on demand, so
+    /// the resident term never exceeds this number however many frames there are.
+    ///
+    /// The number is deliberately absolute rather than a fraction of available
+    /// memory: the term it bounds is `frames × 4 × regW × regH`, which is the same
+    /// on every device.
+    ///
+    /// WHY 48 AND NOT 16 MB. An LRU cannot rescue this access pattern below full
+    /// residency. The pair walk scans `j = i+1…n−1` on every row, so a cache smaller
+    /// than the scan misses on every entry it holds — the textbook sequential-scan
+    /// pathology — and the miss count falls only when the cache can hold the whole
+    /// scan. Measured on the real 14-frame capture (macOS, release, both geometry
+    /// gates in place): 46 ms fully resident against 190 ms at a 16 MB budget, i.e.
+    /// ~14 frame rebuilds against ~53. On device a rebuild costs far more than the
+    /// 3.7 ms it costs here — the whole pass measured 8995 ms — so the same ratio is
+    /// the difference between a shippable pass and an unshippable one.
+    ///
+    /// The cost is ~42 MB resident for a 14-frame 1200 px capture, transient and
+    /// released before the compose (which is where the pipeline's peak actually is).
+    /// The 16 MB figure this replaces dates from when `lumaImage` ALSO held a
+    /// whole-image `4 × w × h` FLOAT staging array per frame; that is now a fixed
+    /// ~1 MB chunk, so the term this bounds is a quarter of what it was when it
+    /// pushed `PanoOwlTests/MemoryBudgetTests` over its cap. That test is worth
+    /// re-checking on a large device stitch after this change.
+    static let qualityLumaBudgetBytes = 48 * 1_048_576
+
+    /// The scoring pass's frame supplier: N materialised buffers when they fit
+    /// `qualityLumaBudgetBytes`, otherwise an LRU of as many as do fit.
+    ///
+    /// WHY AN LRU AND NOT A SINGLE SLOT. The pair walk holds the row frame and asks
+    /// for each column frame in turn, so a one-entry memo serves the row frame and
+    /// misses on every column — one rebuild per PAIR. On a real 13-frame device
+    /// capture that is 78 rebuilds, and a rebuild is a full `CGImage` draw (the
+    /// frames are image-source-backed, so the draw re-decodes): the whole scoring
+    /// pass measured **8995 ms** on device. Two changes fix it together — this
+    /// cache, and `PanoQuality`'s geometry gate, which now rejects the ~75% of pairs
+    /// that share nothing but a bounding-box corner before asking for pixels at all.
+    ///
+    /// LRU rather than FIFO because it suits the walk exactly: consecutive rows ask
+    /// for overlapping suffixes of the frame list, so the tail of one row is
+    /// available to the next.
+    ///
+    /// Deterministic by construction — a cache changes only whether a frame is
+    /// rebuilt, never what `lumaImage` produces from it — and
+    /// `scoringDoesNotHoldEveryFramesLuma` asserts the two modes score identically.
+    static func qualityLumaProvider(regCGs: [CGImage], gains: [SIMD3<Float>],
+                                    gainMaps: [[Float]], gainGrid: Int,
+                                    budgetBytes: Int = qualityLumaBudgetBytes)
+        -> (provider: PanoQuality.FrameImageProvider, streamed: Bool, bytesPerFrame: Int) {
+        let n = regCGs.count
+        let perFrame = regCGs.map { $0.width * $0.height * MemoryLayout<Float>.size }.max() ?? 0
+        func build(_ i: Int) -> PanoQuality.FrameImage {
+            lumaImage(regCGs[i],
+                      gain: i < gains.count ? gains[i] : nil,
+                      gainMap: i < gainMaps.count ? gainMaps[i] : nil,
+                      gainGrid: gainGrid)
+        }
+        if n * perFrame <= budgetBytes {
+            let all = (0..<n).map(build)
+            return ({ i in i >= 0 && i < all.count ? all[i] : nil }, false, perFrame)
+        }
+        // At least two: the pair walk needs the row frame and one column frame
+        // resident at the same time, so a smaller cache would thrash on every access.
+        let capacity = Swift.max(2, perFrame > 0 ? budgetBytes / perFrame : 2)
+        final class LRU {
+            let capacity: Int
+            var order: [Int] = []                       // least-recently-used first
+            var entries: [Int: PanoQuality.FrameImage] = [:]
+            init(capacity: Int) { self.capacity = capacity }
+            func value(_ i: Int, _ make: (Int) -> PanoQuality.FrameImage) -> PanoQuality.FrameImage {
+                if let hit = entries[i] {
+                    if let at = order.firstIndex(of: i) { order.remove(at: at); order.append(i) }
+                    return hit
+                }
+                let img = make(i)
+                entries[i] = img
+                order.append(i)
+                while order.count > capacity {
+                    let evict = order.removeFirst()
+                    entries[evict] = nil
+                }
+                return img
+            }
+        }
+        let cache = LRU(capacity: capacity)
+        return ({ i in
+            guard i >= 0, i < n else { return nil }
+            return cache.value(i, build)
+        }, true, perFrame)
+    }
+
+    /// Ownership mask reconstructed from a frame's blend weight, for stitches that
+    /// ran without the content-aware seam finder (deghost off — the default).
+    ///
+    /// Mirrors `warp_color_maps`' centrality ramp exactly: weight rises linearly from
+    /// 0 at the source image border to 1 at half the short side in. The ratio is
+    /// scale-invariant, so measuring it on registration-scale source coordinates gives
+    /// the same field the full-resolution compose uses, and the frame whose weight is
+    /// higher is the frame the high band visibly single-sources.
+    static func centralityMask(map: PanoQuality.FrameMap, srcW: Int, srcH: Int) -> PanoQuality.OwnershipMask? {
+        guard map.mapW > 0, map.mapH > 0, srcW > 1, srcH > 1 else { return nil }
+        let denom = Float(max(1, min(srcW, srcH))) * 0.5
+        let ex = Float(srcW - 1), ey = Float(srcH - 1)
+        var bytes = [UInt8](repeating: 0, count: map.mapW * map.mapH)
+        for k in 0..<(map.mapW * map.mapH) {
+            let sx = map.xmap[k], sy = map.ymap[k]
+            guard sx >= 0, sy >= 0, sx <= ex, sy <= ey else { continue }
+            let dEdge = min(min(sx, ex - sx), min(sy, ey - sy))
+            let w = min(max(dEdge / denom, 0), 1)
+            // 1…255: 0 is reserved for "not covered", which `seamStep` needs in order
+            // to tell the outside of the panorama from a zero-weight edge pixel.
+            bytes[k] = UInt8(1 + Int((w * 254).rounded()))
+        }
+        return PanoQuality.OwnershipMask(bytes: bytes, width: map.mapW, height: map.mapH,
+                                         x: map.cornerX, y: map.cornerY)
+    }
+
+    /// Per-frame warp maps for the PLANAR path, at a bounded quality canvas scale.
+    ///
+    /// The projection path gets these from the seam pass for free; planar has no
+    /// cameras, so the map is rebuilt straight from the same inverse homography the
+    /// compositor is about to use — evaluated on a ≤ `longSide` grid (a few hundred
+    /// KB per frame), and emitting REGISTRATION-scale source coordinates so the
+    /// registration-scale luma images can be sampled through it.
+    static func planarQualityMaps(fullH: [simd_float3x3],
+                                  rects: [(x: Int, y: Int, w: Int, h: Int)],
+                                  regCGs: [CGImage], fScales: [Double],
+                                  minX: Int, minY: Int, canvasW: Int, canvasH: Int,
+                                  longSide: Int) -> [PanoQuality.FrameMap?] {
+        let n = min(min(fullH.count, rects.count), regCGs.count)
+        guard n > 0, canvasW > 0, canvasH > 0 else { return [] }
+        let q = min(1.0, Double(longSide) / Double(max(canvasW, canvasH)))
+        var out = [PanoQuality.FrameMap?](repeating: nil, count: n)
+        for i in 0..<n {
+            let r = rects[i]
+            let cx0 = Int((Double(r.x) * q).rounded(.down))
+            let cy0 = Int((Double(r.y) * q).rounded(.down))
+            let mapW = max(1, Int((Double(r.x + r.w) * q).rounded(.up)) - cx0)
+            let mapH = max(1, Int((Double(r.y + r.h) * q).rounded(.up)) - cy0)
+            guard mapW * mapH <= 16_000_000 else { continue }
+            let hInv = fullH[i].inverse
+            let fs = Float(fScales.indices.contains(i) ? max(fScales[i], 1e-6) : 1)
+            let rw = Float(regCGs[i].width - 1), rh = Float(regCGs[i].height - 1)
+            var xmap = [Float](repeating: -1, count: mapW * mapH)
+            var ymap = [Float](repeating: -1, count: mapW * mapH)
+            for j in 0..<mapH {
+                // Quality-canvas cell → full canvas px → the compositor's REF frame.
+                let refY = Float(Double(cy0 + j) / q) + Float(minY)
+                for k in 0..<mapW {
+                    let refX = Float(Double(cx0 + k) / q) + Float(minX)
+                    let v = hInv * SIMD3<Float>(refX, refY, 1)
+                    guard v.z != 0 else { continue }
+                    // Full-res source px → registration-scale source px.
+                    let sx = v.x / v.z / fs, sy = v.y / v.z / fs
+                    guard sx.isFinite, sy.isFinite, sx >= 0, sy >= 0, sx <= rw, sy <= rh else { continue }
+                    xmap[j * mapW + k] = sx; ymap[j * mapW + k] = sy
+                }
+            }
+            out[i] = PanoQuality.FrameMap(xmap: xmap, ymap: ymap, mapW: mapW, mapH: mapH,
+                                          cornerX: cx0, cornerY: cy0)
+        }
+        return out
+    }
+
+    /// Which correspondences to withhold from the mesh fit.
+    ///
+    /// `PanoQuality.heldOutMask` gives a deterministic, spatially-spread partition,
+    /// but the mesh solver only builds a frame's mesh once it has ≥ 8 constraints —
+    /// so on a sparse set a naive 20% hold-out can push a frame below that and
+    /// DELETE its mesh, degrading the very output it is supposed to be measuring.
+    /// The fraction is therefore halved until no frame that would have got a mesh
+    /// loses one; if even the smallest fraction cannot be afforded the hold-out is
+    /// abandoned (residualSampleCount 0, i.e. "unknown" — never a fitted residual
+    /// dressed up as an honest one). The caller logs whichever fraction was used.
+    static func heldOutPartition(matches: [(i: Int, j: Int, si: SIMD2<Float>, sj: SIMD2<Float>)],
+                                 frameCount: Int,
+                                 fraction: Double) -> (mask: [Bool], fraction: Double) {
+        let n = matches.count
+        guard n > 0, fraction > 0, frameCount > 0 else {
+            return ([Bool](repeating: false, count: n), 0)
+        }
+        var full = [Int](repeating: 0, count: frameCount)
+        for m in matches {
+            if m.i >= 0 && m.i < frameCount { full[m.i] += 1 }
+            if m.j >= 0 && m.j < frameCount { full[m.j] += 1 }
+        }
+        // MeshWarp.buildMeshes: `for f in 0..<frameCount where constraints[f].count >= 8`.
+        let meshMinimum = 8
+        func costsAMesh(_ mask: [Bool]) -> Bool {
+            var kept = [Int](repeating: 0, count: frameCount)
+            for (k, m) in matches.enumerated() where !mask[k] {
+                if m.i >= 0 && m.i < frameCount { kept[m.i] += 1 }
+                if m.j >= 0 && m.j < frameCount { kept[m.j] += 1 }
+            }
+            for f in 0..<frameCount where full[f] >= meshMinimum && kept[f] < meshMinimum { return true }
+            return false
+        }
+        var f = fraction
+        while f >= 0.025 {
+            let mask = PanoQuality.heldOutMask(count: n, fraction: f)
+            if mask.contains(true) && !costsAMesh(mask) { return (mask, f) }
+            f /= 2
+        }
+        return ([Bool](repeating: false, count: n), 0)
     }
 
     /// Canvas guards for the planar compose, as one testable decision. Planar is the
@@ -598,12 +1212,19 @@ public struct Stitcher: Sendable {
                                    gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
                                    bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
                                    report: (StitchProgress.Stage, Double, String?) -> Void)
-        throws -> (w: Int, h: Int, sphere: PanoExporter.SphereInfo?)? {
+        throws -> (w: Int, h: Int, sphere: PanoExporter.SphereInfo?, quality: QualityPartial)? {
         let exponent: Float = deghost ? 6 : 1
         let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
+        // Rescaling a camera to full resolution scales the PIXEL-valued fields
+        // (focal, principal point) and COPIES k1/k2 verbatim — they are Brown–Conrady
+        // coefficients in NORMALISED coordinates, so multiplying them by fScale would
+        // be a units error, and dropping them (as this did) silently reintroduces the
+        // full barrel distortion at full resolution while registration believed it had
+        // been removed.
         let fullCameras = cameras.map { c in
             CVBackend.CVCamera(focal: c.focal * fScale, aspect: c.aspect,
-                               ppx: c.ppx * fScale, ppy: c.ppy * fScale, R: c.R, valid: c.valid)
+                               ppx: c.ppx * fScale, ppy: c.ppy * fScale, R: c.R, valid: c.valid,
+                               k1: c.k1, k2: c.k2)
         }
         let proj: pano_projection_t
         switch projection {
@@ -622,7 +1243,10 @@ public struct Stitcher: Sendable {
             for i in 0..<urls.count where i < rois.count && rois[i].valid {
                 valid.append(i); corners.append((rois[i].x, rois[i].y, rois[i].w, rois[i].h))
             }
-            return valid.isEmpty ? nil : (valid, corners)
+            // Spelled out rather than a ternary: inferring an optional LABELLED tuple
+            // through `?:` crashes the Swift 6.2 type checker (Xcode 27 beta).
+            if valid.isEmpty { return nil }
+            return (valid: valid, corners: corners)
         }
         func canvas(_ corners: [(x: Int, y: Int, w: Int, h: Int)]) -> (minX: Int, minY: Int, w: Int, h: Int) {
             let minX = corners.map(\.x).min()!, minY = corners.map(\.y).min()!
@@ -668,11 +1292,16 @@ public struct Stitcher: Sendable {
         // misaligned close objects come from ONE frame instead of double-exposing.
         var seams = [OutOfCoreCompositor.SeamInfo?](repeating: nil, count: urls.count)
         var seamMatches: [(i: Int, j: Int, si: SIMD2<Float>, sj: SIMD2<Float>)] = []
+        // The ownership masks, kept for quality scoring (`seamStep` needs them). They
+        // live at the seam canvas scale, which is deliberately the same as the quality
+        // scale — so no rescaling is needed between mask and map.
+        var qualityMasks = [CVBackend.SeamMask?](repeating: nil, count: urls.count)
         if deghost, b.valid.count > 1, regCGs.count == urls.count {
             let seamS = scale * Double(Self.seamCanvasLongSide) / Double(max(canvasW, canvasH))
             let ratio = Float(seamS / scale)
             let masks = CVBackend.findSeams(cgImages: regCGs, cameras: cameras,
                                             projection: proj, scale: seamS)
+            qualityMasks = masks
             var found = 0
             for i in 0..<urls.count {
                 guard let m = masks[i] else { continue }
@@ -714,6 +1343,8 @@ public struct Stitcher: Sendable {
         // and diffuse into per-frame displacement meshes. Baked into the warp maps
         // below, so the compose paths (and CPU/GPU parity) are untouched.
         var meshes: [Int: MeshWarp.FrameMesh] = [:]
+        var quality = QualityPartial()
+        var qualityMs: Double = 0
         let meshMatches = matches + seamMatches
         if !meshMatches.isEmpty {
             let fdStep: Float = 4
@@ -727,14 +1358,39 @@ public struct Stitcher: Sendable {
             }
             if let projPts = CVBackend.warpPoints(cameras: fullCameras, projection: proj,
                                                   scale: finalScale, points: reqs) {
+                // HOLD-OUT. The mesh is fitted by least squares to whatever
+                // correspondences it is given, so its residual AT those points is
+                // optimistic by construction — a mesh dense enough to interpolate the
+                // data can drive it arbitrarily low while the pixels either side of the
+                // seam still shear. The held-out correspondences are removed from the
+                // fit entirely (they are not in `fitMatches`, so they contribute no
+                // constraint to any frame's grid) and are the only points the reported
+                // residual is measured over.
+                let heldT0 = Date()
+                let (held, heldFraction) = Self.heldOutPartition(matches: meshMatches,
+                                                                 frameCount: urls.count,
+                                                                 fraction: heldOutFraction)
+                var fitMatches = meshMatches
+                var fitProjected = projPts
+                if held.contains(true) {
+                    fitMatches.removeAll(keepingCapacity: true)
+                    fitProjected.removeAll(keepingCapacity: true)
+                    for (k, m) in meshMatches.enumerated() where !held[k] {
+                        fitMatches.append(m)
+                        fitProjected.append(contentsOf: projPts[(k * 4)..<(k * 4 + 4)])
+                    }
+                }
                 meshes = MeshWarp.buildMeshes(frameCount: urls.count, sizes: fullSizes,
-                                              matches: meshMatches, fScale: fs,
-                                              projected: projPts, fdStep: fdStep)
-                Self.diag("STAGE mesh: \(meshes.count)/\(urls.count) frames locally refined from \(matches.count) matches + \(seamMatches.count) seam constraints")
+                                              matches: fitMatches, fScale: fs,
+                                              projected: fitProjected, fdStep: fdStep)
+                Self.diag("STAGE mesh: \(meshes.count)/\(urls.count) frames locally refined from \(matches.count) matches + \(seamMatches.count) seam constraints (fit on \(fitMatches.count)/\(meshMatches.count); \(held.filter { $0 }.count) held out at fraction \(String(format: "%.3f", heldFraction)))")
                 // Alignment quality telemetry: canvas-px residual at every inlier match,
                 // before the mesh and as the mesh predicts after correction. p50/p90/max
                 // is the number to watch — visible seam shear starts around ~8 px.
-                var pre: [Float] = [], post: [Float] = []
+                // `post` is the FITTED (biased) number, kept because it is the diagnostic
+                // that tuned the solver; `held-out` is the honest one that reaches the user.
+                var pre: [Float] = [], post: [Float] = [], heldOut: [Float] = []
+                var inadmissible = 0
                 pre.reserveCapacity(meshMatches.count); post.reserveCapacity(meshMatches.count)
                 for (k, m) in meshMatches.enumerated() {
                     let ci = projPts[k * 4], cj = projPts[k * 4 + 3]
@@ -748,6 +1404,28 @@ public struct Stitcher: Sendable {
                     let dd = dj - di
                     let corrected = r + SIMD2(Jx.x * dd.x + Jy.x * dd.y, Jx.y * dd.x + Jy.y * dd.y)
                     post.append(simd_length(corrected))
+                    guard k < held.count, held[k] else { continue }
+                    // Report over the correspondences the MESH was allowed to act on —
+                    // the same admissibility test the fit used. A spurious "inlier"
+                    // between two frames that barely overlap projects hundreds of canvas
+                    // px apart; the mesh already refuses to bend geometry for it and the
+                    // seam finder single-sources that content, so counting it as seam
+                    // shear reports a defect nobody can see.
+                    //
+                    // This filter used to be justified by "real gross misalignment still
+                    // lands, undimmed, in overlapAgreement / ghostEnergy, which are dense
+                    // and cannot be filtered". That backstop NO LONGER REACHES THE USER:
+                    // both metrics were demoted to informational because their clean and
+                    // defective distributions overlap on real captures. Held-out residual
+                    // is now the only geometric signal that grades, so anything filtered
+                    // out here is invisible to the gate. Revisit if a misalignment class
+                    // turns out to hide behind the admissibility test — the count is
+                    // logged (`inadmissible`) precisely so that can be spotted.
+                    if MeshWarp.halfDisplacement(residual: r, Jx: Jx, Jy: Jy) != nil {
+                        heldOut.append(simd_length(corrected))
+                    } else {
+                        inadmissible += 1
+                    }
                 }
                 func stats(_ v: [Float]) -> String {
                     guard !v.isEmpty else { return "none" }
@@ -755,7 +1433,9 @@ public struct Stitcher: Sendable {
                     return "p50=\(Int(s[s.count / 2])) p90=\(Int(s[s.count * 9 / 10])) max=\(Int(s.last!))"
                 }
                 let seamPost = post.count > matches.count ? Array(post[matches.count...]) : []
-                Self.diag("STAGE mesh-residuals: pre[\(stats(pre))] post[\(stats(post))] seam-post[\(stats(seamPost))] px")
+                Self.diag("STAGE mesh-residuals: pre[\(stats(pre))] post[\(stats(post))] seam-post[\(stats(seamPost))] held-out[\(stats(heldOut))] px (\(inadmissible) held-out correspondences un-alignable, excluded)")
+                quality.residual = PanoQuality.residualStats(heldOut)
+                qualityMs += Date().timeIntervalSince(heldT0) * 1000
             }
         }
 
@@ -765,28 +1445,44 @@ public struct Stitcher: Sendable {
         // cut through close objects. With the mesh baked into the seam-scale maps,
         // everything alignable IS aligned — the residual disagreement is pure
         // parallax, and the recut routes around it (whole chair from one frame).
-        if deghost, !meshes.isEmpty, regCGs.count == urls.count {
-            let seamS = scale * Double(Self.seamCanvasLongSide) / Double(max(canvasW, canvasH))
-            let ratio = Float(seamS / scale)
+        let seamS = scale * Double(Self.seamCanvasLongSide) / Double(max(canvasW, canvasH))
+        /// Registration-scale warp maps at the seam/quality canvas scale, with each
+        /// frame's alignment mesh baked in — i.e. the geometry the compose is about to
+        /// produce, at 1/N of the resolution. Built at most once per stitch and shared
+        /// by the seam recut and the quality scoring.
+        var meshBakedRegMaps: [CVBackend.WarpMap]?
+        func buildMeshBakedRegMaps() -> [CVBackend.WarpMap]? {
+            if let m = meshBakedRegMaps { return m }
+            guard regCGs.count == urls.count else { return nil }
             let regSizes = regCGs.map { (w: $0.width, h: $0.height) }
-            if var sMaps = try? CVBackend.buildWarpMaps(cameras: cameras, sizes: regSizes,
-                                                        projection: proj, scale: seamS) {
-                let fs = Float(fScale)
-                for i in 0..<sMaps.count where sMaps[i].valid {
-                    guard let mesh = meshes[i] else { continue }
-                    for k in 0..<sMaps[i].xmap.count {
-                        let sx = sMaps[i].xmap[k], sy = sMaps[i].ymap[k]
-                        if sx < 0 || sy < 0 { continue }
-                        // Mesh displacements are full-res source px; these maps are reg-scale.
-                        let d = mesh.sample(sx * fs, sy * fs)
-                        sMaps[i].xmap[k] = sx + d.x / fs
-                        sMaps[i].ymap[k] = sy + d.y / fs
-                    }
-                }
+            guard var sMaps = try? CVBackend.buildWarpMaps(cameras: cameras, sizes: regSizes,
+                                                           projection: proj, scale: seamS) else { return nil }
+            let fs = Float(fScale)
+            for i in 0..<sMaps.count where sMaps[i].valid {
+                guard let mesh = meshes[i], fs > 0 else { continue }
+                // Mesh displacements are full-res source px; these maps are reg-scale.
+                // Rather than rescale per cell, rescale the MESH once (cells shrink by
+                // fs, displacements shrink by fs — algebraically identical) and reuse
+                // `FrameMesh.apply`, the hot-path baker with unsafe buffers.
+                let regMesh = MeshWarp.FrameMesh(gw: mesh.gw, gh: mesh.gh,
+                                                 cellW: mesh.cellW / fs, cellH: mesh.cellH / fs,
+                                                 dx: mesh.dx.map { $0 / fs }, dy: mesh.dy.map { $0 / fs })
+                var xm = sMaps[i].xmap, ym = sMaps[i].ymap
+                sMaps[i].xmap = []; sMaps[i].ymap = []   // drop the second reference (COW)
+                regMesh.apply(xmap: &xm, ymap: &ym)
+                sMaps[i].xmap = xm; sMaps[i].ymap = ym
+            }
+            meshBakedRegMaps = sMaps
+            return sMaps
+        }
+        if deghost, !meshes.isEmpty, regCGs.count == urls.count {
+            let ratio = Float(seamS / scale)
+            if let sMaps = buildMeshBakedRegMaps() {
                 let masks2 = CVBackend.findSeamsRemap(cgImages: regCGs, maps: sMaps)
                 var found2 = 0
                 for i in 0..<urls.count {
                     guard let m = masks2[i] else { continue }
+                    qualityMasks[i] = m
                     seams[i] = OutOfCoreCompositor.SeamInfo(
                         bytes: m.bytes, width: m.width, height: m.height,
                         base: SIMD2(Float(minX), Float(minY)) * ratio - SIMD2(Float(m.x), Float(m.y)),
@@ -796,6 +1492,95 @@ public struct Stitcher: Sendable {
                 if found2 > 0 { Self.diag("STAGE seams-2: \(found2)/\(urls.count) masks recut on mesh-corrected geometry") }
             }
         }
+
+        // Reference-free quality on the FINAL geometry. Everything here rides on the
+        // seam-scale mesh-baked maps + the registration-scale frames + the ownership
+        // masks the pipeline already produced — no full-resolution pass. When deghost
+        // built them, the maps are literally reused; otherwise this is the only place
+        // that pays for them (one bounded ~1600 px warp).
+        let qT0 = Date()
+        let qFP0 = Self.footprintBytes()
+        var qFPPeak = qFP0
+        var qStreamed = false
+        var qBytesPerFrame = 0
+        quality.coverage = PanoQuality.coverage(footprints: rects, canvasW: canvasW, canvasH: canvasH)
+        if regCGs.count == urls.count, let qMaps = buildMeshBakedRegMaps() {
+            // Exposure-compensated, and fetched on demand when the whole set would not
+            // fit `qualityLumaBudgetBytes` — see `qualityLumaProvider`.
+            let luma = Self.qualityLumaProvider(regCGs: regCGs, gains: gains,
+                                                gainMaps: gainMaps, gainGrid: gainGrid)
+            qStreamed = luma.streamed; qBytesPerFrame = luma.bytesPerFrame
+            let maps: [PanoQuality.FrameMap?] = qMaps.map { m in
+                m.valid ? PanoQuality.FrameMap(xmap: m.xmap, ymap: m.ymap, mapW: m.mapW, mapH: m.mapH,
+                                               cornerX: m.cornerX, cornerY: m.cornerY) : nil
+            }
+            // Masks and maps share the seam canvas scale by construction, so the
+            // mask→map factor is exactly 1. With deghost off there is no seam finder
+            // and hence no ownership mask — but the blend still HAS a seam: the high
+            // band is near-winner-take-all on the centrality weight, so the visible
+            // boundary is where two frames' weights cross. That weight is a pure
+            // function of the map (`warp_color_maps`), so it is reconstructed rather
+            // than leaving exposure banding unmeasured on the default path.
+            let regSizes = regCGs.map { (w: $0.width, h: $0.height) }
+            let oMasks: [PanoQuality.OwnershipMask?] = (0..<maps.count).map { i in
+                if let m = qualityMasks[i] {
+                    return PanoQuality.OwnershipMask(bytes: m.bytes, width: m.width, height: m.height,
+                                                     x: m.x, y: m.y)
+                }
+                guard let map = maps[i], i < regSizes.count else { return nil }
+                return Self.centralityMask(map: map, srcW: regSizes[i].w, srcH: regSizes[i].h)
+            }
+            // ONE pair walk for both dense metrics: two passes would double the frame
+            // rebuilds on the streamed path for no change in the answer.
+            //
+            // PANO_QBLENDBAND=1 restricts the dense metrics to the compositor's blend
+            // region instead of every cell the two maps share (see
+            // `PanoQuality.overlapAgreement`). NOT the default: measured end to end on
+            // the real 14-frame capture it leaves the default path unchanged
+            // (agreementP10 0.686 → 0.693, ghost 0.862 → 0.851) but takes the DEGHOST
+            // path's clean reading from 0.686 to 0.552, because `findSeamsRemap` routes
+            // the cut around each disagreeing object — which puts the transition band
+            // ON the object's edge, the locus of maximum residual disagreement rather
+            // than the minimum. The switch stays so the measurement is reproducible on
+            // a real stitch; `RealPanoramaCalibrationTests` holds the numbers.
+            let blendBand = ProcessInfo.processInfo.environment["PANO_QBLENDBAND"] == "1"
+            let scored = PanoQuality.score(maps: maps, masks: oMasks,
+                                           imageCount: regCGs.count, image: luma.provider,
+                                           maskToMapScale: 1, blendWeighted: blendBand)
+            quality.overlap = scored.overlap
+            quality.seam = scored.seam
+            qFPPeak = Swift.max(qFPPeak, Self.footprintBytes())
+            // PANO_QDEBUG=1 breaks the aggregate down per frame pair. The aggregate is a
+            // p10/p90 over pairs, so "ghost = 0.20" can mean one ruined pair or a uniform
+            // content-dependent floor — and telling those apart is the difference between
+            // a real defect and a mis-set threshold.
+            //
+            // BOTH gates have to come off: `minSamples: 1` alone leaves
+            // `minMutualCoverage` at its 0.20 default, which drops the very sliver pairs
+            // this listing exists to show (and, on a set where nothing clears it, prints
+            // nothing at all).
+            if ProcessInfo.processInfo.environment["PANO_QDEBUG"] == "1" {
+                for a in 0..<maps.count {
+                    for bb in (a + 1)..<maps.count {
+                        var sub = [PanoQuality.FrameMap?](repeating: nil, count: maps.count)
+                        sub[a] = maps[a]; sub[bb] = maps[bb]
+                        let r = PanoQuality.overlapAgreement(maps: sub, imageCount: regCGs.count,
+                                                             image: luma.provider,
+                                                             minSamples: 1, minMutualCoverage: 0)
+                        print("QDEBUG pair \(a)-\(bb): pairs=\(r.pairCount) ncc=\(String(format: "%.4f", r.agreementMedian)) ghost=\(String(format: "%.4f", r.ghostEnergy))")
+                    }
+                }
+            }
+        }
+        qualityMs += Date().timeIntervalSince(qT0) * 1000
+        quality.elapsedMs = qualityMs
+        meshBakedRegMaps = nil   // several MB per frame — do not carry into the compose
+        Self.lastQualityCost = QualityCost(transientBytes: Swift.max(0, qFPPeak - qFP0),
+                                           retainedBytes: Swift.max(0, Self.footprintBytes() - qFP0),
+                                           frameCount: regCGs.count,
+                                           bytesPerFrameLuma: qBytesPerFrame)
+        Self.diag("STAGE quality-cost: +\((qFPPeak - qFP0) / 1_048_576)MB transient (luma \(regCGs.count)×\(qBytesPerFrame / 1_048_576)MB reg-scale, streamed=\(qStreamed) + seam-scale maps), released before compose")
+        Self.diag("STAGE quality-projection: agreementP10=\(String(format: "%.3f", quality.overlap.agreementP10)) ghost=\(String(format: "%.3f", quality.overlap.ghostEnergy)) pairs=\(quality.overlap.pairCount) seamStepP95=\(String(format: "%.2f", quality.seam.stepP95)) n=\(quality.seam.sampleCount) coverage=\(String(format: "%.3f", quality.coverage)) heldOutN=\(quality.residual.count) in \(String(format: "%.1f", qualityMs))ms")
 
         // Each source warps directly into the output tiles it overlaps (no scratch).
         let jobs = b.valid.enumerated().map { (n, i) in
@@ -870,7 +1655,7 @@ public struct Stitcher: Sendable {
         }
         let sphere = projection == .spherical
             ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil
-        return (canvasW, canvasH, sphere)
+        return (canvasW, canvasH, sphere, quality)
     }
 
     /// Dense alignment constraints ALONG the seam lines. For every frame pair, walk the
@@ -1021,11 +1806,30 @@ public struct Stitcher: Sendable {
         cmd.commit(); cmd.waitUntilCompleted()
     }
 
-    /// Drift-free image→reference homographies for a flat (planar) mosaic, built from
-    /// the bundle-adjusted cameras: `H_i = K_ref · R_ref · R_iᵀ · K_i⁻¹`. The reference
-    /// is the most CENTRAL view (minimizes edge stretch). Invalid frames get identity.
-    /// Coordinates are in registration-image pixels, matching the chained homographies.
-    static func absoluteHomographies(cameras: [CVBackend.CVCamera], valid: [Bool]) -> [simd_float3x3] {
+    /// Drift-free image→reference transforms for a flat (planar) mosaic, built from
+    /// the bundle-adjusted cameras. Invalid frames get identity. Coordinates are in
+    /// registration-image pixels, matching the chained homographies.
+    ///
+    /// TWO MODELS, TWO CONVENTIONS — see `CVBackend.Registration.isAffine`:
+    ///
+    /// * Rotational (`affine == false`): `R_i` is an orthonormal camera→world
+    ///   rotation and `K_i` a real pinhole intrinsic, so
+    ///   `H_i = K_ref · R_refᵀ · R_i · K_i⁻¹`. The reference is the most CENTRAL
+    ///   view (minimises edge stretch), found from the optical axes.
+    ///
+    /// * Affine (`affine == true`): `R_i` is OpenCV's `AffineBasedEstimator` output —
+    ///   a 2-D affine `reference→image_i` with K already the identity. The
+    ///   image→reference transform is therefore its INVERSE, `H_i = A_i⁻¹`.
+    ///   Not its transpose: an affine's translation column transposes into the
+    ///   bottom row, which turns the map projective and sends the frame to a
+    ///   completely unrelated place (this was the "planar composes uncorrelated
+    ///   garbage at the right canvas size" bug). No re-referencing pass either:
+    ///   the estimator already roots its spanning tree at the graph centre (that
+    ///   frame's `A` is the identity), and an affine mosaic has no perspective
+    ///   stretch for a different reference to minimise — changing it would only
+    ///   apply a global similarity to the whole canvas.
+    static func absoluteHomographies(cameras: [CVBackend.CVCamera], valid: [Bool],
+                                     affine: Bool = false) -> [simd_float3x3] {
         func K(_ c: CVBackend.CVCamera) -> simd_float3x3 {
             let fy = Float(c.focal * (c.aspect > 0 ? c.aspect : 1))
             return simd_float3x3(rows: [SIMD3(Float(c.focal), 0, Float(c.ppx)),
@@ -1040,6 +1844,22 @@ public struct Stitcher: Sendable {
         }
         let usable = cameras.indices.filter { valid[$0] && cameras[$0].valid && cameras[$0].focal > 0 && cameras[$0].R.count == 9 }
         guard !usable.isEmpty else { return cameras.map { _ in matrix_identity_float3x3 } }
+        if affine {
+            return cameras.indices.map { i in
+                guard usable.contains(i) else { return matrix_identity_float3x3 }
+                let A = Rm(cameras[i])
+                // A singular affine (a diverged solve) has no inverse; identity keeps
+                // that frame stacked at the origin rather than emitting NaNs that
+                // would poison the canvas bounding box for the whole set.
+                let d = A.determinant
+                guard d.isFinite, abs(d) > 1e-12 else { return matrix_identity_float3x3 }
+                let inv = A.inverse
+                guard inv[2][2] != 0, inv[2][2].isFinite else { return matrix_identity_float3x3 }
+                let H = inv * (1 / inv[2][2])   // normalise so H[2][2] == 1
+                let finite = (0..<3).allSatisfy { c in (0..<3).allSatisfy { r in H[c][r].isFinite } }
+                return finite ? H : matrix_identity_float3x3
+            }
+        }
         // Central reference = the view whose optical axis is closest to all the others.
         let axes: [Int: SIMD3<Double>] = Dictionary(uniqueKeysWithValues: usable.map { i in
             let v = SIMD3(cameras[i].R[2], cameras[i].R[5], cameras[i].R[8])
@@ -1096,6 +1916,32 @@ public struct Stitcher: Sendable {
             }
         }
         return maxAngle
+    }
+
+    /// A `Panorama-<epoch>` output path that is not already taken.
+    ///
+    /// The name used to be the raw second-resolution timestamp, which COLLIDES
+    /// whenever two panoramas finish in the same second — and the multi-panorama
+    /// split does that by construction: it runs each group back to back into the
+    /// same `outputDirectory`, so the second panorama overwrote the first on disk
+    /// and both `PanoResult`s pointed at one file (found by the multi-pano content
+    /// assertion in `MultiPanoTests` — the dimension-only assertion it replaced
+    /// could not see it, because each result still reported its OWN canvas size).
+    /// A stitch queue running two jobs back to back hit the same collision.
+    ///
+    /// The `.tiff` sibling is checked too: the streaming compositor writes that
+    /// instead of `outURL` when the canvas is too big to encode in RAM, so a name
+    /// whose PNG/HEIC slot is free may still be taken.
+    static func uniqueOutputURL(in dir: URL, ext: String) -> URL {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let fm = FileManager.default
+        for n in 0..<10_000 {
+            let base = n == 0 ? "Panorama-\(stamp)" : "Panorama-\(stamp)-\(n)"
+            let url = dir.appendingPathComponent("\(base).\(ext)")
+            let tiff = dir.appendingPathComponent("\(base).tiff")
+            if !fm.fileExists(atPath: url.path) && !fm.fileExists(atPath: tiff.path) { return url }
+        }
+        return dir.appendingPathComponent("Panorama-\(stamp)-\(UUID().uuidString).\(ext)")
     }
 
     private func cornerBBox(_ H: simd_float3x3, _ w: Int, _ h: Int) -> (x: Int, y: Int, w: Int, h: Int) {

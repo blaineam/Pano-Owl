@@ -44,8 +44,16 @@ final class StitchModel {
     private(set) var originalResultURL: URL?
     var canRevert: Bool { originalResultURL != nil && originalResultURL != resultURL }
     /// Cache of each projection's rendered result (kept in tmp this session) so
-    /// switching projection and back is instant instead of re-stitching.
-    private var projectionCache: [PanoProjection: (url: URL, size: CGSize)] = [:]
+    /// switching projection and back is instant instead of re-stitching. The measured
+    /// quality rides along: a cached render must not be re-presented with another
+    /// projection's verdict (or, worse, with none at all).
+    private var projectionCache: [PanoProjection: CachedRender] = [:]
+    private struct CachedRender {
+        var url: URL
+        var size: CGSize
+        var quality: StitchQuality?
+        var placedIndices: [Int]
+    }
     /// What was on screen before a reproject started, so aborting a projection change
     /// returns to that result instead of the "cancelled" screen (a fresh stitch has none).
     private var preReprojectResult: (url: URL, size: CGSize, projection: PanoProjection)?
@@ -55,10 +63,60 @@ final class StitchModel {
     /// Per-frame capture directions (guided-capture grid), parallel to sourceURLs — lets
     /// registration match only nearby frames. nil for photo/video/Files imports.
     private var sourceDirections: [SIMD3<Float>]?
+    /// Per-frame MEASURED camera state (rotation, intrinsics, gravity), parallel to
+    /// sourceURLs. Strictly richer than `sourceDirections` — when present it is passed
+    /// instead, and `StitchRequest.init` derives the directions from it.
+    private var sourceCameras: [SourceCamera?]?
     /// HDR raw exposure layers (each parallel to sourceURLs) from a bracketed capture —
     /// stitched per layer and fused. nil for non-HDR sources.
     private var sourceLayers: [[URL]]?
     var canReproject: Bool { sourceURLs.count >= 2 && !isBusy }
+
+    // MARK: - Measured quality (the save gate)
+
+    /// Quality of the panorama currently on screen. `nil` = UNKNOWN (never "good").
+    private(set) var quality: StitchQuality?
+    /// Indices (into `sourceURLs`) the engine actually placed in this panorama.
+    private(set) var placedFrameIndices: [Int] = []
+    /// Set once the user has seen the quality report and chosen to keep the result.
+    var qualityAcknowledged = false
+    /// Drives the quality sheet. Auto-raised on a fair/poor result, and re-raised if the
+    /// user tries to save or share without having acknowledged it.
+    var showQualityReport = false
+
+    var qualityVerdict: StitchQualityGate.Verdict { StitchQualityGate.verdict(for: quality) }
+    /// True while a warned-about panorama has not yet been explicitly kept — Save and
+    /// Share surface the report instead of writing the file.
+    var needsQualityGate: Bool { qualityVerdict == .warn && !qualityAcknowledged }
+    /// Some frames were dropped AND enough placed ones remain to re-stitch from.
+    var canRestitchWithoutDroppedFrames: Bool {
+        guard let quality, StitchQualityCopy.droppedFrameCount(in: quality.warnings) != nil else { return false }
+        return placedFrameIndices.count >= 2 && placedFrameIndices.count < sourceURLs.count && !isBusy
+    }
+
+    private func adoptQuality(_ q: StitchQuality?, placed: [Int]) {
+        quality = q
+        placedFrameIndices = placed
+        qualityAcknowledged = false
+        showQualityReport = StitchQualityGate.verdict(for: q) == .warn
+    }
+
+    /// Re-stitch using only the frames the engine managed to place, dropping the ones it
+    /// couldn't. `PanoResult.sourceImageIndices` is what makes this possible.
+    func restitchWithPlacedFramesOnly(using engine: PanoEngine) async {
+        let keep = placedFrameIndices.filter { $0 >= 0 && $0 < sourceURLs.count }
+        guard keep.count >= 2, keep.count < sourceURLs.count else { return }
+        sourceCameras = sourceCameras.map { cams in keep.map { cams.indices.contains($0) ? cams[$0] : nil } }
+        sourceDirections = sourceDirections.map { dirs in keep.compactMap { dirs.indices.contains($0) ? dirs[$0] : nil } }
+        sourceLayers = sourceLayers.map { layers in
+            layers.map { layer in keep.compactMap { layer.indices.contains($0) ? layer[$0] : nil } }
+        }
+        let urls = keep.map { sourceURLs[$0] }
+        projectionCache.removeAll()
+        preReprojectResult = nil
+        phase = .preparing; didSave = false; resultImage = nil
+        await runStitch(urls: urls, using: engine)
+    }
 
     private let workDir: URL = {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PanoOwlWork", isDirectory: true)
@@ -79,12 +137,13 @@ final class StitchModel {
         resultURL = nil
         resultImage = nil
         didSave = false
+        adoptQuality(nil, placed: [])
     }
 
     /// Materialize the picked photos to disk and run the stitch.
     func stitch(using engine: PanoEngine) async {
         guard pickerItems.count >= 2 else { return }
-        sourceDirections = nil; sourceLayers = nil
+        sourceDirections = nil; sourceCameras = nil; sourceLayers = nil
         phase = .preparing; didSave = false; resultImage = nil
         do {
             let urls = try await loadFrames()
@@ -107,6 +166,7 @@ final class StitchModel {
             _ = presentResult(url: result.outputURL,
                               size: CGSize(width: result.pixelWidth, height: result.pixelHeight),
                               markOriginal: true)
+            adoptQuality(nil, placed: [])   // an exposure fuse isn't scored — unknown, not good
             phase = .done
         } catch is CancellationError { phase = .cancelled }
         catch let error as PanoError { phase = .failed(error.description) }
@@ -120,7 +180,7 @@ final class StitchModel {
 
     /// Extract clean keyframes from a video, then stitch them.
     func stitchFromVideo(_ url: URL, using engine: PanoEngine) async {
-        sourceDirections = nil; sourceLayers = nil
+        sourceDirections = nil; sourceCameras = nil; sourceLayers = nil
         phase = .preparing; didSave = false; resultImage = nil
         // A handheld video is a rotational pan — register with the homography camera
         // model so any projection (incl. planar) uses the drift-free, bundle-adjusted
@@ -140,9 +200,13 @@ final class StitchModel {
     /// `exposureLayers`: HDR raw bracket layers (each parallel to urls) — every layer is
     /// stitched with the same geometry and the canvases fused into a 16-bit output.
     func stitchFromCaptured(_ urls: [URL], directions: [SIMD3<Float>]? = nil,
+                            cameras: [SourceCamera?]? = nil,
                             planar: Bool = false, exposureLayers: [[URL]]? = nil,
                             using engine: PanoEngine) async {
         guard urls.count >= 2 else { phase = .failed("Capture at least two frames."); return }
+        // Measured cameras subsume the look-directions; keep the directions only as the
+        // fallback for captures that predate them (or where ARKit gave us nothing).
+        sourceCameras = (cameras?.count == urls.count) ? cameras : nil
         sourceDirections = (directions?.count == urls.count) ? directions : nil
         sourceLayers = (exposureLayers?.allSatisfy { $0.count == urls.count } == true) ? exposureLayers : nil
         // Capture sets tend to have moving subjects (people/pets) — deghost by default;
@@ -162,7 +226,7 @@ final class StitchModel {
     /// of images, or a single video. URLs are security-scoped, so we copy each into
     /// our work directory before the engine reads them.
     func stitchFromFiles(_ urls: [URL], using engine: PanoEngine) async {
-        sourceDirections = nil; sourceLayers = nil
+        sourceDirections = nil; sourceCameras = nil; sourceLayers = nil
         let movieExts: Set<String> = ["mov", "mp4", "m4v", "avi", "qt"]
         let movies = urls.filter { movieExts.contains($0.pathExtension.lowercased()) }
         let images = urls.filter { !movieExts.contains($0.pathExtension.lowercased()) }
@@ -211,7 +275,10 @@ final class StitchModel {
         // Instant if we already rendered this projection this session.
         if let cached = projectionCache[projection] {
             options.projection = projection
-            if presentResult(url: cached.url, size: cached.size, markOriginal: true) { phase = .done }
+            if presentResult(url: cached.url, size: cached.size, markOriginal: true) {
+                adoptQuality(cached.quality, placed: cached.placedIndices)
+                phase = .done
+            }
             return
         }
         preReprojectResult = restore
@@ -252,9 +319,13 @@ final class StitchModel {
         var lastError: String?
         for opt in candidates {
             let outDir = workDir.appendingPathComponent("out-\(UUID().uuidString)", isDirectory: true)
+            // Never both: `StitchRequest.init` derives the look-direction array from the
+            // cameras when they're supplied, and the cameras additionally seed bundle
+            // adjustment, undistort, and level the horizon from measured gravity.
             let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
                                         options: opt, outputDirectory: outDir,
-                                        sourceDirections: sourceDirections,
+                                        sourceDirections: sourceCameras == nil ? sourceDirections : nil,
+                                        sourceCameras: sourceCameras,
                                         exposureLayers: sourceLayers)
             do {
                 let results = try await engine.stitch(request) { [weak self] progress in
@@ -268,7 +339,13 @@ final class StitchModel {
                                  size: CGSize(width: first.pixelWidth, height: first.pixelHeight),
                                  markOriginal: true) {
                     options = opt   // reflect the projection that actually worked
-                    projectionCache[opt.projection] = (first.outputURL, resultSize)
+                    // Measured quality gates the save/share UI. `nil` here means the
+                    // engine skipped scoring (single-frame pass-through) — UNKNOWN, and
+                    // deliberately not laundered into "good" anywhere downstream.
+                    adoptQuality(first.quality, placed: first.sourceImageIndices)
+                    projectionCache[opt.projection] = CachedRender(url: first.outputURL, size: resultSize,
+                                                                   quality: first.quality,
+                                                                   placedIndices: first.sourceImageIndices)
                     extraResultURLs = results.dropFirst().map(\.outputURL)
                     preReprojectResult = nil
                     phase = .done
@@ -406,6 +483,9 @@ final class StitchModel {
     /// app), and copies as data so Photos doesn't memory-map a gigapixel file.
     func saveToPhotos() async {
         guard let url = resultURL else { return }
+        // Backstop for the UI gate: a warned-about panorama is never written to the
+        // library until the user has seen why and chosen to keep it.
+        guard !needsQualityGate else { showQualityReport = true; return }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             phase = .failed("Photos access was denied. Enable it in Settings, or use “Save to Files” instead.")

@@ -44,7 +44,10 @@ struct CPUBackendTests {
         return n > 0 ? sum / Double(n) : nil
     }
 
-    private static func twoHalves(in dir: URL) throws -> [URL] {
+    /// Returns the split frames AND the image they were cut from — parity between
+    /// two backends says nothing about either being right (two identically-broken
+    /// mosaics are perfectly identical), so the source is needed to score content.
+    private static func twoHalves(in dir: URL) throws -> (urls: [URL], source: CGImage) {
         let original = SyntheticStitchTests.makeTexturedImage(width: 900, height: 400)
         let halfW = (900 + 220) / 2
         let left = SyntheticStitchTests.crop(original, CGRect(x: 0, y: 0, width: halfW, height: 400))
@@ -52,7 +55,19 @@ struct CPUBackendTests {
         let l = dir.appendingPathComponent("l.png"), r = dir.appendingPathComponent("r.png")
         try SyntheticStitchTests.writePNG(left, to: l)
         try SyntheticStitchTests.writePNG(right, to: r)
-        return [l, r]
+        return ([l, r], original)
+    }
+
+    /// Both backends must reconstruct the source image, not merely agree with each
+    /// other. This is the assertion whose absence let `geometry: .planar` compose
+    /// uncorrelated content (NCC 0.08) at exactly the right canvas size, in parity,
+    /// on both backends, with the suite green.
+    private static func expectReconstructs(_ results: [(String, PanoResult)], source: CGImage) throws {
+        for (label, r) in results {
+            let m = try AffineMosaicTests.reconstructionNCC(r, source: source)
+            #expect(m.ncc >= AffineMosaicTests.nccFloor,
+                    "\(label) reconstruction NCC \(m.ncc) at offset (\(m.dx),\(m.dy))")
+        }
     }
 
     private static func stitch(_ urls: [URL], dir: URL, label: String,
@@ -95,13 +110,14 @@ struct CPUBackendTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let urls = try Self.twoHalves(in: dir)
+        let fx = try Self.twoHalves(in: dir)
 
-        let metal = try await Self.stitch(urls, dir: dir, label: "metal", compute: .metal)
-        let cpu = try await Self.stitch(urls, dir: dir, label: "cpu", compute: .cpu)
+        let metal = try await Self.stitch(fx.urls, dir: dir, label: "metal", compute: .metal)
+        let cpu = try await Self.stitch(fx.urls, dir: dir, label: "cpu", compute: .cpu)
         // Per-pixel parity: rgba8 sources + float32 CPU math vs half-float GPU
         // textures + linear samplers — small rounding everywhere, no structure.
         Self.expectParity(metal: metal, cpu: cpu, pixelTolerance: 2.0)
+        try Self.expectReconstructs([("metal", metal), ("cpu", cpu)], source: fx.source)
     }
 
     @Test("CPU and Metal backends compose the same spherical (warp-map) band")
@@ -146,13 +162,14 @@ struct CPUBackendTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let urls = try Self.twoHalves(in: dir)
+        let fx = try Self.twoHalves(in: dir)
 
-        let metal = try await Self.stitch(urls, dir: dir, label: "metal", compute: .metal, deghost: true)
-        let cpu = try await Self.stitch(urls, dir: dir, label: "cpu", compute: .cpu, deghost: true)
+        let metal = try await Self.stitch(fx.urls, dir: dir, label: "metal", compute: .metal, deghost: true)
+        let cpu = try await Self.stitch(fx.urls, dir: dir, label: "cpu", compute: .cpu, deghost: true)
         // Winner-take-all can flip ties at half-float precision, so the
         // tolerance is looser than the smooth-blend paths — still far below
         // anything structural.
         Self.expectParity(metal: metal, cpu: cpu, pixelTolerance: 4.0)
+        try Self.expectReconstructs([("metal", metal), ("cpu", cpu)], source: fx.source)
     }
 }

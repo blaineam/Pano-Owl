@@ -6,6 +6,68 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Added
+- **Stitch quality is now measured, and a bad one is no longer silent.** Every
+  panorama carries a `StitchQuality` score computed from the stitch itself (no
+  reference image needed): held-out alignment residuals, dense overlap
+  agreement, seam step, coverage, and which frames actually made it in. The
+  result screen stays completely out of the way for a good panorama and, for a
+  poor one, interrupts before saving with plain-language warnings and real
+  choices — keep it, shoot it again, or re-stitch without the shots that
+  couldn't be placed. Costs ~140 ms on a 14-frame capture.
+- **Capture-time camera geometry reaches the engine.** ARKit already knew each
+  frame's full rotation, intrinsics and gravity; the engine was handed only a
+  unit look-direction and re-derived worse estimates from image features.
+  Measured rotations now seed bundle adjustment, and measured gravity levels the
+  horizon — `waveCorrect` only takes a 21.7° roll down to 19.3°, gravity takes
+  it to 0.00°.
+- **`Tools/panocheck`** — a corpus harness that stitches a fixed set of real
+  captures, scores each, and fails on a regression against a frozen baseline.
+  Emits a scorecard and an HTML contact sheet. See `docs/corpus.md`.
+
+### Fixed
+- **Planar (scan) captures composed uncorrelated garbage.** OpenCV's affine
+  estimator stows a 2-D affine matrix in the `R` slot, running
+  reference→image — the opposite of the rotational convention — and the
+  absolute-homography conversion read it as an orthonormal rotation, applying a
+  transpose where an inverse was needed. Measured translation came out
+  `−339.93 px` where it should have been `+340.01`, drawing the right half of
+  every scan to the left of the left half. Reconstruction against the source
+  goes from NCC **0.08 → 0.97**. It produced the correct canvas size, which is
+  why dimension-only assertions never caught it.
+- **Most high-frequency detail was being discarded.** The two-band blender's
+  gate (`Σw⁸ > 0.01`) dropped the entire high band wherever coverage weight fell
+  below ~0.56 — most of every frame — leaving a 1/8-scale box-filtered low band.
+  Replaced with a 5-level Laplacian pyramid: single-source detail RMS 0.120 →
+  0.163. Also fixes a genuine tile-seam bug (sources were selected against the
+  tile rect while the tile composed a *padded* region, so a frame overlapping
+  only the halo was dropped and neighbouring halos disagreed).
+- **Every geotagged HEIC carried a second lossy generation.** `injectGPS`
+  re-encoded through ImageIO to attach GPS — measured 46.4 dB PSNR against the
+  pre-injection pixels. Geotags are now attached losslessly; pixels are
+  bit-identical. PNG needed a hand-written `eXIf` chunk, because an
+  ImageIO-rewritten PNG can never afterwards accept the XMP chunk that carries
+  the GPano 360 metadata.
+- **Exposure gains were computed in gamma space and applied in linear light.**
+  The compositor now blends in linear light throughout; the gain solve moved to
+  linear to match. A rendered exposure ratio of 1.5 was being recovered as
+  1.216 (≈ 1.5^(1/2.2)); it now recovers 1.4993.
+- Peak memory on a 100 MP export cut roughly in half (Δ1509 → Δ844 MB). The
+  whole excess was `CGImageDestinationFinalize` realising the canvas at 16.1
+  B/px, reached because the encoder's router used a fabricated cost estimate
+  that under-counted the 8-bit path by a third.
+- Vignetting is now modelled and removed (scallop amplitude across a pan 0.255 →
+  0.013), exposure compensation converges (4 iterations; 1 left 39.5% of a ramp
+  uncorrected), and moving objects are owned by one frame as whole regions
+  rather than having the seam routed around them.
+- Registration: SIFT on pairs the cheap pass found plausible (pairwise residual
+  −32% on repetitive texture), lens distortion estimated and removed, and
+  ~2 seconds of wasted work per capture removed when the first bundle-adjust
+  goes singular and grinds 1000 LM iterations before reporting failure.
+- A stitch that placed only one frame of several reported success instead of
+  `needMoreImages`; two panoramas from one multi-pano split overwrote each other
+  on disk (second-resolution filenames).
+
 ## [2.2.0] - 2026-07-13
 
 ### Added

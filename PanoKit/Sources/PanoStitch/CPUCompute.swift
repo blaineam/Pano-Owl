@@ -32,6 +32,49 @@ enum CPUCompute {
         Tile(repeating: 0, count: width * height * 4)
     }
 
+    // MARK: Colour transfer (composite in LINEAR light)
+
+    /// sRGB → linear radiance. Mirrors `srgb_to_linear` in Shaders.metal.
+    /// Every per-pixel operation downstream (exposure gain, band split, blend)
+    /// is only correct on linear values — see the shader's header comment.
+    @inline(__always)
+    static func srgbToLinear(_ c: Float) -> Float {
+        let x = min(max(c, 0), 1)
+        return x <= 0.04045 ? x / 12.92 : powf((x + 0.055) / 1.055, 2.4)
+    }
+
+    /// Linear radiance → sRGB. Mirrors `linear_to_srgb` in Shaders.metal.
+    @inline(__always)
+    static func linearToSrgb(_ c: Float) -> Float {
+        let x = max(c, 0)
+        return x <= 0.0031308 ? x * 12.92 : 1.055 * powf(x, 1 / 2.4) - 0.055
+    }
+
+    @inline(__always)
+    static func srgbToLinear(_ c: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3(srgbToLinear(c.x), srgbToLinear(c.y), srgbToLinear(c.z))
+    }
+
+    /// Linear → sRGB → 16-bit, keyed by the **Float16 bit pattern**.
+    ///
+    /// Both backends land here: the Metal tile IS rgba16Float, and the CPU tile is
+    /// rounded to Float16 first, so the two produce bit-identical output rows
+    /// instead of drifting by a transcendental's last ulp. It also keeps the
+    /// per-output-pixel cost at one table lookup rather than three `powf`s —
+    /// on a gigapixel canvas that is the difference between seconds and minutes.
+    /// (Half carries ~11 bits of mantissa at every magnitude, so the 16-bit
+    /// output loses ≲ 0.02% at the very top of the range and nothing in shadows,
+    /// where sRGB encoding is dense.)
+    static let linearHalfToSrgb16: [UInt16] = {
+        var lut = [UInt16](repeating: 0, count: 65536)
+        for i in 0..<65536 {
+            let f = Float(Float16(bitPattern: UInt16(i)))
+            guard f.isFinite, f > 0 else { continue }
+            lut[i] = UInt16(min(max(linearToSrgb(f), 0), 1) * 65535 + 0.5)
+        }
+        return lut
+    }()
+
     // MARK: Sampling (Metal sampler conventions)
 
     /// Bilinear sample of an RGBA8 image at pixel coordinate (x, y) with texel
@@ -107,7 +150,8 @@ enum CPUCompute {
                         var w = min(max(dEdge / max(feather, 1), 0), 1)
                         w = pow(w, max(weightExponent, 1))
                         if w <= 0 { continue }
-                        let c = sampleBilinear(s, sw, sh, uv.x, uv.y)
+                        let s4 = sampleBilinear(s, sw, sh, uv.x, uv.y)
+                        let c = srgbToLinear(SIMD3(s4.x, s4.y, s4.z))   // blend in linear light
                         let i = (gy * tw + gx) * 4
                         a[i] += c.x * w; a[i + 1] += c.y * w; a[i + 2] += c.z * w; a[i + 3] += w
                     }
@@ -163,7 +207,8 @@ enum CPUCompute {
                                 var w = min(max(dEdge / max(feather, 1), 0), 1)
                                 w = pow(w, max(weightExponent, 1))
                                 if w <= 0 { continue }
-                                let c = sampleBilinear(s, sw, sh, sx, sy)
+                                let s4 = sampleBilinear(s, sw, sh, sx, sy)
+                                let c = srgbToLinear(SIMD3(s4.x, s4.y, s4.z))   // blend in linear light
                                 let i = (cy * accW + cx) * 4
                                 a[i] += c.x * w; a[i + 1] += c.y * w; a[i + 2] += c.z * w; a[i + 3] += w
                             }
@@ -224,7 +269,8 @@ enum CPUCompute {
                         let dEdge = min(min(uv.x, Float(srcW - 1) - uv.x),
                                         min(uv.y, Float(srcH - 1) - uv.y))
                         let w = min(max(dEdge / halfMin, 0), 1)
-                        let c = sampleBilinear(s, sw, sh, uv.x, uv.y)
+                        let s4 = sampleBilinear(s, sw, sh, uv.x, uv.y)
+                        let c = srgbToLinear(SIMD3(s4.x, s4.y, s4.z))   // blend in linear light
                         d[i] = c.x; d[i + 1] = c.y; d[i + 2] = c.z; d[i + 3] = w
                     }
                 }
@@ -255,7 +301,8 @@ enum CPUCompute {
                                 let dEdge = min(min(sx, Float(srcW - 1) - sx),
                                                 min(sy, Float(srcH - 1) - sy))
                                 let w = min(max(dEdge / halfMin, 0), 1)
-                                let c = sampleBilinear(s, sw, sh, sx, sy)
+                                let s4 = sampleBilinear(s, sw, sh, sx, sy)
+                                let c = srgbToLinear(SIMD3(s4.x, s4.y, s4.z))   // blend in linear light
                                 d[i] = c.x; d[i + 1] = c.y; d[i + 2] = c.z; d[i + 3] = w
                             }
                         }
@@ -460,10 +507,208 @@ enum CPUCompute {
         }
     }
 
+    // MARK: Laplacian pyramid (pyr_down / pyr_accumulate / pyr_collapse / pyr_finish)
+
+    /// `pyr_down` — weight-aware 5×5 Burt gaussian + 2× decimate. Colour is
+    /// averaged premultiplied by coverage and renormalized (so the blur never
+    /// pulls black from uncovered neighbours across a warped frame border); the
+    /// weight is the plain kernel average, i.e. the mask's Gaussian pyramid.
+    static func pyrDown(src: Tile, sw: Int, sh: Int, dst: inout Tile, dw: Int, dh: Int) {
+        let k: [Float] = [0.0625, 0.25, 0.375, 0.25, 0.0625]
+        src.withUnsafeBufferPointer { sp in
+            dst.withUnsafeMutableBufferPointer { dp in
+                let s = sp.baseAddress!, d = dp.baseAddress!
+                parallelRows(dh) { gy in
+                    for gx in 0..<dw {
+                        let cx = gx * 2, cy = gy * 2
+                        var sum = SIMD3<Float>(); var wsum: Float = 0, ksum: Float = 0
+                        for dy in -2...2 {
+                            let y = cy + dy
+                            if y < 0 || y >= sh { continue }
+                            for dx in -2...2 {
+                                let x = cx + dx
+                                if x < 0 || x >= sw { continue }
+                                let kk = k[dx + 2] * k[dy + 2]
+                                let i = (y * sw + x) * 4
+                                let a = s[i + 3]
+                                sum += SIMD3(s[i], s[i + 1], s[i + 2]) * (kk * a)
+                                wsum += kk * a; ksum += kk
+                            }
+                        }
+                        let o = (gy * dw + gx) * 4
+                        let v = wsum > 0 ? sum / wsum : SIMD3<Float>()
+                        d[o] = v.x; d[o + 1] = v.y; d[o + 2] = v.z
+                        d[o + 3] = ksum > 0 ? wsum / ksum : 0
+                    }
+                }
+            }
+        }
+    }
+
+    /// `pyr_accumulate` — accumulate one source at one level. `coarser` is the
+    /// next level down (bilinearly upsampled and subtracted to form the
+    /// Laplacian); at the base level it is unused.
+    static func pyrAccumulate(cur: Tile, w: Int, h: Int,
+                              coarser: Tile, cw: Int, ch: Int,
+                              acc: inout Tile, isBase: Bool, hasCoarser: Bool,
+                              beta: Float, scale: Float) {
+        cur.withUnsafeBufferPointer { cp in
+            coarser.withUnsafeBufferPointer { qp in
+                acc.withUnsafeMutableBufferPointer { ap in
+                    let c = cp.baseAddress!, a = ap.baseAddress!
+                    let q = qp.baseAddress
+                    parallelRows(h) { gy in
+                        for gx in 0..<w {
+                            let i = (gy * w + gx) * 4
+                            let wt = c[i + 3]
+                            if wt <= 0 { continue }
+                            var v = SIMD3(c[i], c[i + 1], c[i + 2])
+                            if hasCoarser, let q {
+                                let up = sampleTileBilinear(q, cw, ch,
+                                                            (Float(gx) + 0.5) * 0.5, (Float(gy) + 0.5) * 0.5)
+                                v -= SIMD3(up.x, up.y, up.z)
+                            }
+                            let wp = isBase ? scale * wt
+                                            : scale * wt * expf(-beta * (1 - wt))
+                            a[i] += v.x * wp; a[i + 1] += v.y * wp
+                            a[i + 2] += v.z * wp; a[i + 3] += wp
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `pyr_accumulate_deghost` — detail levels winner-take-all, base level a
+    /// steep smooth blend plus the winner's own base kept for the resolve.
+    static func pyrAccumulateDeghost(cur: Tile, w: Int, h: Int,
+                                     coarser: Tile, cw: Int, ch: Int,
+                                     best: inout Tile, baseAcc: inout Tile,
+                                     isBase: Bool, hasCoarser: Bool, scale: Float,
+                                     seamMask: [UInt8]?, seamW: Int, seamH: Int,
+                                     seamOffset: SIMD2<Float>, seamRatio: Float) {
+        (seamMask ?? []).withUnsafeBufferPointer { smp in
+        cur.withUnsafeBufferPointer { cp in
+            coarser.withUnsafeBufferPointer { qp in
+                best.withUnsafeMutableBufferPointer { bp in
+                    baseAcc.withUnsafeMutableBufferPointer { lp in
+                        let c = cp.baseAddress!, b = bp.baseAddress!
+                        let q = qp.baseAddress, lo = lp.baseAddress
+                        let sm = smp.baseAddress
+                        let hasSeam = sm != nil && seamRatio > 0 && seamW > 0 && seamH > 0
+                        parallelRows(h) { gy in
+                            for gx in 0..<w {
+                                let i = (gy * w + gx) * 4
+                                let wt = c[i + 3]
+                                if wt <= 0 { continue }
+                                var own: Float = 1
+                                if hasSeam {
+                                    own = sampleMaskBilinear(sm!, seamW, seamH,
+                                                             Float(gx) * seamRatio + seamOffset.x,
+                                                             Float(gy) * seamRatio + seamOffset.y)
+                                }
+                                var v = SIMD3(c[i], c[i + 1], c[i + 2])
+                                if hasCoarser, let q {
+                                    let up = sampleTileBilinear(q, cw, ch,
+                                                                (Float(gx) + 0.5) * 0.5, (Float(gy) + 0.5) * 0.5)
+                                    v -= SIMD3(up.x, up.y, up.z)
+                                }
+                                if isBase, let lo {
+                                    let wl = scale * powf(wt, 8) * max(own * own, 1e-3)
+                                    lo[i] += v.x * wl; lo[i + 1] += v.y * wl
+                                    lo[i + 2] += v.z * wl; lo[i + 3] += wl
+                                }
+                                let wSel = wt * own
+                                if wSel > b[i + 3] {
+                                    b[i] = v.x; b[i + 1] = v.y; b[i + 2] = v.z; b[i + 3] = wSel
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+
+    /// `pyr_resolve_base_deghost` — mix the blended base against the winner's own
+    /// base by how much the frames disagree (measured on sRGB-encoded values, so
+    /// the tuned thresholds keep their perceptual meaning in linear light).
+    static func pyrResolveBaseDeghost(baseAcc: Tile, best: inout Tile,
+                                      width: Int, height: Int, gate: Float) {
+        baseAcc.withUnsafeBufferPointer { lp in
+            best.withUnsafeMutableBufferPointer { bp in
+                let lo = lp.baseAddress!, b = bp.baseAddress!
+                parallelRows(height) { y in
+                    for x in 0..<width {
+                        let i = (y * width + x) * 4
+                        let win = SIMD3(b[i], b[i + 1], b[i + 2])
+                        var low = win
+                        if lo[i + 3] > gate {
+                            let lw = lo[i + 3]
+                            let blended = SIMD3(lo[i], lo[i + 1], lo[i + 2]) / lw
+                            let ds = SIMD3(linearToSrgb(blended.x), linearToSrgb(blended.y), linearToSrgb(blended.z))
+                                   - SIMD3(linearToSrgb(win.x), linearToSrgb(win.y), linearToSrgb(win.z))
+                            let u = min(max((ds.x * ds.x + ds.y * ds.y + ds.z * ds.z).squareRoot() - 0.02, 0) / 0.08, 1)
+                            let t = u * u * (3 - 2 * u)
+                            low = blended + (win - blended) * t
+                        }
+                        b[i] = low.x; b[i + 1] = low.y; b[i + 2] = low.z
+                    }
+                }
+            }
+        }
+    }
+
+    /// `pyr_collapse` — normalize this level's blend and add the already-collapsed
+    /// coarser level, upsampled with the SAME operator the Laplacian was built
+    /// with (perfect reconstruction wherever one source covers a pixel).
+    static func pyrCollapse(acc: inout Tile, width: Int, height: Int,
+                            coarser: Tile, cw: Int, ch: Int,
+                            normalize: Bool, hasCoarser: Bool) {
+        coarser.withUnsafeBufferPointer { qp in
+            acc.withUnsafeMutableBufferPointer { ap in
+                let a = ap.baseAddress!, q = qp.baseAddress
+                parallelRows(height) { y in
+                    for x in 0..<width {
+                        let i = (y * width + x) * 4
+                        var v = SIMD3(a[i], a[i + 1], a[i + 2])
+                        if normalize { v = a[i + 3] > 0 ? v / a[i + 3] : SIMD3<Float>() }
+                        if hasCoarser, let q {
+                            let up = sampleTileBilinear(q, cw, ch,
+                                                        (Float(x) + 0.5) * 0.5, (Float(y) + 0.5) * 0.5)
+                            v += SIMD3(up.x, up.y, up.z)
+                        }
+                        a[i] = v.x; a[i + 1] = v.y; a[i + 2] = v.z
+                    }
+                }
+            }
+        }
+    }
+
+    /// `pyr_finish` — straight-alpha resolve with the coverage gate that trims the
+    /// sub-1% feather tail (otherwise a 1-px ring prints outside the content edge).
+    static func pyrFinish(_ tile: inout Tile, width: Int, height: Int, gate: Float) {
+        tile.withUnsafeMutableBufferPointer { tp in
+            let t = tp.baseAddress!
+            parallelRows(height) { y in
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    if t[i + 3] > gate {
+                        t[i + 3] = 1
+                    } else {
+                        t[i] = 0; t[i + 1] = 0; t[i + 2] = 0; t[i + 3] = 0
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: scale_rgb / scale_rgb_map (exposure compensation, in place)
 
     /// Multiply a source's RGB in place by a per-channel gain — `scale_rgb`.
-    /// (rgba8: float, scale, clamp, round — the Metal write to rgba8Unorm.)
+    /// The gain is a RADIANCE ratio, so it multiplies the LINEARIZED value and
+    /// the result is re-encoded to sRGB for the 8-bit store (mirrors the kernel).
     static func applyGain(_ image: inout Image, gain: SIMD3<Float>) {
         guard gain != SIMD3<Float>(1, 1, 1) else { return }
         var px = image.pixels
@@ -473,9 +718,10 @@ enum CPUCompute {
             parallelRows(h) { y in
                 for x in 0..<w {
                     let i = (y * w + x) * 4
-                    p[i] = UInt8((min(max(Float(p[i]) / 255 * gain.x, 0), 1) * 255).rounded())
-                    p[i + 1] = UInt8((min(max(Float(p[i + 1]) / 255 * gain.y, 0), 1) * 255).rounded())
-                    p[i + 2] = UInt8((min(max(Float(p[i + 2]) / 255 * gain.z, 0), 1) * 255).rounded())
+                    let lin = srgbToLinear(SIMD3(Float(p[i]), Float(p[i + 1]), Float(p[i + 2])) / 255) * gain
+                    p[i] = UInt8((min(max(linearToSrgb(lin.x), 0), 1) * 255).rounded())
+                    p[i + 1] = UInt8((min(max(linearToSrgb(lin.y), 0), 1) * 255).rounded())
+                    p[i + 2] = UInt8((min(max(linearToSrgb(lin.z), 0), 1) * 255).rounded())
                 }
             }
         }
@@ -486,6 +732,9 @@ enum CPUCompute {
     /// coords) — `scale_rgb_map`.
     static func applyGainMap(_ image: inout Image, map: [Float], grid: Int) {
         guard map.count >= grid * grid * 3 else { return }
+        // An all-ones map is the common "no compensation available" case — skip it
+        // rather than round-trip every pixel through the transfer function.
+        guard map.prefix(grid * grid * 3).contains(where: { $0 != 1 }) else { return }
         // Pack RGB → RGBA float tile so the shared sampler applies (alpha unused).
         var gainTile = makeTile(width: grid, height: grid)
         for c in 0..<(grid * grid) {
@@ -505,9 +754,11 @@ enum CPUCompute {
                         let uy = (Float(y) + 0.5) / Float(h) * Float(grid)
                         let gain = sampleTileBilinear(g, grid, grid, ux, uy)
                         let i = (y * w + x) * 4
-                        p[i] = UInt8((min(max(Float(p[i]) / 255 * gain.x, 0), 1) * 255).rounded())
-                        p[i + 1] = UInt8((min(max(Float(p[i + 1]) / 255 * gain.y, 0), 1) * 255).rounded())
-                        p[i + 2] = UInt8((min(max(Float(p[i + 2]) / 255 * gain.z, 0), 1) * 255).rounded())
+                        let lin = srgbToLinear(SIMD3(Float(p[i]), Float(p[i + 1]), Float(p[i + 2])) / 255)
+                                * SIMD3(gain.x, gain.y, gain.z)
+                        p[i] = UInt8((min(max(linearToSrgb(lin.x), 0), 1) * 255).rounded())
+                        p[i + 1] = UInt8((min(max(linearToSrgb(lin.y), 0), 1) * 255).rounded())
+                        p[i + 2] = UInt8((min(max(linearToSrgb(lin.z), 0), 1) * 255).rounded())
                     }
                 }
             }

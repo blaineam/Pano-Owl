@@ -6,9 +6,15 @@ import PanoCore
 @MainActor @Observable final class CaptureHandoff {
     var pendingURLs: [URL]?
     var pendingDirections: [SIMD3<Float>]?   // parallel to pendingURLs — speeds registration
+    /// Measured per-frame camera state (rotation/intrinsics/gravity), parallel to
+    /// pendingURLs. Strictly richer than `pendingDirections`; nil for older captures.
+    var pendingCameras: [SourceCamera?]?
     var pendingPlanar = false                // a planar (surface) capture → flat mosaic
     /// HDR: raw exposure layers (each parallel to pendingURLs) for layer stitching.
     var pendingLayers: [[URL]]?
+    /// Set by the Stitch tab when the user answers a quality warning with "Retake" —
+    /// RootView swings the app back to the Capture tab.
+    var requestRetake = false
 }
 
 /// Top-level navigation. The four v1 clusters map to tabs; Step 1 ships the shell
@@ -60,6 +66,13 @@ struct RootView: View {
         .onChange(of: handoff.pendingURLs) { _, urls in
             if urls != nil { selection = .stitch }   // jump to Stitch when capture hands off
         }
+        #if os(iOS)
+        .onChange(of: handoff.requestRetake) { _, retake in
+            // "Retake" from the quality report — go back to the camera (iOS only; the Mac
+            // build has no Capture tab).
+            if retake { selection = .capture; handoff.requestRetake = false }
+        }
+        #endif
         .panoCover(isPresented: $showDemo) {
             NavigationStack {
                 Pano360View(image: DemoPanorama.equirect(), title: "Demo Panorama")
