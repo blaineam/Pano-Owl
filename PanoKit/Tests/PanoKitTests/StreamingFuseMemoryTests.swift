@@ -287,22 +287,13 @@ struct StreamingFuseMemoryTests {
 /// `Stitcher.availMemoryOverrideMB`, so they must not overlap EACH OTHER even though
 /// `.serialized` already orders them within the suite — the gate also gives the previous
 /// test's frees a moment to land before the next baseline is taken.
-private actor FuseMemoryGate {
-    static let shared = FuseMemoryGate()
-    private var busy = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-    func acquire() async {
-        if !busy { busy = true; return }
-        await withCheckedContinuation { waiters.append($0) }
-    }
-    func release() {
-        if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
-    }
+
+
+/// Delegates to the package-wide `withMemoryGate`. This used to hold its OWN
+/// private actor, which is precisely why this suite and `TileResidencyTests`
+/// each passed in isolation and failed together — two gates cannot exclude one
+/// another, and `phys_footprint` is per-PROCESS. One gate, or none.
+private func withFuseMemoryGate(_ body: @Sendable () async throws -> Void) async throws {
+    try await withMemoryGate { try await body() }
 }
 
-private func withFuseMemoryGate(_ body: () async throws -> Void) async throws {
-    await FuseMemoryGate.shared.acquire()
-    try? await Task.sleep(nanoseconds: 200_000_000)   // let the previous test's frees land
-    do { try await body() } catch { await FuseMemoryGate.shared.release(); throw error }
-    await FuseMemoryGate.shared.release()
-}

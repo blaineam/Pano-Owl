@@ -53,6 +53,24 @@ struct OutOfCoreCompositor {
     /// the pyramid against what it replaced — never set in production.
     var legacyTwoBand = false
 
+    /// Ceiling on the source + warp-map texture bytes ONE tile may hold live at once.
+    ///
+    /// A command buffer retains every resource its encoders bind until it *completes*,
+    /// so encoding a whole tile's source loop into one buffer pins every overlapping
+    /// frame's full-resolution texture simultaneously: peak RAM O(hits), not O(tile²).
+    /// On the 232 MP / 16-frame capture that shipped this crash, a 48.8 MP source is
+    /// ~195 MB as RGBA8 and the densest tiles overlapped 11 of them — 2.1 GB of source
+    /// textures alone, on a device with 2.8 GB to spend. Splitting the loop into
+    /// byte-bounded batches (commit + wait between them, see `SourceBatch`) lets Metal
+    /// drop each batch before the next is built, which is what makes peak residency
+    /// O(this) instead of O(hits).
+    ///
+    /// The default is a desktop-ish figure; `Stitcher` lowers it from LIVE available
+    /// memory on device. It is a *residency* bound, never a quality or resolution
+    /// bound — the arithmetic is identical at any batch size (accumulation is
+    /// associative and every accumulator outlives the batch).
+    var sourceResidencyBytes: Int = 384 * 1_048_576
+
     init(compute: Compute) {
         self.compute = compute
     }
@@ -126,6 +144,33 @@ struct OutOfCoreCompositor {
 
     enum CompError: Error { case io(String) }
 
+    // MARK: - Per-tile telemetry
+
+    /// What one output tile cost. `peakBytes` is a POLLED maximum (see
+    /// `FootprintProbe.Sampler`), not a point sample: the tile's working set is
+    /// allocated and released inside the tile body, so reading `phys_footprint`
+    /// after the tile returns reports the baseline and hides the spike entirely.
+    struct TileStat: Sendable {
+        var tx: Int, ty: Int, tw: Int, th: Int
+        /// Sources overlapping this tile's PADDED rect — the overlap count the
+        /// per-tile working set used to scale with.
+        var hits: Int
+        /// Footprint entering the tile. Tests assert on `peakBytes - startBytes`:
+        /// `phys_footprint` is per-PROCESS, so an absolute number carries whatever
+        /// every other concurrently-running suite has allocated.
+        var startBytes: Int
+        var peakBytes: Int
+        var endBytes: Int
+        /// Source decodes charged to this tile (LRU misses). `hits` of these per
+        /// tile means every overlapping frame is re-decoded for every tile.
+        var sourceLoads: Int
+        /// Command-buffer flushes inside the tile (batch boundaries).
+        var batchFlushes: Int
+    }
+
+    /// Test hook: receives one `TileStat` per composed tile. Never set in production.
+    nonisolated(unsafe) static var tileStatsSink: (@Sendable (TileStat) -> Void)?
+
     // MARK: - Streaming compositor (no footprint scratch — bounded RAM AND disk)
 
     /// One source's content-aware seam ownership (deghost path): pre-blurred mask at
@@ -147,6 +192,86 @@ struct OutOfCoreCompositor {
         let hInv: simd_float3x3?                          // planar (nil ⇒ projection via loadMap)
         let canvasRefOrigin: SIMD2<Int32>                // planar: reference coord of canvas (0,0)
         var seam: SeamInfo? = nil                        // deghost: seam-ownership modulation
+    }
+
+    /// A tile's source loop, split into byte-bounded command buffers.
+    ///
+    /// **Why this exists.** Metal command buffers retain every resource bound to them
+    /// until completion. Encoding N overlapping sources into one buffer therefore holds
+    /// N full-resolution source textures (plus N pairs of warp-map textures) live at the
+    /// same instant, even though the tile only ever *reads* one at a time and even
+    /// though the LRU source cache has long since evicted them. That is the O(hits)
+    /// term that jetsam-killed a 232 MP stitch.
+    ///
+    /// **Why it is exact, not an approximation.** A batch boundary is a `commit` +
+    /// `waitUntilCompleted` between two sources, and nothing else:
+    ///
+    ///  * every accumulator (`apyr`, `baseAcc`, `lowAcc`/`highAcc`/`lowBest`, `accum`)
+    ///    is a `.private` texture created ONCE per tile and outlives every batch, so
+    ///    partial results carry across untouched;
+    ///  * the smooth-blend accumulate is `acc += v·w` — the sources are visited in the
+    ///    same order as before, and the same additions are performed in the same
+    ///    sequence, so even the floating-point rounding is unchanged;
+    ///  * the deghost accumulate is a running `if (wSel > best.a)` argmax held in that
+    ///    same persistent accumulator. It is therefore *already* global: the winner is
+    ///    whichever source has won so far across all batches, not a per-batch winner.
+    ///    (A per-batch winner WOULD be wrong — it would need a second pass to reconcile
+    ///    — which is exactly why the winner state must stay in the tile-lifetime
+    ///    accumulator and must never be re-created at a batch boundary.)
+    ///  * the resolve / collapse / finish passes run after the loop, on the final batch.
+    ///
+    /// So a batch split changes when memory is released and nothing else. `bit-identical`
+    /// here is a claim the tile-boundary and CPU/Metal-parity tests already enforce.
+    final class SourceBatch {
+        private let ctx: MetalContext
+        private let budget: Int
+        private(set) var cmd: MTLCommandBuffer
+        private var liveBytes = 0
+        private(set) var flushes = 0
+
+        init(ctx: MetalContext, budget: Int) throws {
+            self.ctx = ctx; self.budget = max(1, budget)
+            self.cmd = try Self.makeBuffer(ctx)
+        }
+
+        /// Create a command buffer whose ONLY strong reference is the one returned.
+        ///
+        /// `makeCommandBuffer()` hands back an autoreleased object, so a buffer we
+        /// retire mid-tile would otherwise stay alive — along with every source texture
+        /// it retains — until the enclosing tile's pool drains, which is precisely the
+        /// lifetime batching exists to shorten. Draining here makes `cmd = next` an
+        /// actual deallocation.
+        private static func makeBuffer(_ ctx: MetalContext) throws -> MTLCommandBuffer {
+            try autoreleasepool {
+                guard let c = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
+                return c
+            }
+        }
+
+        /// Call immediately BEFORE encoding a source's passes, with the bytes that
+        /// source will pin (its texture + any per-tile map textures). Flushes first when
+        /// the batch would exceed the budget — always admitting at least one source, so
+        /// a single frame larger than the whole budget still makes progress instead of
+        /// spinning.
+        func admit(bytes: Int) throws {
+            if liveBytes > 0, liveBytes + bytes > budget { try flush() }
+            liveBytes += bytes
+        }
+
+        /// Commit + wait, then start a fresh buffer. The wait is what actually frees the
+        /// batch: `commit` alone leaves the resources retained until the GPU is done.
+        private func flush() throws {
+            try complete()
+            cmd = try Self.makeBuffer(ctx)   // releases the retired buffer + its resources
+            liveBytes = 0; flushes += 1
+        }
+
+        /// Commit + wait the final buffer (the one carrying the resolve/collapse passes).
+        func complete() throws {
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            if let e = cmd.error { throw CompError.io("batch \(e.localizedDescription)") }
+        }
     }
 
     /// Composite by warping each source **directly into each output tile** — sources
@@ -246,9 +371,14 @@ struct OutOfCoreCompositor {
         // LRU caches keyed by source index.
         var texCache: [Int: (source: Source, w: Int, h: Int, bytes: Int)] = [:]
         var texOrder: [Int] = [], texBytes = 0
+        // Decode counter. A tile whose `sourceLoads` equals its `hits` re-decoded EVERY
+        // overlapping frame — which is both the wall-clock and the thermal cost of a
+        // cache too small to hold a tile's working set (see the tiles-done diag).
+        var sourceLoads = 0
         func source(_ i: Int) -> (Source, Int, Int)? {
             if let e = texCache[i] { texOrder.removeAll { $0 == i }; texOrder.append(i); return (e.source, e.w, e.h) }
             guard let l = loadSource(i) else { return nil }
+            sourceLoads += 1
             let bytes = l.width * l.height * 4
             texCache[i] = (l.source, l.width, l.height, bytes); texOrder.append(i); texBytes += bytes
             while texBytes > textureBudget, texOrder.count > 1, let old = texOrder.first {
@@ -276,6 +406,13 @@ struct OutOfCoreCompositor {
         let totalTiles = max(1, ((canvasW + tileSize - 1) / tileSize) * ((canvasH + tileSize - 1) / tileSize))
         var doneTiles = 0
 
+        // One polling thread for the whole tile loop: the per-tile transient lives and
+        // dies inside the tile body, so a point sample taken between tiles reads the
+        // baseline and reports no spike at all.
+        let tilePeak = FootprintProbe.Sampler()
+        defer { tilePeak.stop() }
+        _ = tilePeak.takePeak()   // arm from the pre-loop baseline
+
         // Column-major tile order: a source loaded for an x-band is reused down its
         // whole height before it's evicted (good cache locality for wide panoramas).
         var tx = 0
@@ -302,7 +439,22 @@ struct OutOfCoreCompositor {
                     let region = multiBand ? (px0, py0, px1 - px0, py1 - py0) : (tx, ty, tw, th)
                     let hits = jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), region) }
                     if hits.isEmpty { return }
-                    Stitcher.diag("  tile \(tx),\(ty) \(tw)x\(th) hits=\(hits.count) inMem=\(inMemory) cpu=\(pipes == nil) fp=\(Stitcher.footprintBytes() / 1_048_576)MB avail=\(Stitcher.availMB())MB texCacheMB=\(texBytes / 1_048_576) mapCacheMB=\(mapBytes / 1_048_576)")
+                    let loads0 = sourceLoads
+                    let fp0 = Stitcher.footprintBytes()
+                    var batchFlushes = 0
+                    defer {
+                        // Report the POLLED peak for this tile, not the footprint left
+                        // standing after it — the working set is gone by the time the
+                        // tile returns, which is how an O(hits) spike hid in a log that
+                        // showed a flat cache the whole run.
+                        let peak = tilePeak.takePeak(), end = Stitcher.footprintBytes()
+                        let mb = { (b: Int) in b / 1_048_576 }
+                        Self.tileStatsSink?(TileStat(tx: tx, ty: ty, tw: tw, th: th, hits: hits.count,
+                                                     startBytes: fp0, peakBytes: peak, endBytes: end,
+                                                     sourceLoads: sourceLoads - loads0,
+                                                     batchFlushes: batchFlushes))
+                        Stitcher.diag("  tile \(tx),\(ty) \(tw)x\(th) hits=\(hits.count) inMem=\(inMemory) cpu=\(pipes == nil) peak=\(mb(peak))MB (+\(mb(peak - fp0))MB) fp=\(mb(end))MB avail=\(Stitcher.availMB())MB texCacheMB=\(mb(texBytes)) mapCacheMB=\(mb(mapBytes)) loads=\(sourceLoads - loads0) batches=\(batchFlushes + 1)")
+                    }
 
                     if multiBand {
                         // Process the tile + a halo so the low-frequency bands are
@@ -336,18 +488,36 @@ struct OutOfCoreCompositor {
                                 let base = sizes[levels - 1]
                                 let baseAcc = deghost ? ctx.makeWorkingTexture(width: base.w, height: base.h) : nil
                                 if deghost && baseAcc == nil { throw CompError.io("gpu") }
-                                guard let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
+                                // All accumulators above are created ONCE and outlive every
+                                // batch — including the deghost `best`/`baseAcc` state, which
+                                // is what keeps the winner-take-all argmax global rather than
+                                // per-batch. Only the SOURCE-side textures are batched.
+                                let batch = try SourceBatch(ctx: ctx, budget: sourceResidencyBytes)
+                                defer { batchFlushes = batch.flushes }
                                 for (i, a) in (apyr + (baseAcc.map { [$0] } ?? [])).enumerated() {
                                     let s = i < levels ? sizes[i] : base
-                                    if let enc = cmd.makeComputeCommandEncoder() {
+                                    if let enc = batch.cmd.makeComputeCommandEncoder() {
                                         enc.setTexture(a, index: 0)
                                         ctx.dispatch2D(enc, pipeline: pipes.clear, width: s.w, height: s.h); enc.endEncoding()
                                     }
                                 }
+                                // Bytes this source pins in the command buffer until it
+                                // completes: its full-resolution texture plus, on the
+                                // warp-map path, the pair of r32Float map textures.
+                                let mapTexBytes = pw * ph * 4 * 2
                                 for job in hits {
-                                    guard case .metal(let src)? = source(job.index)?.0 else { continue }
+                                    try batch.admit(bytes: job.srcW * job.srcH * 4
+                                                         + (job.hInv == nil ? mapTexBytes : 0))
+                                    // Per-source pool: Metal hands back AUTORELEASED textures and
+                                    // encoders, so without a drain here a source evicted from the
+                                    // LRU still lives until the whole TILE's pool drains — the
+                                    // batching above would then bound nothing. (`continue` cannot
+                                    // cross a closure, so the guards below return instead.)
+                                    autoreleasepool {
+                                    let cmd = batch.cmd
+                                    guard case .metal(let src)? = source(job.index)?.0 else { return }
                                     if let hInv = job.hInv {
-                                        guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                        guard let enc = cmd.makeComputeCommandEncoder() else { return }
                                         var p = WarpHomographyParams(hInv: hInv,
                                             canvasOrigin: SIMD2(job.canvasRefOrigin.x + Int32(px0), job.canvasRefOrigin.y + Int32(py0)),
                                             srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather, weightExponent: 1)
@@ -355,11 +525,11 @@ struct OutOfCoreCompositor {
                                         enc.setBytes(&p, length: MemoryLayout<WarpHomographyParams>.stride, index: 0)
                                         ctx.dispatch2D(enc, pipeline: warpColorH, width: pw, height: ph); enc.endEncoding()
                                     } else {
-                                        guard let m = map(job.index) else { continue }
+                                        guard let m = map(job.index) else { return }
                                         let (xs, ys) = Self.sliceMap(m, px0: px0, py0: py0, pw: pw, ph: ph)
                                         guard let xt = floatTexture(xs, width: pw, height: ph),
                                               let yt = floatTexture(ys, width: pw, height: ph),
-                                              let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                              let enc = cmd.makeComputeCommandEncoder() else { return }
                                         var p = WarpMapParams(tileOrigin: SIMD2(0, 0), tileW: Int32(pw), tileH: Int32(ph),
                                                               srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather, weightExponent: 1)
                                         enc.setTexture(src, index: 0); enc.setTexture(xt, index: 1); enc.setTexture(yt, index: 2); enc.setTexture(gpyr[0], index: 3)
@@ -395,9 +565,10 @@ struct OutOfCoreCompositor {
                                         enc.setBytes(&p, length: MemoryLayout<PyramidParams>.stride, index: 0)
                                         ctx.dispatch2D(enc, pipeline: pyrAcc, width: sizes[k].w, height: sizes[k].h); enc.endEncoding()
                                     }
+                                    }   // autoreleasepool (one source)
                                 }
                                 if deghost, let pyrBase = pipes.pyrBase, let baseAcc,
-                                   let enc = cmd.makeComputeCommandEncoder() {
+                                   let enc = batch.cmd.makeComputeCommandEncoder() {
                                     var p = PyramidParams(gate: Self.pyramidDeghostGate)
                                     enc.setTexture(baseAcc, index: 0); enc.setTexture(apyr[levels - 1], index: 1)
                                     enc.setBytes(&p, length: MemoryLayout<PyramidParams>.stride, index: 0)
@@ -407,7 +578,7 @@ struct OutOfCoreCompositor {
                                 // winner's own coefficients (already single-source), so only
                                 // the smooth-blend path normalizes by the weight sum.
                                 for k in stride(from: levels - 1, through: 0, by: -1) {
-                                    guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                    guard let enc = batch.cmd.makeComputeCommandEncoder() else { continue }
                                     var p = PyramidParams(normalize: !deghost, hasCoarser: k < levels - 1)
                                     enc.setTexture(apyr[k], index: 0)
                                     // Never bind apyr[k] to both slots (read_write + sample);
@@ -416,7 +587,7 @@ struct OutOfCoreCompositor {
                                     enc.setBytes(&p, length: MemoryLayout<PyramidParams>.stride, index: 0)
                                     ctx.dispatch2D(enc, pipeline: pyrCollapse, width: sizes[k].w, height: sizes[k].h); enc.endEncoding()
                                 }
-                                if let enc = cmd.makeComputeCommandEncoder() {
+                                if let enc = batch.cmd.makeComputeCommandEncoder() {
                                     // Deghost gates on the winner's RAW coverage weight (the same
                                     // 0.01 the two-band resolve used); the smooth path on the
                                     // finest level's accumulated weight.
@@ -425,8 +596,7 @@ struct OutOfCoreCompositor {
                                     enc.setBytes(&p, length: MemoryLayout<PyramidParams>.stride, index: 0)
                                     ctx.dispatch2D(enc, pipeline: pyrFinish, width: pw, height: ph); enc.endEncoding()
                                 }
-                                cmd.commit(); cmd.waitUntilCompleted()
-                                if let e = cmd.error { throw CompError.io("pyramid \(e.localizedDescription)") }
+                                try batch.complete()
                                 try writeTile(apyr[0], srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
                                               canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
                             } else {
@@ -506,24 +676,32 @@ struct OutOfCoreCompositor {
                                   let lowSmall = ctx.makeWorkingTexture(width: lw, height: lh),
                                   let lowAcc = ctx.makeWorkingTexture(width: pw, height: ph),
                                   let highAcc = ctx.makeWorkingTexture(width: pw, height: ph),
-                                  let outTex = ctx.makeWorkingTexture(width: pw, height: ph, cpuReadable: true),
-                                  let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
+                                  let outTex = ctx.makeWorkingTexture(width: pw, height: ph, cpuReadable: true)
+                            else { throw CompError.io("gpu") }
                             // Deghost keeps the winner's own low band as the precision
                             // fallback for the resolve (see band_resolve_deghost).
                             let lowBest = deghost ? ctx.makeWorkingTexture(width: pw, height: ph) : nil
                             if deghost && lowBest == nil { throw CompError.io("gpu") }
+                            let batch = try SourceBatch(ctx: ctx, budget: sourceResidencyBytes)
+                            defer { batchFlushes = batch.flushes }
                             for acc in [lowAcc, highAcc] + (lowBest.map { [$0] } ?? []) {
-                                if let enc = cmd.makeComputeCommandEncoder() {
+                                if let enc = batch.cmd.makeComputeCommandEncoder() {
                                     enc.setTexture(acc, index: 0); ctx.dispatch2D(enc, pipeline: pipes.clear, width: pw, height: ph); enc.endEncoding()
                                 }
                             }
                             // High band is blended near-winner-take-all (sharp detail, no
                             // cross-blur ghosting); the low band stays smooth (exposure).
                             var band = BandParams(factor: Int32(bandFactor), exponent: 8)
+                            let mapTexBytes = pw * ph * 4 * 2
                             for job in hits {
-                                guard case .metal(let src)? = source(job.index)?.0 else { continue }
+                                try batch.admit(bytes: job.srcW * job.srcH * 4
+                                                     + (job.hInv == nil ? mapTexBytes : 0))
+                                // Per-source pool — see the pyramid path.
+                                autoreleasepool {
+                                let cmd = batch.cmd
+                                guard case .metal(let src)? = source(job.index)?.0 else { return }
                                 if let hInv = job.hInv {
-                                    guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                    guard let enc = cmd.makeComputeCommandEncoder() else { return }
                                     var p = WarpHomographyParams(hInv: hInv,
                                         canvasOrigin: SIMD2(job.canvasRefOrigin.x + Int32(px0), job.canvasRefOrigin.y + Int32(py0)),
                                         srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather, weightExponent: 1)
@@ -531,11 +709,11 @@ struct OutOfCoreCompositor {
                                     enc.setBytes(&p, length: MemoryLayout<WarpHomographyParams>.stride, index: 0)
                                     ctx.dispatch2D(enc, pipeline: warpColorH, width: pw, height: ph); enc.endEncoding()
                                 } else {
-                                    guard let m = map(job.index) else { continue }
+                                    guard let m = map(job.index) else { return }
                                     let (xs, ys) = Self.sliceMap(m, px0: px0, py0: py0, pw: pw, ph: ph)
                                     guard let xt = floatTexture(xs, width: pw, height: ph),
                                           let yt = floatTexture(ys, width: pw, height: ph),
-                                          let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                          let enc = cmd.makeComputeCommandEncoder() else { return }
                                     var p = WarpMapParams(tileOrigin: SIMD2(0, 0), tileW: Int32(pw), tileH: Int32(ph),
                                                           srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather, weightExponent: 1)
                                     enc.setTexture(src, index: 0); enc.setTexture(xt, index: 1); enc.setTexture(yt, index: 2); enc.setTexture(color, index: 3)
@@ -565,14 +743,14 @@ struct OutOfCoreCompositor {
                                     }
                                     ctx.dispatch2D(enc, pipeline: bandAcc, width: pw, height: ph); enc.endEncoding()
                                 }
+                                }   // autoreleasepool (one source)
                             }
-                            if let enc = cmd.makeComputeCommandEncoder() {
+                            if let enc = batch.cmd.makeComputeCommandEncoder() {
                                 enc.setTexture(lowAcc, index: 0); enc.setTexture(highAcc, index: 1); enc.setTexture(outTex, index: 2)
                                 if let lowBest { enc.setTexture(lowBest, index: 3) }
                                 ctx.dispatch2D(enc, pipeline: bandRes, width: pw, height: ph); enc.endEncoding()
                             }
-                            cmd.commit(); cmd.waitUntilCompleted()
-                            if let e = cmd.error { throw CompError.io("band \(e.localizedDescription)") }
+                            try batch.complete()
                             try writeTile(outTex, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
                                           canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
                         } else {
@@ -629,16 +807,24 @@ struct OutOfCoreCompositor {
                     if let pipes {
                         let ctx = pipes.ctx
                         guard let accum = ctx.makeWorkingTexture(width: tw, height: th),
-                              let outTex = ctx.makeWorkingTexture(width: tw, height: th, cpuReadable: true),
-                              let cmd = ctx.commandQueue.makeCommandBuffer() else { throw CompError.io("gpu") }
-                        if let enc = cmd.makeComputeCommandEncoder() {
+                              let outTex = ctx.makeWorkingTexture(width: tw, height: th, cpuReadable: true)
+                        else { throw CompError.io("gpu") }
+                        let batch = try SourceBatch(ctx: ctx, budget: sourceResidencyBytes)
+                        defer { batchFlushes = batch.flushes }
+                        if let enc = batch.cmd.makeComputeCommandEncoder() {
                             enc.setTexture(accum, index: 0)
                             ctx.dispatch2D(enc, pipeline: pipes.clear, width: tw, height: th); enc.endEncoding()
                         }
+                        let mapTexBytes = tw * th * 4 * 2
                         for job in hits {
-                            guard case .metal(let src)? = source(job.index)?.0 else { continue }
+                            try batch.admit(bytes: job.srcW * job.srcH * 4
+                                                 + (job.hInv == nil ? mapTexBytes : 0))
+                            // Per-source pool — see the pyramid path.
+                            autoreleasepool {
+                            let cmd = batch.cmd
+                            guard case .metal(let src)? = source(job.index)?.0 else { return }
                             if let hInv = job.hInv {
-                                guard let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                guard let enc = cmd.makeComputeCommandEncoder() else { return }
                                 var p = WarpHomographyParams(hInv: hInv,
                                     canvasOrigin: SIMD2(job.canvasRefOrigin.x + Int32(tx), job.canvasRefOrigin.y + Int32(ty)),
                                     srcW: Int32(job.srcW), srcH: Int32(job.srcH), featherMargin: job.feather,
@@ -647,13 +833,13 @@ struct OutOfCoreCompositor {
                                 enc.setBytes(&p, length: MemoryLayout<WarpHomographyParams>.stride, index: 0)
                                 ctx.dispatch2D(enc, pipeline: pipes.warpH, width: tw, height: th); enc.endEncoding()
                             } else {
-                                guard let m = map(job.index) else { continue }
+                                guard let m = map(job.index) else { return }
                                 // Index by the map's OWN rect (buildMaps), not job.footprint (warpRoi):
                                 // those ROIs differ for spherical warps → array overrun + row shift.
-                                guard let r = Self.intersectMap(m, tx: tx, ty: ty, tw: tw, th: th) else { continue }
+                                guard let r = Self.intersectMap(m, tx: tx, ty: ty, tw: tw, th: th) else { return }
                                 guard let xt = floatTexture(r.xs, width: r.iw, height: r.ih),
                                       let yt = floatTexture(r.ys, width: r.iw, height: r.ih),
-                                      let enc = cmd.makeComputeCommandEncoder() else { continue }
+                                      let enc = cmd.makeComputeCommandEncoder() else { return }
                                 var p = WarpMapParams(tileOrigin: SIMD2(Int32(r.ox), Int32(r.oy)),
                                                       tileW: Int32(r.iw), tileH: Int32(r.ih), srcW: Int32(job.srcW), srcH: Int32(job.srcH),
                                                       featherMargin: job.feather, weightExponent: job.weightExponent)
@@ -662,13 +848,13 @@ struct OutOfCoreCompositor {
                                 enc.setBytes(&p, length: MemoryLayout<WarpMapParams>.stride, index: 0)
                                 ctx.dispatch2D(enc, pipeline: pipes.warpM, width: r.iw, height: r.ih); enc.endEncoding()
                             }
+                            }   // autoreleasepool (one source)
                         }
-                        if let enc = cmd.makeComputeCommandEncoder() {
+                        if let enc = batch.cmd.makeComputeCommandEncoder() {
                             enc.setTexture(accum, index: 0); enc.setTexture(outTex, index: 1)
                             ctx.dispatch2D(enc, pipeline: pipes.normalize, width: tw, height: th); enc.endEncoding()
                         }
-                        cmd.commit(); cmd.waitUntilCompleted()
-                        if let e = cmd.error { throw CompError.io("stream \(e.localizedDescription)") }
+                        try batch.complete()
                         try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th, canvasH: canvasH, outRowBytes: outRowBytes,
                                       rawData: &rawData, useMemory: inMemory, file: outFH)
                     } else {
@@ -709,7 +895,12 @@ struct OutOfCoreCompositor {
         // itself realizes the full canvas — otherwise the two peak together and OOM.
         texCache.removeAll(); texOrder.removeAll(); texBytes = 0
         mapCache.removeAll(); mapOrder.removeAll(); mapBytes = 0
-        Stitcher.diag("STAGE tiles-done: fp=\(Stitcher.footprintBytes() / 1_048_576)MB inMem=\(inMemory) encode=\(encodeOutput)")
+        tilePeak.stop()
+        // `loads` far above the source count means the LRU is smaller than a tile's
+        // working set, so every tile re-decodes every frame it overlaps. That is a
+        // wall-clock AND a thermal cost (sustained JPEG decode + texture upload), and
+        // it is invisible in a footprint trace because each decode is transient.
+        Stitcher.diag("STAGE tiles-done: fp=\(Stitcher.footprintBytes() / 1_048_576)MB inMem=\(inMemory) encode=\(encodeOutput) sourceLoads=\(sourceLoads)")
         if inMemory {
             try FootprintProbe.measure("encode-inmemory \(canvasW)x\(canvasH)") {
                 try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
@@ -1068,6 +1259,51 @@ enum FootprintProbe {
     @discardableResult
     static func measure<T>(_ label: String, _ body: () throws -> T) rethrows -> T {
         try sample(label, body).value
+    }
+
+    /// Continuous peak sampler for a LOOP whose individual iterations are too short
+    /// to wrap in `measure` (spawning a thread per out-of-core tile would cost more
+    /// than it measures) but whose per-iteration transient is the whole story.
+    ///
+    /// One polling thread runs for the loop; `takePeak()` returns the maximum seen
+    /// since the previous call and re-arms from the current footprint. That turns the
+    /// per-tile diag from a point sample — which reads whatever happens to be resident
+    /// when the tile ENDS, i.e. after the tile's working set has already been released
+    /// — into the peak the tile actually reached. The device log that led here was
+    /// point-sampled, which is why the per-tile transient had to be inferred from
+    /// `hits` instead of read off directly.
+    final class Sampler: @unchecked Sendable {
+        private let lock = NSLock()
+        private var maxV = 0
+        private var running = true
+        private var thread: Thread?
+
+        init(intervalSeconds: Double = 0.005) {
+            let t = Thread { [weak self] in
+                while let s = self, s.isRunning {
+                    s.note(Stitcher.footprintBytes())
+                    Thread.sleep(forTimeInterval: intervalSeconds)
+                }
+            }
+            t.stackSize = 64 * 1024
+            thread = t
+            t.start()
+        }
+
+        private var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return running }
+        func note(_ v: Int) { lock.lock(); if v > maxV { maxV = v }; lock.unlock() }
+
+        /// Max footprint since the previous `takePeak()`, re-arming at the current value.
+        func takePeak() -> Int {
+            let now = Stitcher.footprintBytes()
+            lock.lock(); defer { lock.unlock() }
+            let v = max(maxV, now)
+            maxV = now
+            return v
+        }
+
+        func stop() { lock.lock(); running = false; lock.unlock(); thread = nil }
+        deinit { stop() }
     }
 
     /// `measure` plus the numbers: the peak `phys_footprint` seen while `body` ran and

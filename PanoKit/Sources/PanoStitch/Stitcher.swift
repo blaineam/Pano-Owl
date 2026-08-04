@@ -150,17 +150,26 @@ public struct Stitcher: Sendable {
     /// canvas isn't memory-bound; this only stops pathological (degenerate-geometry)
     /// explosions. (Very large outputs are disk- and encode-bound on a phone.)
     public var maxCanvasLongSide: Int = 65536
-    /// Effective canvas long-side cap, bounded by LIVE available memory on iOS so neither a
-    /// legitimately huge pano nor a DIVERGED registration can allocate a canvas/warp the app
-    /// can't afford (the out-of-core compositor still streams, but the warp working set and a
-    /// possible in-memory canvas scale with this). Desktop keeps the full cap.
-    /// Output canvas long-side ceiling. Now that the compositor streams tiles to disk AND the
-    /// encoder streams a BigTIFF strip-by-strip (StreamingTIFF), the canvas size no longer
-    /// bounds RAM — so we allow the full gigapixel range on iOS too. A diverged registration
-    /// can't run away here: the per-projection backstops (projection: canvas ≤ 8× the input
-    /// pixels; planar: `planarComposeScale`'s stretch/scatter fails + 4× detail rescale)
-    /// fail those cleanly before compositing. Per-frame warp maps stay modest for real
-    /// many-frame captures (each frame covers a fraction of the canvas).
+    /// Output canvas long-side ceiling — deliberately still the full `maxCanvasLongSide`,
+    /// i.e. NOT scaled by available memory.
+    ///
+    /// The original justification ("the canvas size no longer bounds RAM" because compose
+    /// and encode both stream) was half right and half wrong, and the wrong half caused a
+    /// jetsam. Right: nothing holds the canvas, so canvas AREA genuinely costs no RAM —
+    /// tiles stream to the raw16 file and `StreamingTIFF` encodes strip-by-strip. Wrong:
+    /// per-TILE cost was never bounded either, because a tile's command buffer pinned one
+    /// full-resolution texture per overlapping frame. That term grows with capture
+    /// DENSITY, not with canvas size, so shrinking the canvas would not have fixed it —
+    /// and capping the canvas to make the symptom go away would have traded a crash for a
+    /// permanent, silent resolution loss on exactly the careful high-overlap captures that
+    /// deserve the most pixels.
+    ///
+    /// So the thing that scales with live available memory is `sourceResidencyBudget()`
+    /// (per-tile residency) and `cacheBudget()` (the LRUs) — the terms that actually
+    /// consume RAM. The canvas stays uncapped. A diverged registration still can't run
+    /// away: the per-projection backstops (projection: canvas ≤ 8× the input pixels;
+    /// planar: `planarComposeScale`'s stretch/scatter fails + 4× detail rescale) reject
+    /// those before compositing.
     var effectiveCanvasLongSide: Int { maxCanvasLongSide }
     /// Composite entirely in RAM (no scratch temp files, encode straight from memory)
     /// when (footprints + canvas) bytes fit this budget — so a large stitch writes
@@ -351,14 +360,26 @@ public struct Stitcher: Sendable {
         var compositor = OutOfCoreCompositor(compute: compute)
         compositor.tileSize = compositorTileSize
         compositor.chunkSize = warpChunkSize
+        compositor.sourceResidencyBytes = Self.sourceResidencyBudget()
         #if os(iOS)
-        // Each tile allocates working textures + per-overlapping-source warp-map arrays/
-        // textures that the tile's command buffer retains all at once. A big tile on a wide
-        // pano (many overlapping frames) stacks those into gigabytes → jetsam. A smaller tile
-        // overlaps fewer sources and uses a far smaller working set, at the cost of more tiles.
-        compositor.tileSize = min(compositor.tileSize, 1024)
-        compositor.chunkSize = min(compositor.chunkSize, 1024)
+        let constrainedTiles = true
+        #else
+        // Honour the memory override on desktop too, so replaying a device capture with
+        // `PANO_AVAIL_MB` reproduces the device's TILE GEOMETRY as well as its budgets —
+        // otherwise the replay composes 2048 tiles against a 1024-tile trace and the
+        // per-tile numbers aren't comparable. Same "constrained" convention `cacheBudget`
+        // and `fitsInMemory` already use.
+        let constrainedTiles = Self.availMemoryOverrideMB != nil || getenv("PANO_AVAIL_MB") != nil
         #endif
+        if constrainedTiles {
+            // Tile size trades throughput for memory LINEARLY and does not change how the
+            // per-tile working set scales with the number of overlapping frames — that is
+            // `sourceResidencyBytes`' job (batched command buffers). This cap stays only
+            // because the pyramid working textures themselves are ∝ tile², and 1024 is a
+            // sane per-tile granularity on a phone.
+            compositor.tileSize = min(compositor.tileSize, 1024)
+            compositor.chunkSize = min(compositor.chunkSize, 1024)
+        }
 
         let wantsProjection = request.options.projection == .spherical
                            || request.options.projection == .cylindrical
@@ -571,6 +592,44 @@ public struct Stitcher: Sendable {
             if avail > 0 { b = min(b, Int(Double(avail) * 0.12)) }
         }
         return max(150_000_000, b)
+    }
+
+    /// Ceiling on the source/warp-map textures ONE output tile may hold live at once
+    /// (`OutOfCoreCompositor.sourceResidencyBytes`).
+    ///
+    /// This is the term that used to be unbounded. A command buffer retains everything
+    /// its encoders bind until it completes, so a tile that encoded all N overlapping
+    /// frames in one buffer pinned N full-resolution source textures at the same
+    /// instant — 2.1 GB at N = 11 on the 48.8 MP capture that jetsam-killed a 232 MP
+    /// stitch. Batching the tile's source loop against this budget makes the per-tile
+    /// peak O(budget) instead of O(overlap), so *capture density no longer feeds
+    /// memory*.
+    ///
+    /// Scaled off LIVE available memory rather than a constant, because the thing it
+    /// has to fit inside shrinks under memory pressure. 15% of headroom sits below the
+    /// LRU cache's 12% + one source, and the floor guarantees at least one full-frame
+    /// texture so a batch always makes progress (`SourceBatch.admit` admits one source
+    /// unconditionally in any case). This bounds RESIDENCY only — it never caps the
+    /// canvas, the tile size, or the output resolution.
+    ///
+    /// `sourceResidencyOverrideBytes` exists so a test can replay a real capture with
+    /// the budget removed and measure what the pre-fix shape actually cost, instead of
+    /// asserting against a number nobody has ever observed.
+    nonisolated(unsafe) static var sourceResidencyOverrideBytes: Int?
+
+    static func sourceResidencyBudget() -> Int {
+        if let o = sourceResidencyOverrideBytes { return o }
+        var b = 512_000_000
+        #if os(iOS)
+        let constrained = true
+        #else
+        let constrained = availMemoryOverrideMB != nil
+        #endif
+        if constrained {
+            let avail = availBytes()
+            if avail > 0 { b = min(b, Int(Double(avail) * 0.15)) }
+        }
+        return max(200_000_000, b)
     }
 
     // MARK: - Planar compose (full-res homography, streamed)

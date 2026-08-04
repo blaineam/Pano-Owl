@@ -6,6 +6,19 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Fixed
+- **Blending no longer runs out of memory on large captures.** A 16-frame,
+  48.8 MP-per-frame capture (232 MP canvas) got the phone hot and was then killed
+  by jetsam partway through blending. A Metal command buffer retains every
+  resource its encoders bind until it *completes*, and each output tile was one
+  command buffer — so a tile overlapping 11 source frames pinned 11 full-resolution
+  source textures at once (~195 MB each, ~2.1 GB) no matter what the LRU cache
+  did. Tiles are now composed in byte-bounded batches that commit and drain
+  between groups, so peak memory is flat in overlap count instead of growing with
+  it: transient 2121 MB -> 662 MB at 11 overlapping frames, worst peak 3245 MB ->
+  1876 MB, for +2.2% compose time. Blend output is bit-identical (asserted at
+  1-per-batch, 2-per-batch and unbatched, with deghost both on and off).
+
 ## [2.3.0] - 2026-08-03
 
 ### Added
