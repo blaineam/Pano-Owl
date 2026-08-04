@@ -45,16 +45,30 @@ done
 
 cd "$CI_PRIMARY_REPOSITORY_PATH"
 
-# OpenCV's Obj-C binding generator runs a bare `python` from inside an Xcode Run
-# Script phase. Those phases get a sanitized PATH that does NOT include the build
-# script's mktemp shim dir, so `python` resolves to /usr/bin/python — the
-# xcode-select stub — and dies ("Failed to locate 'python'"). Homebrew's bin IS
-# on the default PATH, so drop a durable python→python3 symlink there. Guarded so
-# it only acts when a real `python` is absent (e.g. Xcode Cloud, not a dev Mac).
+# A durable python→python3 shim. This is now BELT-AND-BRACES ONLY: the OpenCV
+# build no longer runs any Python (CVPrebuilt/build-opencv-xcframework.sh passes
+# --without objc, which deletes the one Run Script phase that did). Keep it for
+# any future tool that execs a bare `python`, but do not trust it to fix that
+# class of failure on its own — the previous attempt put this symlink in
+# Homebrew's bin on the theory that Homebrew is on the default PATH, and the
+# build still resolved /usr/bin/python and died. An Xcode Run Script phase gets a
+# PATH we do not control, and /usr/bin wins there.
+#
+# So: prefer /usr/local/bin, which /etc/paths lists AHEAD of /usr/bin, and fall
+# back to Homebrew's bin if it isn't writable. Guarded so it only acts when a real
+# `python` is absent (i.e. Xcode Cloud, not a dev Mac).
 if ! command -v python >/dev/null 2>&1; then
-  BREW_BIN="$(brew --prefix)/bin"
-  ln -sf "$(command -v python3)" "${BREW_BIN}/python"
-  echo "Shimmed python → $(command -v python3) at ${BREW_BIN}/python"
+  PY3="$(command -v python3)"
+  if [ -w /usr/local/bin ] || mkdir -p /usr/local/bin 2>/dev/null; then
+    SHIM_DIR=/usr/local/bin
+  else
+    SHIM_DIR="$(brew --prefix)/bin"
+  fi
+  if ln -sf "$PY3" "${SHIM_DIR}/python" 2>/dev/null; then
+    echo "Shimmed python → ${PY3} at ${SHIM_DIR}/python"
+  else
+    echo "NOTE: could not write a python shim; harmless — the OpenCV build needs no python."
+  fi
 fi
 
 # CVBridge links a lean opencv2.xcframework that is gitignored (~90 MB). When it

@@ -55,6 +55,49 @@ semantic versioning.
   work directory the stitch already deletes when it finishes.
 
 ### Fixed
+- **OpenCV was being compiled unoptimised, and is now built at `-O3`.** Found
+  while fixing the cloud build: the vendored OpenCV — which is where
+  registration, feature matching and bundle adjustment actually run — was being
+  compiled at **`-O0`, with libc++ debug hardening**, in a directory named
+  `Release-iphoneos`. CMake's Xcode generator doesn't put optimisation on the
+  compiler command line; it parses `-O` out of the CMake flags and renders it as
+  an Xcode build setting. OpenCV overwrites the Release flag string and leaves no
+  `-O` in it, so there was nothing to parse and the setting defaulted to zero.
+  (`-DCMAKE_BUILD_TYPE=Release` can't help — multi-config generators ignore it.)
+  The tell was in the configure log all along, looking like a formatting quirk:
+  `C++ flags (Release): -fsigned-char`. It went unnoticed because the binary is
+  gitignored and the copy on this machine was built by an older toolchain that
+  still emitted `-O3`, so local builds stayed fast while every rebuilt or CI-built
+  one was slow.
+
+  Two things are worth being precise about. First, it affected the **iOS device
+  and simulator slices only** — the macOS slice always compiled at `-O3`, which is
+  exactly why nothing caught it: the engine test suite runs on macOS and therefore
+  could not see it (its total moved 350.6s → 346.7s, i.e. noise). Second, no
+  speed-up has been *measured* on iOS yet; what is verified is that the compiler
+  flags are now correct and that the emitted code matches the last known-good
+  binary byte-for-byte in size (the same object file: 94,216 B before, 381,360 B
+  unoptimised, 94,224 B now). The practical effect on stitch time on a phone still
+  wants measuring against a real capture.
+
+- **Xcode Cloud can build the app again** (no user-visible change; this is what
+  gates TestFlight). Every cloud build died in the post-clone step while
+  compiling the vendored OpenCV, on a message that points at the wrong thing:
+  `python: error: Failed to locate 'python'`. Nothing in Pano Owl runs Python.
+  OpenCV's **Obj-C binding generator** does, from inside an Xcode Run Script
+  phase — and OpenCV chooses that interpreter at CMake *configure* time, falling
+  back to the bare string `python` when it can't find one (the configure log says
+  so 1000 lines earlier, in one word: `Python (for build): NO`). A dev Mac has
+  Homebrew's `python3`, so CMake bakes in an absolute path and the failure never
+  reproduces locally; the cloud image has none, so the phase runs bare `python`
+  and hits `/usr/bin/python` — the xcode-select stub for a Python 2 that macOS no
+  longer ships. The previous fix chased this with a `python`→`python3` symlink,
+  which lost anyway because a Run Script phase gets a PATH we don't control. The
+  real fix is that we never wanted those Obj-C bindings: CVBridge is C++ and
+  includes the OpenCV C++ headers directly, so the module is now excluded
+  outright, deleting the only build step that needed Python at all. The
+  framework also gets smaller as a result.
+
 - **"Auto-crop edges" now actually crops.** The switch in the stitch sheet (and
   the matching Shortcuts setting) has been on by default and connected to
   nothing: the only code that honoured it was the HDR exposure-fuse path, which

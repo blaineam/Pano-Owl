@@ -7,8 +7,11 @@
 # We keep only the modules the stitching detail pipeline needs and drop the rest
 # to shrink the binary and cut App Store / Xcode Cloud upload size:
 #   keep: core imgproc features2d calib3d flann imgcodecs stitching
-#   drop: video dnn ml objdetect photo(*) gapi highgui videoio js python java
+#   drop: video dnn ml objdetect photo(*) gapi highgui videoio objc(**) js python java
 # (*) photo carries some HDR helpers; we do HDR in Metal, so it's dropped.
+# (**) objc is the Obj-C/Swift binding wrapper. CVBridge is C++ and includes the
+#      opencv2/*.hpp headers directly, so it was always dead weight — and dropping
+#      it is also what unbreaks Xcode Cloud. See the long note at the build call.
 #
 # Lesson carried from the Ari MLX XCFramework pipeline: do NOT set
 # BUILD_LIBRARY_FOR_DISTRIBUTION on the consuming side for this binary — it is a
@@ -16,8 +19,9 @@
 # caused module-verification breakage on sibling projects.
 set -euo pipefail
 
-# OpenCV's Obj-C/Python source generators invoke a bare `python`; modern macOS
-# ships only `python3`. Shim it onto PATH for the duration of the build.
+# A bare `python` is still shimmed onto PATH as defence in depth, but it is NOT
+# what makes this build work — see the --without objc note below. Modern macOS
+# ships only `python3`, and this shim only helps processes that inherit OUR PATH.
 PYSHIM="$(mktemp -d)"
 ln -sf "$(command -v python3)" "${PYSHIM}/python"
 export PATH="${PYSHIM}:${PATH}"
@@ -69,14 +73,93 @@ export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
 echo "  deployment targets: iOS ${IPHONEOS_DEPLOYMENT_TARGET}, macOS ${MACOSX_DEPLOYMENT_TARGET}"
 
-# OpenCV 4.x ships platforms/apple/build_xcframework.py which assembles iOS +
-# iOS-simulator (and optionally macOS/visionOS) slices into one xcframework.
+# ── Force a genuinely OPTIMISED build ─────────────────────────────────────────
+# Without this the "Release" slices compile at -O0. Not a typo: -O0, in a folder
+# called Release-iphoneos, with libc++ debug hardening on top —
+#
+#   '-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG' -fpascal-strings -O0
+#
+# and OpenCV's own configure summary admits it in a line that is easy to read
+# straight past, because it looks like a formatting quirk rather than a defect:
+#
+#   --     C++ flags (Release):         -fsigned-char
+#
+# No -O3, no -DNDEBUG. The mechanism: CMake's **Xcode generator** does not put
+# optimisation on the compiler command line, it PARSES -O out of the CMake flags
+# and renders it as the GCC_OPTIMIZATION_LEVEL build setting. OpenCV overwrites
+# CMAKE_CXX_FLAGS_RELEASE with its own string and leaves no -O in it, so there is
+# nothing to parse and the setting defaults to 0. `-DCMAKE_BUILD_TYPE=Release`
+# cannot save it — that variable is ignored by multi-config generators.
+#
+# Reproduced in a three-line CMake project rather than inferred, because the
+# claim is surprising (Release / GCC_OPTIMIZATION_LEVEL):
+#   plain project                             → 0
+#   + CMAKE_CXX_FLAGS_RELEASE=-fsigned-char   → 0     (OpenCV's situation)
+#   + CXXFLAGS=-O3                            → 3     (the fix)
+#
+# This is why the previously vendored binary was ~2.5x SMALLER than a fresh one:
+# it was built by an older toolchain that still emitted -O3, and every rebuild
+# since has been quietly shipping unoptimised OpenCV. That matters here more than
+# it would elsewhere — registration, matching and bundle adjustment are the CPU
+# stages, and they run entirely inside this library.
+export CFLAGS="${CFLAGS:-} -O3 -DNDEBUG"
+export CXXFLAGS="${CXXFLAGS:-} -O3 -DNDEBUG"
+
+# CMake seeds CMAKE_<LANG>_FLAGS from CFLAGS/CXXFLAGS **only on the first
+# configure of a build tree** — a warm tree reuses its cache and silently ignores
+# the exports above. Discard the build tree (NOT the downloaded source) so the
+# flags always take effect; otherwise this fix would appear to work on a cold CI
+# machine and do nothing on a dev Mac that had built before.
+rm -rf "${WORK}/_build"
+
+# `--without objc` is LOAD-BEARING, not just a size trim. It is what fixes
+# Xcode Cloud, and the failure it removes is worth spelling out because the
+# symptom points somewhere else entirely:
+#
+#   python: error: Failed to locate 'python'.
+#   xcode-select: Failed to locate 'python', requesting installation of
+#                 command line developer tools.
+#   ** BUILD FAILED **  PhaseScriptExecution Generate .../gen_opencv_objc_source_ios
+#
+# The Obj-C *binding generator* — and nothing else in this build — runs a Python
+# script from inside an Xcode Run Script phase. OpenCV picks the interpreter for
+# that phase at CONFIGURE time in cmake/OpenCVDetectPython.cmake, and when
+# detection fails it falls back to the bare literal string "python"
+# (PYTHON_DEFAULT_EXECUTABLE). The configure log tells you this a thousand lines
+# before the error, in one word:
+#
+#   --   Python (for build):            NO
+#
+# On a dev Mac cmake finds Homebrew's python3 and bakes in an ABSOLUTE path, so
+# the shim above is never consulted and this never reproduces locally. On the
+# Xcode Cloud image cmake finds nothing, the phase execs bare "python", and a
+# Run Script phase gets a sanitized PATH in which /usr/bin precedes anything we
+# prepended — so it hits /usr/bin/python, the xcode-select stub for the Python 2
+# that macOS no longer ships. Chasing that with a better-placed symlink is
+# whack-a-mole against a PATH we do not control (that was the previous attempt,
+# a python→python3 link in Homebrew's bin; it did not survive into the phase).
+#
+# There is no --cmake_flags escape hatch on build_framework.py, so we cannot
+# simply hand it -DPYTHON_DEFAULT_EXECUTABLE. But we do not want the Obj-C
+# wrapper AT ALL: CVBridge is C++ and includes opencv2/*.hpp directly, so the
+# generated Obj-C classes are dead weight we then strip. Excluding the module
+# deletes the only Python-dependent build step outright — this build no longer
+# needs a `python` on PATH, on any machine.
+#
+# Verified safe against build_framework.py 4.11.0 rather than assumed:
+#   • --without objc → build_objc_wrapper=False (l.65) → -DBUILD_opencv_objc=OFF (l.222)
+#   • `cmake_install.cmake` runs UNCONDITIONALLY (l.321), so the install/include
+#     tree that cv_headers is copied from below is unaffected.
+#   • mergeLibs (l.338) folds the objc framework binary in only when the wrapper
+#     was built; without it that list is simply empty and every module we keep is
+#     still merged into the static lib.
 python3 "${SRC}/platforms/apple/build_xcframework.py" \
   --out "${WORK}/_build" \
   --iphoneos_archs arm64 \
   --iphonesimulator_archs arm64 \
   --macos_archs arm64 \
   --build_only_specified_archs \
+  --without objc \
   --without video --without dnn --without ml --without objdetect \
   --without photo --without gapi --without highgui --without videoio \
   --disable PROTOBUF --disable-bitcode

@@ -51,6 +51,16 @@ targets are additive, not a rewrite.
 
 ## Build
 
+The lean `opencv2.xcframework` that `CVBridge` links is **gitignored** (~60 MB),
+so a fresh clone has to build it once — roughly 20 minutes, and only again when
+`OPENCV_VERSION` changes:
+
+```bash
+./CVPrebuilt/build-opencv-xcframework.sh   # vendors into PanoKit/Vendor + cv_headers
+```
+
+Then:
+
 ```bash
 xcodegen generate                 # project.yml is the source of truth
 open PanoOwl.xcodeproj
@@ -61,14 +71,20 @@ xcodebuild -scheme PanoOwl -destination 'generic/platform=iOS Simulator' build
 Engine tests:
 
 ```bash
-cd PanoKit && swift test
+cd PanoKit && swift test --no-parallel
 ```
+
+`--no-parallel` is required, not a preference: a dozen suites measure
+`phys_footprint`, which is per-process, while Swift Testing runs suites
+concurrently — so in parallel a neighbour's allocation lands inside another
+test's measurement window and fails it. See the note in `soren.config.mjs`.
 
 Bundle id `com.blainemiller.OwlPano` is preserved from v1 — this ships as the
 next major App Store version, not a new listing.
 
 ## Status
 
-Built in sequenced milestones (see `CHANGELOG.md`). The current foundation builds
-and archives with the stitching core stubbed; the **About** tab reports the engine
-state honestly until the OpenCV backend is linked.
+Shipping. The OpenCV backend is linked (`PANO_CV_STUB=0`) and the full engine —
+registration, bundle adjustment, multi-band blending, HDR, the out-of-core
+compositor and the reference-free quality gate — is live; see `CHANGELOG.md` for
+what landed when. The **About** tab reports the engine state at runtime.
