@@ -46,6 +46,29 @@ fi
 
 SRC="${WORK}/opencv-${OPENCV_VERSION}"
 
+# OpenCV 4.11's platforms/ios/build_framework.py still defaults
+# IPHONEOS_DEPLOYMENT_TARGET to 9.0, and platforms/osx/build_framework.py
+# defaults MACOSX_DEPLOYMENT_TARGET to 10.12. Xcode 26+ REJECTS both outright —
+#
+#   error: The iOS deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 9.0,
+#          but the range of supported deployment target versions is 15.0 to 27.0.x
+#
+# — for every CMake target, so the slice fails before a single file compiles.
+# This is what broke Xcode Cloud (runs #16-#20 all died here, on BOTH the iOS and
+# macOS archives, with only "ci_post_clone.sh exited 1" surfacing in the UI).
+#
+# The environment is the ONLY way to set these: build_xcframework.py has no
+# --*_deployment_target flag of its own, and an unrecognised flag is passed
+# through to BOTH the ios and osx scripts — so --iphoneos_deployment_target would
+# be handed to the macOS script, which rejects it. Both scripts read these env
+# vars as their argparse default, so exporting them works for every slice.
+#
+# Values sit below PanoKit's own floors (iOS 17 / macOS 14), so nothing the
+# engine targets is affected; they only have to clear Xcode's minimum.
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+echo "  deployment targets: iOS ${IPHONEOS_DEPLOYMENT_TARGET}, macOS ${MACOSX_DEPLOYMENT_TARGET}"
+
 # OpenCV 4.x ships platforms/apple/build_xcframework.py which assembles iOS +
 # iOS-simulator (and optionally macOS/visionOS) slices into one xcframework.
 python3 "${SRC}/platforms/apple/build_xcframework.py" \
