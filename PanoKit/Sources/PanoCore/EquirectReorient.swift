@@ -30,6 +30,13 @@ public enum EquirectReorient {
     /// one RGBA8 destination buffer, both fully resident (the resample is a global
     /// rotation of the sphere, so any output row can read any source row). Callers
     /// sizing a canvas against a memory budget should use this rather than guessing.
+    ///
+    /// Note this is the cost of the *whole-canvas* reorient. The editor no longer pays
+    /// it: `CorrectionGeometry` folds this rotation into the composed inverse map, and
+    /// `CorrectionRenderer` evaluates it per output band straight out of a mapped
+    /// source — "any output row can read any source row" stops mattering once the
+    /// source's pages are file-backed rather than heap. This entry point remains the
+    /// reference the composed version is pinned against.
     public static let scratchBytesPerPixel = 8
 
     /// Apply a reorientation, returning a new equirectangular image of the same size.

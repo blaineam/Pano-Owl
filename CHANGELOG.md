@@ -7,6 +7,34 @@ semantic versioning.
 ## [Unreleased]
 
 ### Changed
+- **Adjust now edits at full resolution, whatever the size of the panorama.**
+  Applying a correction used to run the chain a stage at a time — rotate, then
+  360 reorient, then horizon bend, then straighten/perspective/crop — with each
+  stage realising another complete copy of the canvas. Measured end to end that
+  came to **16.3 bytes per pixel**: 3788 MB for a 232 MP panorama, on a phone
+  with roughly 2 GB to spend. It crashed, and the stop-gap was to quietly edit a
+  smaller copy — a 232 MP panorama silently became a 92 MP one, with nothing on
+  screen saying so. Every stage is really a closed-form map from an output pixel
+  back to the source pixel it reads, so they now compose into a **single**
+  lookup, and the result is rendered a band at a time from a memory-mapped
+  original. Peak memory is now a constant instead of a fraction of the canvas:
+  **0.007 B/px measured on a full 232 MP edit — +1 MB, versus 3788 MB — in 36
+  seconds**. Editing at full size is simply the normal case now, at any
+  resolution, and the panorama also comes out slightly sharper, because the
+  image is resampled once rather than four times. Two side benefits: a 16-bit
+  panorama stays 16-bit through an edit instead of being narrowed to 8, and a
+  canvas too large for any compressed encoder is written as a streaming BigTIFF
+  — keeping every pixel — rather than being shrunk to suit the encoder.
+- **If an edit ever can't be done at full size, the app says so.** On the rare
+  panorama that has to be decoded whole before it can be edited, or when there
+  isn't room on disk for the working copy, Adjust shows a warning **before** you
+  commit — with a reminder that the original is untouched and Revert restores it
+  — and repeats it on the result screen. Silent quality loss was the actual
+  complaint; a smaller image you were told about is a very different thing.
+- **Applying an edit shows real progress.** A full-resolution edit of a very
+  large panorama takes tens of seconds, and the spinner it used to show for that
+  long was indistinguishable from a hang. There is now a progress bar with the
+  output dimensions and megapixel count.
 - **Big panoramas blend about twice as fast, and run much cooler.** Blending
   visits every source frame once per output tile, and the frame cache is far
   smaller than a single full-resolution frame — so on the 232 MP / 16-frame
@@ -27,6 +55,28 @@ semantic versioning.
   work directory the stitch already deletes when it finishes.
 
 ### Fixed
+- **"Auto-crop edges" now actually crops.** The switch in the stitch sheet (and
+  the matching Shortcuts setting) has been on by default and connected to
+  nothing: the only code that honoured it was the HDR exposure-fuse path, which
+  passes it as *off*. Every panorama the app has produced therefore shipped with
+  the empty wedges the warp leaves in the corners of the capture — measured
+  across real captures as 80-87% of the canvas actually covered, where public
+  benchmark sets read 97-100%. It could not simply be switched on, either: the
+  existing crop works on a fully realised image, and these canvases run 100-360
+  MP precisely so they are never realised at once. The crop is now computed from
+  where the frames really land (the warp maps' own validity on a ~512-cell grid,
+  not the per-frame bounding boxes, which cover the very corners the warp leaves
+  blank) and applied to the canvas *before* blending, so the tiles outside it are
+  never composed and the file is already cropped when it is written. Peak memory
+  goes down, not up. Measured on three real captures: 159 MP -> 80 MP with
+  coverage 0.71 -> 1.00, 109 MP -> 64 MP with 0.75 -> 1.00, and 209 MP -> 157 MP
+  with 0.85 -> 0.99, with the retained pixels correlating 0.996-0.9998 against
+  the uncropped compose (mean difference 0.25-0.50 of 255, nothing above 8) —
+  i.e. emptiness removed, content untouched. Turning the switch off is a
+  byte-for-byte no-op. Equirectangular exports stay honest: the crop moves the
+  canvas origin, so the GPano fields keep describing where the band sits on the
+  sphere, and a capture that closes a full 360 keeps its full width whenever a
+  complete row of pixels exists to keep.
 - **Blending no longer runs out of memory on large captures.** A 16-frame,
   48.8 MP-per-frame capture (232 MP canvas) got the phone hot and was then killed
   by jetsam partway through blending. A Metal command buffer retains every

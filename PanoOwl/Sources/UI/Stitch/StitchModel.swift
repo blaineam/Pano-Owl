@@ -410,13 +410,29 @@ final class StitchModel {
         return true
     }
 
-    /// Replace the result with a corrected version, written to disk at FULL resolution
-    /// (the panorama keeps its size); the on-screen preview is re-bounded for display.
-    func applyCorrected(_ image: PlatformImage) {
-        guard let data = image.pngRepresentation() else { return }
+    /// Non-nil when the last applied edit could NOT be done at the panorama's full
+    /// resolution. The result screen surfaces it — a silent drop from 232 MP to 92 MP
+    /// is precisely the loss this pipeline exists to eliminate.
+    var editResolutionNotice: String?
+
+    /// Replace the result with a corrected version at FULL resolution.
+    ///
+    /// `CorrectionRenderer` has already written the file — out of core, at a constant
+    /// peak — so there is nothing canvas-sized to encode here. (The old path took a
+    /// realised `PlatformImage` and PNG-encoded it on the spot, which is a whole extra
+    /// full-canvas allocation on top of the one the render had just paid for.)
+    func applyCorrected(_ applied: CorrectionModel.Applied) {
+        editResolutionNotice = applied.reducedResolutionNotice
+        if let url = applied.url {
+            _ = presentResult(url: url, size: applied.size)   // keeps originalResultURL
+            didSave = false
+            return
+        }
+        // In-memory result (the reduced-resolution fallback, and the library path).
+        guard let data = applied.image.pngRepresentation() else { return }
         let url = workDir.appendingPathComponent("corrected-\(UUID().uuidString).png")
         guard (try? data.write(to: url)) != nil else { phase = .failed("Couldn't save the edit."); return }
-        _ = presentResult(url: url, size: image.pixelSize)   // keeps originalResultURL
+        _ = presentResult(url: url, size: applied.image.pixelSize)
         didSave = false
     }
 

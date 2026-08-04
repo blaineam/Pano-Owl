@@ -195,6 +195,15 @@ public struct Stitcher: Sendable {
     /// allocate/dispatch/readback round-trips, which dominated compose time.
     public var compositorTileSize: Int = 2048
     public var warpChunkSize: Int = 2048
+    /// Stamped onto every `OutOfCoreCompositor.TileStat` this stitch emits.
+    ///
+    /// Test hook, never set in production. `tileStatsSink` is process-wide and Swift
+    /// Testing runs suites concurrently, so a test that reads per-tile telemetry from a
+    /// full `run(_:progress:)` has no way to tell its own tiles from a neighbouring
+    /// suite's without one — which is exactly the false regression the `TileStat.tag`
+    /// doc describes. The compositor already had the field; nothing plumbed it through
+    /// the Stitcher, so every full-pipeline compose reported tag 0.
+    var compositorStatsTag: Int = 0
     /// Two-band blending: low frequencies (exposure/colour) cross-fade smoothly while
     /// high-frequency detail is blended near-winner-take-all — crisp seams without the
     /// ghosting/softness of a single wide feather.
@@ -363,6 +372,7 @@ public struct Stitcher: Sendable {
         // paths keep decoding per visit. The work directory is removed above either way.
         let sourceScratch = Self.openSourceScratch(in: workDir, fullSizes: fullSizes)
         var compositor = OutOfCoreCompositor(compute: compute)
+        compositor.statsTag = compositorStatsTag
         compositor.tileSize = compositorTileSize
         compositor.chunkSize = warpChunkSize
         compositor.sourceResidencyBytes = Self.sourceResidencyBudget()
@@ -482,6 +492,7 @@ public struct Stitcher: Sendable {
                                                    fullSizes: fullSizes, fScale: fScales.first ?? 1,
                                                    projection: request.options.projection,
                                                    rawScale: reg.warpedImageScale, deghost: request.options.deghost,
+                                                   autoCrop: request.options.autoCrop,
                                                    gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
                                                    bitDepth: request.options.bitDepth, texBudget: budget,
                                                    mapBudget: min(budget, 200_000_000),   // warp maps are footprint-sized (big) — cache few
@@ -506,7 +517,8 @@ public struct Stitcher: Sendable {
                                       urls: usedIdx.map { urls[$0] },
                                       homographies: usedIdx.map { planarHomographies[$0] },
                                       fullSizes: fullSizes, fScales: fScales,
-                                      deghost: request.options.deghost, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
+                                      deghost: request.options.deghost, autoCrop: request.options.autoCrop,
+                                      gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
                                       bitDepth: request.options.bitDepth, texBudget: budget, outURL: outURL,
                                       scratch: sourceScratch, report: report,
                                       regCGs: usedIdx.map { regCGs[$0] })
@@ -729,7 +741,7 @@ public struct Stitcher: Sendable {
 
     private func composePlanar(ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
                                urls: [URL], homographies: [simd_float3x3], fullSizes: [(w: Int, h: Int)],
-                               fScales: [Double], deghost: Bool, gains: [SIMD3<Float>],
+                               fScales: [Double], deghost: Bool, autoCrop: Bool, gains: [SIMD3<Float>],
                                gainMaps: [[Float]], gainGrid: Int, bitDepth: BitDepth, texBudget: Int, outURL: URL,
                                scratch: SourceScratch? = nil,
                                report: (StitchProgress.Stage, Double, String?) -> Void,
@@ -752,16 +764,38 @@ public struct Stitcher: Sendable {
                                             footprints: b.rects.map { (w: $0.w, h: $0.h) },
                                             srcSizes: fullSizes, longSideCap: canvasCap)
         if s < 1.0 { fullH = fullH.map { scaleMat(Float(s)) * $0 }; b = bbox() }
-        let minX = b.minX, minY = b.minY, canvasW = b.w, canvasH = b.h
-        let rects = b.rects.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
-        compositor.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
-        let biggestFp = rects.map { $0.w * $0.h }.max() ?? 0
+        let hInvs = fullH.map { $0.inverse }
+
+        // AUTO-CROP — see the long note in `composeProjection`. Same treatment, and for
+        // the same reason: `b.rects` are the BOUNDING BOXES of homography-warped quads,
+        // so a rect-union mask over-reports coverage wherever a frame is rotated or
+        // keystoned. The mask below inverse-maps each grid cell through `hInv` — exactly
+        // the test `warp_accumulate_homography` applies per pixel — so it is the region
+        // the compositor will really paint.
+        var crop = (x: 0, y: 0, w: b.w, h: b.h)
+        if autoCrop {
+            let mask = AutoCrop.planarMask(hInv: hInvs, sizes: fullSizes,
+                                           minX: b.minX, minY: b.minY, canvasW: b.w, canvasH: b.h)
+            if let r = AutoCrop.rect(from: mask, canvasW: b.w, canvasH: b.h) { crop = r }
+            Self.diag("STAGE auto-crop: \(b.w)x\(b.h) → \(crop.w)x\(crop.h) at (\(crop.x),\(crop.y)) maskCoverage \(String(format: "%.4f", mask.coverage()))→\(String(format: "%.4f", mask.coverage(in: crop)))")
+        }
+        let minX = b.minX + crop.x, minY = b.minY + crop.y
+        let canvasW = crop.w, canvasH = crop.h
+        // Clipped to the kept rect (tile selection only — see `composeProjection`).
+        let rects = b.rects.map { c -> (x: Int, y: Int, w: Int, h: Int) in
+            let x0 = Swift.max(0, c.x - minX), y0 = Swift.max(0, c.y - minY)
+            let x1 = Swift.min(canvasW, c.x + c.w - minX), y1 = Swift.min(canvasH, c.y + c.h - minY)
+            return (x0, y0, Swift.max(0, x1 - x0), Swift.max(0, y1 - y0))
+        }
+        compositor.inMemory = fitsInMemory(footprints: b.rects.map { (x: 0, y: 0, w: $0.w, h: $0.h) },
+                                           canvasW: canvasW, canvasH: canvasH)
+        let biggestFp = b.rects.map { $0.w * $0.h }.max() ?? 0
         let inMem = compositor.inMemory
         Self.diag("STAGE compose-planar: canvas=\(canvasW)x\(canvasH) cap=\(canvasCap) biggestFootprintMP=\(biggestFp / 1_000_000) inMemory=\(inMem) avail=\(Self.availMB())MB")
 
         let jobs = (0..<urls.count).map { i in
             OutOfCoreCompositor.WarpJob(footprint: rects[i], index: i, srcW: fullSizes[i].w, srcH: fullSizes[i].h,
-                                        feather: feather, weightExponent: exponent, hInv: fullH[i].inverse,
+                                        feather: feather, weightExponent: exponent, hInv: hInvs[i],
                                         canvasRefOrigin: SIMD2(Int32(minX), Int32(minY)))
         }
         // Quality: measured BEFORE the (long) compose so a cancellation mid-compose
@@ -780,9 +814,14 @@ public struct Stitcher: Sendable {
         var qBytesPerFrame = 0
         quality.coverage = PanoQuality.coverage(footprints: rects, canvasW: canvasW, canvasH: canvasH)
         if regCGs.count == urls.count {
-            let maps = Self.planarQualityMaps(fullH: fullH, rects: rects, regCGs: regCGs,
-                                              fScales: fScales, minX: minX, minY: minY,
-                                              canvasW: canvasW, canvasH: canvasH,
+            // Measured on the UNCROPPED canvas, for the same reason the projection path
+            // sizes its seam scale from it: auto-crop is a framing choice and must not
+            // move an alignment number. These maps' resolution and extent both derive
+            // from the canvas, so scoring the kept rect would report the crop.
+            let fullRects = b.rects.map { (x: $0.x - b.minX, y: $0.y - b.minY, w: $0.w, h: $0.h) }
+            let maps = Self.planarQualityMaps(fullH: fullH, rects: fullRects, regCGs: regCGs,
+                                              fScales: fScales, minX: b.minX, minY: b.minY,
+                                              canvasW: b.w, canvasH: b.h,
                                               longSide: Self.qualityCanvasLongSide)
             // Exposure-compensated and (past `qualityLumaBudgetBytes`) rebuilt per pair
             // rather than held — same contract as the projection path above.
@@ -1397,6 +1436,7 @@ public struct Stitcher: Sendable {
                                    matches: [(i: Int, j: Int, si: SIMD2<Float>, sj: SIMD2<Float>)] = [],
                                    fullSizes: [(w: Int, h: Int)],
                                    fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
+                                   autoCrop: Bool,
                                    gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
                                    bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
                                    scratch: SourceScratch? = nil,
@@ -1464,13 +1504,66 @@ public struct Stitcher: Sendable {
             guard let b3 = boundsPass(scale) else { return nil }
             b = b3; cv = canvas(b.corners)
         }
-        let minX = cv.minX, minY = cv.minY, canvasW = cv.w, canvasH = cv.h
+        let fullMinX = cv.minX, fullMinY = cv.minY, fullCanvasW = cv.w, fullCanvasH = cv.h
         // Backstop (kept for safety): far larger than the inputs even after the rescale means
         // registration truly diverged — fail cleanly rather than composing a bogus canvas.
-        if Double(canvasW) * Double(canvasH) > Double(inputPixels) * 8 { throw PanoError.needMoreImages }
-        let rects = b.corners.map { (x: $0.x - minX, y: $0.y - minY, w: $0.w, h: $0.h) }
-        compositor.inMemory = fitsInMemory(footprints: rects, canvasW: canvasW, canvasH: canvasH)
-        let biggestFpP = rects.map { $0.w * $0.h }.max() ?? 0
+        if Double(fullCanvasW) * Double(fullCanvasH) > Double(inputPixels) * 8 { throw PanoError.needMoreImages }
+
+        // AUTO-CROP. `StitchOptions.autoCrop` is applied HERE — as a restriction on the
+        // canvas the tiles are cut from — and not by cropping the exported image, which
+        // would mean realising a 100–360 MP canvas the whole compositor exists to avoid.
+        // Folding it into the origin/extent before anything downstream reads them means
+        // the seam bases, the warp-map corners, the GPano `SphereInfo` and the streaming
+        // TIFF's XMP all describe the cropped image automatically, with no second
+        // bookkeeping path to keep in sync.
+        //
+        // The mask is real warp validity at a ~512-cell grid (see `AutoCrop`), never the
+        // footprint bounding boxes `PanoQuality.coverage` uses: on a curved projection a
+        // frame's bbox covers the very corners its warp leaves blank, so a rect-union
+        // mask says "already full" exactly where the empty wedges are.
+        var crop = (x: 0, y: 0, w: fullCanvasW, h: fullCanvasH)
+        if autoCrop {
+            // A canvas spanning (nearly) the whole circumference closed the loop, so
+            // narrowing it would break the horizontal wrap — `AutoCrop.rect` prefers a
+            // full-width band in that case, falling back to a free rectangle only when
+            // no completely-covered row exists (i.e. the "360" has a hole in it and is
+            // not a closed sphere at all). Either way the GPano CroppedArea fields stay
+            // truthful, because the crop moves `minX`/`minY` and `SphereInfo` reads them.
+            //
+            // Both warpers put u = scale·atan2(x, z), so a full turn is 2π·scale wide in
+            // either projection and a cylindrical 360 wraps for the same reason.
+            let sphereCircumference = 2 * Double.pi * scale
+            let lockWidth = (projection == .spherical || projection == .cylindrical)
+                && Double(fullCanvasW) >= 0.98 * sphereCircumference
+            let mask = AutoCrop.projectionMask(cameras: b.valid.map { fullCameras[$0] },
+                                               sizes: b.valid.map { fullSizes[$0] },
+                                               projection: proj, composeScale: scale,
+                                               minX: fullMinX, minY: fullMinY,
+                                               canvasW: fullCanvasW, canvasH: fullCanvasH)
+            if let mask, let r = AutoCrop.rect(from: mask, canvasW: fullCanvasW,
+                                               canvasH: fullCanvasH, lockWidth: lockWidth) {
+                crop = r
+            }
+            let before = mask?.coverage() ?? -1
+            let after = mask?.coverage(in: crop) ?? -1
+            Self.diag("STAGE auto-crop: \(fullCanvasW)x\(fullCanvasH) → \(crop.w)x\(crop.h) at (\(crop.x),\(crop.y)) lockWidth=\(lockWidth) (canvas spans \(String(format: "%.3f", Double(fullCanvasW) / sphereCircumference)) of a \(Int(sphereCircumference))px sphere) mask=\(mask == nil ? "none" : "ok") maskCoverage \(String(format: "%.4f", before))→\(String(format: "%.4f", after)) kept=\(String(format: "%.3f", Double(crop.w) * Double(crop.h) / (Double(fullCanvasW) * Double(fullCanvasH))))")
+        }
+        let minX = fullMinX + crop.x, minY = fullMinY + crop.y
+        let canvasW = crop.w, canvasH = crop.h
+        // Footprints in CROPPED canvas coords, clipped to it. The compositor uses these
+        // only to decide which sources a tile must load, so clipping is exact — a source
+        // whose warp lands entirely outside the kept rect is simply never decoded.
+        let rects = b.corners.map { c -> (x: Int, y: Int, w: Int, h: Int) in
+            let x0 = Swift.max(0, c.x - minX), y0 = Swift.max(0, c.y - minY)
+            let x1 = Swift.min(canvasW, c.x + c.w - minX), y1 = Swift.min(canvasH, c.y + c.h - minY)
+            return (x0, y0, Swift.max(0, x1 - x0), Swift.max(0, y1 - y0))
+        }
+        // Residency is decided on the UNCLIPPED footprint sizes: a warped source costs
+        // what it costs whether or not part of it falls outside the kept rect, so
+        // clipping here would under-commit the budget.
+        compositor.inMemory = fitsInMemory(footprints: b.corners.map { (x: 0, y: 0, w: $0.w, h: $0.h) },
+                                           canvasW: canvasW, canvasH: canvasH)
+        let biggestFpP = b.corners.map { $0.w * $0.h }.max() ?? 0
         let inMemP = compositor.inMemory
         Self.diag("STAGE compose-projection: canvas=\(canvasW)x\(canvasH) biggestFootprintMP=\(biggestFpP / 1_000_000) inMemory=\(inMemP) avail=\(Self.availMB())MB")
 
@@ -1486,7 +1579,14 @@ public struct Stitcher: Sendable {
         // scale — so no rescaling is needed between mask and map.
         var qualityMasks = [CVBackend.SeamMask?](repeating: nil, count: urls.count)
         if deghost, b.valid.count > 1, regCGs.count == urls.count {
-            let seamS = scale * Double(Self.seamCanvasLongSide) / Double(max(canvasW, canvasH))
+            // Sized from the UNCROPPED canvas on purpose. Auto-crop is a framing choice; it
+            // must not move a single blended pixel, and this scale feeds both the deghost
+            // seam masks (which are part of the compose) and the quality scoring. Deriving
+            // it from the kept rect made both follow the crop: on the public corpus that
+            // alone moved `seamStepP95` +0.40 on `opencv-b` and `overlapAgreementP10` -0.02
+            // on `budapest` with identical geometry and identical pixels — a gate failure
+            // reporting nothing but the resampling of its own measurement.
+            let seamS = scale * Double(Self.seamCanvasLongSide) / Double(max(fullCanvasW, fullCanvasH))
             let ratio = Float(seamS / scale)
             let masks = CVBackend.findSeams(cgImages: regCGs, cameras: cameras,
                                             projection: proj, scale: seamS)
@@ -1639,7 +1739,14 @@ public struct Stitcher: Sendable {
         // cut through close objects. With the mesh baked into the seam-scale maps,
         // everything alignable IS aligned — the residual disagreement is pure
         // parallax, and the recut routes around it (whole chair from one frame).
-        let seamS = scale * Double(Self.seamCanvasLongSide) / Double(max(canvasW, canvasH))
+        // Sized from the UNCROPPED canvas on purpose. Auto-crop is a framing choice; it
+        // must not move a single blended pixel, and this scale feeds both the deghost
+        // seam masks (which are part of the compose) and the quality scoring. Deriving
+        // it from the kept rect made both follow the crop: on the public corpus that
+        // alone moved `seamStepP95` +0.40 on `opencv-b` and `overlapAgreementP10` -0.02
+        // on `budapest` with identical geometry and identical pixels — a gate failure
+        // reporting nothing but the resampling of its own measurement.
+        let seamS = scale * Double(Self.seamCanvasLongSide) / Double(max(fullCanvasW, fullCanvasH))
         /// Registration-scale warp maps at the seam/quality canvas scale, with each
         /// frame's alignment mesh baked in — i.e. the geometry the compose is about to
         /// produce, at 1/N of the resolution. Built at most once per stitch and shared

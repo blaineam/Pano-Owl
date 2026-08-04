@@ -287,7 +287,12 @@ private struct PanoWorkbench: View {
             #endif
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
             .panoCover(isPresented: $showEdit) {
-                CorrectionView(image: current, isSpherical: looksSpherical) { edited in current = edited; saved = false }
+                // No `fullResURL` here: the library edits the image it already holds, so
+                // `Applied.image` IS the whole result rather than a preview of a file.
+                CorrectionView(image: current, isSpherical: looksSpherical) { edited in
+                    current = edited.image
+                    saved = false
+                }
             }
             .panoCover(isPresented: $show360) {
                 NavigationStack { Pano360View(image: current, title: "Panorama") }

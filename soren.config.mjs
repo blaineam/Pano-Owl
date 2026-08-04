@@ -30,11 +30,26 @@ export default {
     //
     //    Expect noisy `Can't save OpenCL binary into cache` warnings from OpenCV
     //    on macOS; they are benign (a /tmp cache write), not failures.
+    //    --no-parallel is REQUIRED, not a preference. A dozen suites here measure
+    //    `phys_footprint` (per-tile residency, auto-crop, streaming fuse, the
+    //    out-of-core edit), and that counter is per-PROCESS while Swift Testing runs
+    //    suites concurrently — so a neighbour composing a multi-megapixel canvas
+    //    lands inside another test's measurement window. In parallel these failed
+    //    roughly one run in three, at 2.0004 B/px against a 2.0 bound or 37.9 MB
+    //    against 28.8, i.e. on somebody else's allocation. `withMemoryGate`
+    //    serialises the memory suites against EACH OTHER but cannot restrain the
+    //    ungated ones.
+    //
+    //    Tuning each estimator around the noise was tried and is a trap: switching
+    //    per-tile transient to a median silently disabled the control in
+    //    TileResidencyTests, because the O(hits) defect lives in the tail. Serial
+    //    execution fixes the cause. Cost is ~343s vs ~190s, which is the right trade
+    //    for a regression suite that must be believed.
     core: {
       type: 'cmd',
       cmd: 'swift',
-      args: ['test', '--package-path', 'PanoKit'],
-      description: 'PanoKit engine tests (registration, CPU/Metal parity, tiling, deghost, metadata)',
+      args: ['test', '--package-path', 'PanoKit', '--no-parallel'],
+      description: 'PanoKit engine tests (registration, CPU/Metal parity, tiling, deghost, metadata, memory budgets)',
       tags: ['regression'],
     },
 

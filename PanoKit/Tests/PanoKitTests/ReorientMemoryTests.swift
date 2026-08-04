@@ -123,9 +123,12 @@ struct ReorientMemoryTests {
         }
     }
 
-    /// The declared budget is what `CorrectionModel.editPixelCap()` divides by to decide
-    /// how large an edit the device can survive. If the implementation ever needs more
-    /// canvases, this constant has to move with it or the cap silently under-protects.
+    /// The declared budget must keep matching the implementation, or a caller sizing a
+    /// canvas against it under-protects. Nothing in the *edit* path divides by it any
+    /// more — `CorrectionRenderer` composes the whole chain into one inverse map and
+    /// never realises a canvas, so its peak is O(band) rather than a multiple of this —
+    /// but `EquirectReorient.apply` is still the reference implementation the composed
+    /// reorient is checked against, and it still costs two full canvases when called.
     @Test("Declared scratch budget matches the two-canvas implementation")
     func declaredBudgetIsTwoCanvases() {
         #expect(EquirectReorient.scratchBytesPerPixel == 8)

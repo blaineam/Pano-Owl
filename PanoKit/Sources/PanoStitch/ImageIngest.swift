@@ -234,8 +234,23 @@ struct ImageIngest {
         return tex
     }
 
-    /// Deterministic RGBA8 decode (premultipliedLast + byteOrder32Big, top-left
-    /// origin) — the single source of truth both backends load pixels through.
+    /// Deterministic RGBA8 decode (premultipliedLast + byteOrder32Big) — the single
+    /// source of truth both backends load pixels through.
+    ///
+    /// **The buffer this returns is BOTTOM-UP**: row 0 holds the image's *last*
+    /// scanline. That is the opposite of what this comment claimed for years, and it is
+    /// the flip below that causes it — probed with an image whose top and bottom rows
+    /// differ, a plain `CGContext.draw` already lands the image's TOP scanline in row 0
+    /// (the bitmap backing store is top-down even though CoreGraphics' drawing space is
+    /// bottom-left), and `translateBy(0, h) + scaleBy(1, -1)` inverts it.
+    ///
+    /// Nothing here is broken: `makeTexture(from:)` uploads this buffer as-is and every
+    /// consumer — registration, the warp kernels, `CVBackend.topLeftRGBA` — agrees on
+    /// the same convention, so the round trip is consistent. But the comment was wrong,
+    /// and a wrong comment about *this* is expensive: the same misreading shipped a
+    /// mirrored `EquirectReorient` and a `cropTop`/`cropBottom` swap in
+    /// `CorrectionModel.autoInscribe`. `CorrectionGeometryTests.conventionProbe` pins
+    /// the measurement so the next person does not have to re-derive it.
     private func decodeRGBA8(from cgImage: CGImage) throws -> [UInt8] {
         let w = cgImage.width, h = cgImage.height
         let bytesPerRow = w * 4
@@ -246,7 +261,7 @@ struct ImageIngest {
                                   bitmapInfo: bitmap) else {
             throw PanoError.io("Couldn't prepare source pixels.")
         }
-        ctx.translateBy(x: 0, y: CGFloat(h))   // top-left origin: texel (0,0) = top row
+        ctx.translateBy(x: 0, y: CGFloat(h))   // flips the backing store to BOTTOM-UP
         ctx.scaleBy(x: 1, y: -1)
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
         return data

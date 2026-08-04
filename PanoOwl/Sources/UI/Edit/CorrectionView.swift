@@ -7,7 +7,7 @@ import PanoCore
 struct CorrectionView: View {
     @State private var model: CorrectionModel
     @State private var applying = false
-    let onApply: (PlatformImage) -> Void
+    let onApply: (CorrectionModel.Applied) -> Void
     private let isSpherical: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Mode = .straighten
@@ -27,7 +27,7 @@ struct CorrectionView: View {
     }
 
     init(image: PlatformImage, fullResURL: URL? = nil, isSpherical: Bool = false,
-         onApply: @escaping (PlatformImage) -> Void) {
+         onApply: @escaping (CorrectionModel.Applied) -> Void) {
         _model = State(initialValue: CorrectionModel(image: image, fullResURL: fullResURL))
         self.isSpherical = isSpherical
         self.onApply = onApply
@@ -38,6 +38,7 @@ struct CorrectionView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 previewArea
+                resolutionBanner
                 controls
             }
             .background(Color.black)
@@ -45,6 +46,7 @@ struct CorrectionView: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            .overlay { if applying { applyOverlay } }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(applying) }
                 ToolbarItem(placement: .confirmationAction) {
@@ -52,11 +54,12 @@ struct CorrectionView: View {
                         ProgressView()
                     } else {
                         Button("Done") {
-                            // Full-res render happens off the main actor — a 200+ MP
-                            // stitch takes seconds and used to freeze this view shut.
+                            // The full-resolution render happens off the main actor — a
+                            // 200+ MP edit takes tens of seconds and used to freeze this
+                            // view shut with no sign of life.
                             applying = true
                             Task {
-                                if let final = await model.finalImage() { onApply(final) }
+                                if let final = await model.apply() { onApply(final) }
                                 dismiss()
                             }
                         }.bold()
@@ -66,6 +69,62 @@ struct CorrectionView: View {
         }
         .preferredColorScheme(.dark)
         .interactiveDismissDisabled(applying)
+    }
+
+    // MARK: - Resolution honesty
+
+    /// Editing is full-resolution as a matter of course. On the rare panorama where it
+    /// cannot be — a container that has to be decoded whole, or a volume with no room
+    /// for the scratch — the user is told **before** they commit, because a quiet drop
+    /// from 232 MP to 92 MP is exactly the kind of loss nobody can be expected to spot.
+    @ViewBuilder
+    private var resolutionBanner: some View {
+        if let notice = model.resolutionNotice {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Reduced resolution").font(.footnote.weight(.semibold))
+                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                    Text("Your original panorama is not changed — Revert restores it.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Reduced resolution. \(notice) Your original panorama is not changed.")
+        }
+    }
+
+    /// A determinate bar, not a bare spinner: a full-resolution 232 MP edit is tens of
+    /// seconds of work, and an indeterminate spinner for that long reads as a hang.
+    private var applyOverlay: some View {
+        VStack(spacing: 14) {
+            ProgressView(value: model.applyProgress ?? 0) {
+                Text("Applying at full resolution")
+            } currentValueLabel: {
+                let s = model.outputSize
+                Text("\(Int(s.width)) × \(Int(s.height)) — \(pixelCountLabel(s))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .progressViewStyle(.linear)
+            .frame(maxWidth: 320)
+        }
+        .padding(24)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Applying at full resolution")
+        .accessibilityValue("\(Int((model.applyProgress ?? 0) * 100)) percent")
+    }
+
+    private func pixelCountLabel(_ size: CGSize) -> String {
+        let mp = size.width * size.height / 1_000_000
+        return mp >= 1000 ? String(format: "%.1f GP", mp / 1000) : String(format: "%.0f MP", mp)
     }
 
     // MARK: - Preview + corner handles

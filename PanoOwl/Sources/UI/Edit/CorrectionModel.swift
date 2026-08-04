@@ -1,5 +1,4 @@
 import SwiftUI
-import CoreImage
 import CoreGraphics
 import ImageIO
 import PanoCore
@@ -7,181 +6,242 @@ import PanoCore
 import os
 #endif
 
-/// Backs the correction editor: renders a `PanoCorrection` over a downscaled
-/// preview live, and the full-resolution result on apply. Cross-platform.
+/// Backs the correction editor: renders a `PanoCorrection` over a downscaled preview
+/// live, and the **full-resolution** result on apply. Cross-platform.
+///
+/// ## Full resolution, bounded memory
+///
+/// Applying an edit used to run the chain stage by stage — `rotate` → `reorient` →
+/// `bend` → Core Image → crop — each stage realising another full canvas. Measured
+/// end to end that came to **16.3 B/px**, i.e. 3788 MB on a 232 MP panorama, on a
+/// device with ~2 GB of headroom. It crashed, and the stop-gap was to decode the
+/// original downsampled whenever the full canvas didn't fit a budget: a 232 MP
+/// panorama quietly became a 92 MP one, with nothing on screen saying so.
+///
+/// `CorrectionRenderer` replaces that with a single composed inverse map rendered
+/// band by band from a memory-mapped source, measured at **0.02 B/px** — a constant,
+/// not a fraction of the canvas. Editing at full resolution is now the ordinary case
+/// at any size, and `resolutionNotice` is non-nil only in the genuinely degraded
+/// cases, which the editor shows the user *before* they commit.
 @MainActor
 @Observable
 final class CorrectionModel {
     let fullImage: PlatformImage
-    /// The original FULL-RESOLUTION stitch file. Edits render against this so applying
-    /// a tweak doesn't shrink the panorama to the preview size.
+    /// The original FULL-RESOLUTION stitch file. Edits render against this, out of core.
     private let fullResURL: URL?
-    private let previewCG: CGImage?
-    private let liveCG: CGImage?          // tiny preview for smooth live dragging
+    private let previewPlane: MappedPlane?
+    private let livePlane: MappedPlane?          // tiny preview for smooth live dragging
+
     var correction = PanoCorrection() { didSet { render() } }
     var rendered: PlatformImage?
     /// While a slider is being dragged, render the tiny preview; on release, the full
     /// preview. Keeps the CPU 360-reorient resample feeling instant.
     var live = false { didSet { if oldValue != live { render() } } }
 
-    private let context = CIContext(options: [.useSoftwareRenderer: false])
+    /// 0…1 while a full-resolution apply is running, nil otherwise. A 232 MP edit is
+    /// not instant, and a spinner with no sense of progress reads as a hang.
+    var applyProgress: Double?
+
+    /// Set when this panorama **cannot** be edited at full resolution — shown in the
+    /// editor before the user commits, and carried out with the result. Nil is the
+    /// normal case.
+    var resolutionNotice: String?
+
+    /// Pixel dimensions the applied edit will have, for the editor's status line.
+    var outputSize: CGSize {
+        let base = fullResSize ?? fullImage.pixelSize
+        let geo = CorrectionGeometry(correction,
+                                     sourceWidth: Int(base.width), sourceHeight: Int(base.height))
+        return CGSize(width: geo.outputWidth, height: geo.outputHeight)
+    }
+    private var fullResSize: CGSize?
+
+    /// The outcome of Done. `url` is a full-resolution file on disk when there is one;
+    /// otherwise `image` carries the whole result (the in-memory editing path).
+    struct Applied {
+        var url: URL?
+        var image: PlatformImage
+        var size: CGSize
+        /// Non-nil when the result is NOT at the panorama's full resolution.
+        var reducedResolutionNotice: String?
+    }
 
     init(image: PlatformImage, fullResURL: URL? = nil) {
         fullImage = image
         self.fullResURL = fullResURL
-        previewCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 1100) }
-        liveCG = image.cgImageValue.flatMap { Self.downscale($0, maxDimension: 520) }
+        previewPlane = image.cgImageValue
+            .flatMap { Self.downscale($0, maxDimension: 1100) }
+            .flatMap { MappedPlane.inMemory($0) }
+        livePlane = image.cgImageValue
+            .flatMap { Self.downscale($0, maxDimension: 520) }
+            .flatMap { MappedPlane.inMemory($0) }
+        if let fullResURL, let d = CorrectionSource.dimensions(of: fullResURL) {
+            fullResSize = CGSize(width: d.width, height: d.height)
+        }
         render()
+        checkFeasibility()
+    }
+
+    /// Ask the renderer, off the main actor, whether a full-resolution edit of this
+    /// panorama fits — so the editor can say so up front instead of silently shrinking.
+    private func checkFeasibility() {
+        guard let url = fullResURL else { return }
+        let work = Self.workDirectory()
+        Task.detached(priority: .utility) {
+            let plan = CorrectionRenderer.plan(source: url, correction: PanoCorrection(),
+                                               workDirectory: work)
+            let notice = plan?.limitation
+            await MainActor.run { self.resolutionNotice = notice }
+        }
     }
 
     func render() {
-        guard let cg = (live ? (liveCG ?? previewCG) : previewCG) else { return }
-        rendered = apply(to: cg)
+        guard let plane = (live ? (livePlane ?? previewPlane) : previewPlane) else { return }
+        // Previews go through the SAME composed map the apply does, so what is previewed
+        // is exactly what is applied — including the single-resample sharpness the staged
+        // chain could not give.
+        rendered = CorrectionRenderer.renderInMemory(correction, plane: plane)
+            .map(Self.platformImage)
     }
 
-    /// Full-resolution corrected image (for save / view). Loads the original stitch at
-    /// FULL resolution from disk (not the preview) so the export keeps every pixel.
-    /// Renders OFF the main actor — a 200+ MP stitch takes seconds through Core
-    /// Image, and doing that synchronously froze the whole Adjust view on Done.
-    func finalImage() async -> PlatformImage? {
+    // MARK: - Apply
+
+    /// Render the correction at full resolution and return the file it was written to.
+    ///
+    /// Runs entirely off the main actor and reports progress as it goes: a 232 MP edit
+    /// takes tens of seconds, and doing it synchronously froze the Adjust view on Done.
+    func apply() async -> Applied? {
+        applyProgress = 0
+        defer { applyProgress = nil }
+
+        guard let url = fullResURL else {
+            // No original on disk (the library's in-memory editing path) — the loaded
+            // image IS the panorama, so render it whole. Bounded by construction.
+            guard let cg = fullImage.cgImageValue,
+                  let out = CorrectionRenderer.renderInMemory(correction, source: cg) else { return nil }
+            let img = Self.platformImage(out)
+            return Applied(url: nil, image: img, size: img.pixelSize, reducedResolutionNotice: nil)
+        }
+
+        let work = Self.workDirectory()
         let correction = self.correction
-        let fallback = fullImage.cgImageValue
-        let url = fullResURL
-        return await Task.detached(priority: .userInitiated) {
-            // Never `CGImageSourceCreateImageAtIndex` the original unconditionally: a
-            // 20301×11436 (232 MP) stitch realises ~1.9 GB of 16-bit source, and the
-            // correction chain then needs two more full RGBA8 canvases on top. That
-            // combination is what killed the app on Apply. `loadForEditing` decodes
-            // downsampled instead whenever the full canvas doesn't fit the budget, and
-            // returns nil rather than attempting an allocation the process can't survive
-            // — in which case we fall back to the bounded preview, which always fits.
-            let cg = url.flatMap { Self.loadForEditing($0) } ?? fallback
-            guard let cg else { return nil }
-            return Self.render(correction, to: cg)
+        let plan = CorrectionRenderer.plan(source: url, correction: correction, workDirectory: work)
+
+        if let limitation = plan?.limitation {
+            // The genuine last resort. It still happens off the main actor, it still
+            // produces a usable edit — and unlike before, the user is told.
+            guard let img = await Self.renderReduced(url, correction: correction) else { return nil }
+            return Applied(url: nil, image: img, size: img.pixelSize,
+                           reducedResolutionNotice: limitation)
+        }
+
+        let dest = work.appendingPathComponent("corrected-\(UUID().uuidString)")
+        do {
+            let out = try await Task.detached(priority: .userInitiated) {
+                try await CorrectionRenderer.renderToFile(
+                    source: url, correction: correction, workDirectory: work,
+                    destinationBase: dest,
+                    progress: { f in Task { @MainActor in self.applyProgress = f } })
+            }.value
+            // A bounded preview for the screen; the file on disk keeps every pixel.
+            let preview = PlatformImage.downsampledCGImage(contentsOf: out.url, maxPixel: 4096)
+                .map(Self.platformImage) ?? fullImage
+            return Applied(url: out.url, image: preview,
+                           size: CGSize(width: out.width, height: out.height),
+                           reducedResolutionNotice: nil)
+        } catch is CancellationError {
+            return nil
+        } catch {
+            #if canImport(os)
+            Logger(subsystem: "com.blainemiller.OwlPano", category: "edit")
+                .error("Full-resolution edit failed: \(String(describing: error), privacy: .public)")
+            #endif
+            // Never lose the user's edit to an IO failure — fall back to the bounded
+            // render and say so, rather than returning nothing.
+            guard let img = await Self.renderReduced(url, correction: correction) else { return nil }
+            return Applied(url: nil, image: img, size: img.pixelSize,
+                           reducedResolutionNotice: "This edit couldn't be applied at full size, "
+                                + "so it was applied to a smaller copy. The original is unchanged.")
+        }
+    }
+
+    /// The reduced-resolution path: decode downsampled (ImageIO never materialises the
+    /// full image, so peak tracks the *thumbnail*) and render the same composed map over
+    /// it. Only reached when `plan` says full resolution will not fit, or the
+    /// full-resolution render failed outright — and never without telling the user.
+    private nonisolated static func renderReduced(_ url: URL, correction: PanoCorrection) async -> PlatformImage? {
+        await Task.detached(priority: .userInitiated) {
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: reducedMaxPixel(),
+            ]
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary),
+                  let out = CorrectionRenderer.renderInMemory(correction, source: cg) else { return nil }
+            return platformImage(out)
         }.value
     }
 
-    /// Decode the original stitch for a full-resolution edit, **bounded** to a canvas
-    /// this process can actually hold. Returns nil if the file can't be read at all.
-    nonisolated static func loadForEditing(_ url: URL) -> CGImage? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        guard let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-              let w = props[kCGImagePropertyPixelWidth] as? Int,
-              let h = props[kCGImagePropertyPixelHeight] as? Int,
-              w > 0, h > 0 else {
-            // Dimensions unknown — can't budget, so don't gamble on a full decode.
-            return nil
-        }
-        let cap = editPixelCap()
-        if w * h <= cap { return CGImageSourceCreateImageAtIndex(src, 0, nil) }
-
-        // Downsample WHILE decoding — ImageIO never materialises the full image, so peak
-        // memory tracks the *thumbnail* size, not the 232 MP source.
-        let scale = (Double(cap) / (Double(w) * Double(h))).squareRoot()
-        let maxPixel = max(2048, Int((Double(max(w, h)) * scale).rounded(.down)))
-        let opts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
-        ]
-        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    /// Longest side of the reduced fallback, from the budget the engine itself uses so a
+    /// phone under pressure caps harder than a Mac. 4 B/px for the render's canvas plus
+    /// the decode's own intermediate, with a quarter held back for the editor's preview,
+    /// the CIContext and Metal's caches.
+    nonisolated static func reducedMaxPixel() -> Int {
+        let usable = Int(Double(max(CorrectionRenderer.availableMemoryBytes(), 256 << 20)) * 0.75)
+        let pixels = max(16_000_000, min(usable / 12, 400_000_000))
+        return max(2048, Int(Double(pixels).squareRoot() * 2))
     }
 
-    /// How many pixels the correction chain can afford to work over.
-    ///
-    /// `applyBytesPerPixel` is **measured**, not guessed. Instrumenting the whole Apply
-    /// path (bounded decode → reorient → PNG write) against a 20301×11436 16-bit TIFF
-    /// gives a peak that scales linearly with the *rendered* canvas:
-    ///
-    ///       9 MP → 226 MB · 37 MP → 678 MB · 126 MP → 2089 MB · 232 MP → 3788 MB
-    ///                                                      ≈ 16.5 bytes/pixel
-    ///
-    /// It breaks down as ImageIO's decode intermediate + the reorient's two RGBA8
-    /// canvases (`EquirectReorient.scratchBytesPerPixel`) + the encode. 232 MP therefore
-    /// wants ~3.8 GB — which is why Apply jetsammed on the user's 232 MP stitch, on a
-    /// device whose own stitch log shows only ~2 GB of headroom.
-    ///
-    /// The budget comes from what the process reports as actually available, so a phone
-    /// under memory pressure caps harder than a Mac, and a small panorama is never
-    /// downscaled at all.
-    nonisolated static let applyBytesPerPixel = 17
-
-    nonisolated static func editPixelCap() -> Int {
-        let available: Int
-        // Same override the stitcher honours, so the Simulator (which otherwise sees the
-        // Mac's whole RAM) and tests can pin a realistic device budget. getenv, not
-        // ProcessInfo.environment — the latter is snapshotted at launch.
-        if let c = getenv("PANO_AVAIL_MB"), let mb = Int(String(cString: c)), mb > 0 {
-            available = mb * 1_048_576
-        } else {
-            #if os(iOS)
-            available = Int(os_proc_available_memory())
-            #else
-            available = Int(min(ProcessInfo.processInfo.physicalMemory / 2, 8 << 30))
-            #endif
-        }
-        // `available` is already headroom-to-jetsam, but the edit screen still holds the
-        // on-screen preview, a CIContext and Metal's caches, and the measurement above
-        // was taken in a bare process — so keep a quarter back.
-        let usable = Int(Double(max(available, 256 << 20)) * 0.75)
-        // Floor: never degrade an edit below 16 MP over a pessimistic reading.
-        // Ceiling: keep a 64 GB Mac from cheerfully attempting a 4 GP canvas.
-        return max(16_000_000, min(usable / applyBytesPerPixel, 400_000_000))
+    private static func workDirectory() -> URL {
+        let d = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("edit", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
     }
+
+    // MARK: - Auto-inscribe
 
     /// Auto-crop to the **largest rectangle of real image data** — finds the biggest
-    /// solid box inside the stitched panorama's valid (non-transparent) pixels,
-    /// after the current straighten/distort/perspective, and sets the crop insets.
+    /// solid box inside the stitched panorama's valid (non-transparent) pixels, after
+    /// the current rotate/reorient/bend/straighten/perspective, and sets the crop insets.
     func autoInscribe() {
-        guard let base = fullImage.cgImageValue else { return }
-        // Measure at mask scale, not full resolution: crop insets are fractions of
-        // the corrected extent, so they're scale-invariant — and running bend + the
-        // CI chain over a 200+ MP stitch on the main actor froze the UI for seconds
-        // (the stale pre-crop preview then mismatched the crop that got applied).
-        // The pre-chain must MATCH apply(to:) exactly (rotate → reorient → bend →
-        // geometry); the old path skipped rotate/reorient, so with any
-        // reorientation set the rectangle was measured in the wrong space.
-        guard let baseSmall = Self.downscale(base, maxDimension: 1600) else { return }
-        let rotated = correction.rotate(baseSmall)
-        let oriented = correction.reorient(rotated)
-        let bent = correction.bend(oriented)
-        let geom = correction.applyGeometry(to: CIImage(cgImage: bent))
-        guard let small = context.createCGImage(geom, from: geom.extent) else { return }
+        // Measure at mask scale, not full resolution: crop insets are fractions of the
+        // corrected extent, so they're scale-invariant — and running the chain over a
+        // 200+ MP stitch on the main actor froze the UI for seconds (the stale pre-crop
+        // preview then mismatched the crop that got applied).
+        guard let base = fullImage.cgImageValue,
+              let small = Self.downscale(base, maxDimension: 1600),
+              let plane = MappedPlane.inMemory(small) else { return }
+        // The pre-chain must MATCH what apply does. It now literally is the same code:
+        // one render through the composed map with the crop cleared.
+        var uncropped = correction
+        uncropped.cropLeft = 0; uncropped.cropRight = 0
+        uncropped.cropTop = 0; uncropped.cropBottom = 0
+        guard let geom = CorrectionRenderer.renderInMemory(uncropped, plane: plane),
+              let mask = MappedPlane.inMemory(geom) else { return }
 
-        let w = small.width, h = small.height
-        var px = [UInt8](repeating: 0, count: w * h * 4)
-        let bmp = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8,
-                                  bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: bmp) else { return }
-        // Row 0 = top. A plain `draw` into a CGBitmapContext already lands the image's
-        // TOP scanline in row 0 — the backing store is top-down even though CG's
-        // drawing space is bottom-left. The `translateBy(0, h) + scaleBy(1, -1)` that
-        // used to be here inverted the mask, so `rect.y` measured the gap from the
-        // BOTTOM and the derived `cropTop`/`cropBottom` came out SWAPPED: on any
-        // asymmetric warp (perspective pull, horizon bend) auto-inscribe trimmed the
-        // wrong edge. Same root cause as the reorient mirror.
-        ctx.draw(small, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        // Invalid = (transparent OR near-black) **and connected to the canvas border**.
-        // The old "any dark pixel is invalid" rule treated dark CONTENT — shadows, night
-        // sky, dark furniture — as holes, so the rectangle dodged legitimate image area
-        // and came out small or oddly placed. Border-flood keeps interior darkness valid
-        // while still eating opaque-black warp edges (which always touch the border).
+        let w = geom.width, h = geom.height
+        // Row 0 is the TOP row — `MappedPlane` is top-down throughout, and so are the
+        // `cropTop`/`cropBottom` insets derived below. The bottom-up read that used to
+        // be here made auto-inscribe trim the wrong edge on any asymmetric warp.
         let n = w * h
-        var candidate = [Bool](repeating: false, count: n)   // could be border filler
-        for i in 0..<n {
-            let a = px[i * 4 + 3]
-            let lum = Int(px[i * 4]) + Int(px[i * 4 + 1]) + Int(px[i * 4 + 2])
-            // Anything short of fully opaque is a border-filler candidate: the mask
-            // downscale smears alpha across boundary cells, and the old ≤24 cutoff
-            // let semi-transparent smear count as valid — the rectangle then reached
-            // into it and the applied crop still showed transparent slivers at the
-            // corners. Border-connectivity (below) keeps interior dark/soft content
-            // safe, so the aggressive threshold costs nothing.
-            candidate[i] = a < 250 || lum <= 18
+        var candidate = [Bool](repeating: false, count: n)
+        for r in 0..<h {
+            for c in 0..<w {
+                let px = mask.pixel(col: c, row: r)
+                let lum = px.x + px.y + px.z
+                // Anything short of fully opaque is a border-filler candidate: the mask
+                // downscale smears alpha across boundary cells, and a laxer cutoff lets
+                // semi-transparent smear count as valid — the applied crop then still
+                // showed transparent slivers at the corners.
+                candidate[r * w + c] = px.w < 250.0 / 255 || lum <= 18.0 / 255
+            }
         }
+        // Invalid = (transparent OR near-black) **and connected to the canvas border**.
+        // A plain "any dark pixel is invalid" rule treats dark CONTENT — shadows, night
+        // sky, dark furniture — as holes. Border-flood keeps interior darkness valid
+        // while still eating the opaque-black warp edges, which always touch the border.
         var invalid = [Bool](repeating: false, count: n)
         var queue = [Int](); queue.reserveCapacity(n / 8)
         func seed(_ i: Int) { if candidate[i], !invalid[i] { invalid[i] = true; queue.append(i) } }
@@ -196,10 +256,10 @@ final class CorrectionModel {
             if y > 0 { seed(i - w) }
             if y < h - 1 { seed(i + w) }
         }
-        var mask = [Bool](repeating: false, count: n)
-        for i in 0..<n { mask[i] = !invalid[i] }
+        var valid = [Bool](repeating: false, count: n)
+        for i in 0..<n { valid[i] = !invalid[i] }
 
-        guard var rect = InscribedRect.largest(mask: mask, width: w, height: h),
+        guard var rect = InscribedRect.largest(mask: valid, width: w, height: h),
               rect.width > 6, rect.height > 6 else { return }
         // One-cell conservative inset: downscale blending can smear a sub-cell black
         // fringe across the boundary cells — guarantee a clean edge at full resolution.
@@ -212,25 +272,7 @@ final class CorrectionModel {
         correction = c
     }
 
-    private func apply(to cg: CGImage) -> PlatformImage? {
-        Self.render(correction, to: cg, context: context)
-    }
-
-    /// The one true correction chain — previews and the full-res final render both
-    /// go through here so what's previewed is exactly what's applied.
-    nonisolated private static func render(_ correction: PanoCorrection, to cg: CGImage,
-                                           context: CIContext? = nil) -> PlatformImage? {
-        let rotated = correction.rotate(cg)       // whole-image 90° steps (fix upside-down)
-        let oriented = correction.reorient(rotated)   // 360 sphere reorientation (no-op if 2D)
-        let bent = correction.bend(oriented)     // CoreGraphics horizon-arch warp, before the CI chain
-        // Straighten/perspective/crop all identity? `bent` IS the answer — pushing it
-        // through Core Image would allocate another full canvas to copy it unchanged.
-        guard correction.needsCoreImageStage else { return platformImage(bent) }
-        let ctx = context ?? CIContext(options: [.useSoftwareRenderer: false])
-        let out = correction.apply(to: CIImage(cgImage: bent))
-        guard let result = ctx.createCGImage(out, from: out.extent) else { return nil }
-        return platformImage(result)
-    }
+    // MARK: - Helpers
 
     nonisolated private static func platformImage(_ cg: CGImage) -> PlatformImage {
         #if os(iOS)

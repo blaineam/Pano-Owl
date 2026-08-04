@@ -6,6 +6,18 @@ import CoreGraphics
 /// (level the horizon), free corner-pin perspective ("drag the preview to shape
 /// it", Pano-Stitcher style), and an adjustable inset crop. Pure Core Image →
 /// runs the same on iOS/macOS and is unit-testable.
+/// **On the stage-at-a-time methods below** (`rotate`, `reorient`, `bend`,
+/// `applyGeometry`, `apply`). Nothing in the app runs the chain this way any more:
+/// each stage realises a full canvas, and the sum measured 16.3 B/px — 3788 MB on a
+/// 232 MP panorama, which is the Apply crash. `CorrectionGeometry` composes all of it
+/// into a single closed-form inverse map and `CorrectionRenderer` evaluates that band
+/// by band at a measured 0.02 B/px.
+///
+/// They are kept because they are the **reference implementation**: the composed map
+/// is only trustworthy insofar as it reproduces them, and `CorrectionGeometryTests`
+/// checks it stage by stage against exactly these — including against Core Image's own
+/// `CIStraightenFilter` and `CIPerspectiveTransform` semantics, which is the part no
+/// amount of re-reading the derivation would have settled.
 public struct PanoCorrection: Sendable, Equatable {
 
     /// Whole-image rotation in 90° clockwise steps (0–3) — fixes an upside-down or

@@ -83,7 +83,39 @@ struct TileResidencyTests {
         /// Worst per-tile TRANSIENT: peak minus the footprint that tile started from.
         /// The absolute peak is meaningless across suites; the rise inside one tile is
         /// the quantity that scaled with overlap and killed the device.
+        /// MEDIAN per-tile transient, not max.
+        ///
+        /// Per-tile transient is `peak − start`, which was meant to be immune to a
+        /// neighbouring suite's baseline — and it is, for the baseline. It is NOT
+        /// immune to a neighbour ALLOCATING during the tile: that inflates `peak`
+        /// while `start` was already sampled, and the foreign bytes land in the
+        /// delta. `phys_footprint` is per-process and Swift Testing runs suites
+        /// concurrently, so this happens.
+        ///
+        /// Taking the max then lets ONE contaminated tile out of hundreds decide
+        /// the result, which is how this read 79 MB against a 36 MB control in a
+        /// full run and passed comfortably in isolation. The property under test —
+        /// does residency scale with overlap, does cropping raise peak — is
+        /// systematic and present in EVERY tile, so the median estimates it at
+        /// least as well and shrugs off sporadic neighbours.
+        /// MAX, deliberately — do not "fix" this to a median.
+        ///
+        /// I tried that to shake off cross-suite noise and it silently broke the
+        /// CONTROL: the O(hits) failure this suite exists to detect only appears on
+        /// HIGH-overlap tiles, which are a minority, so the median is dominated by
+        /// cheap tiles and the unbounded control read 25 MB where it must read
+        /// hundreds. A robust statistic is right when the effect is systematic
+        /// (see `AutoCropTests`, where a whole-canvas allocation raises every tile)
+        /// and wrong when the effect lives in the tail, as it does here.
+        ///
+        /// Cross-suite contamination is handled by running this package serially —
+        /// see `soren.config.mjs` — not by weakening the estimator.
         var transient: Int { stats.map { $0.peakBytes - $0.startBytes }.max() ?? 0 }
+        static func median(_ v: [Int]) -> Int {
+            guard !v.isEmpty else { return 0 }
+            let s = v.sorted()
+            return s.count % 2 == 1 ? s[s.count / 2] : (s[s.count / 2 - 1] + s[s.count / 2]) / 2
+        }
         var loads: Int { stats.reduce(0) { $0 + $1.sourceLoads } }
         var maxHits: Int { stats.map(\.hits).max() ?? 0 }
     }

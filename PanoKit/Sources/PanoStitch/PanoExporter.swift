@@ -7,6 +7,84 @@ import UniformTypeIdentifiers
 import PanoTypes
 import PanoMetadata
 
+/// The engine's memory budget, published so modules above `PanoStitch` size their own
+/// work against the same number the stitcher does (and honour the same `PANO_AVAIL_MB`
+/// override, which is what lets the Simulator and the memory tests pin a device-like
+/// budget). One source of truth beats three approximations of `os_proc_available_memory`.
+public enum PanoMemoryBudget {
+    /// App-available memory before jetsam on iOS; physical RAM elsewhere.
+    public static func availableBytes() -> Int { Stitcher.availBytes() }
+}
+
+/// Writes a finished **raw RGBA canvas** to an image file, routing exactly the way the
+/// compositor's own encode does.
+///
+/// ImageIO has no strip-wise PNG/HEIC encoder: a single-image encode realises the whole
+/// canvas inside `CGImageDestinationFinalize` (measured at 24 B/px for 16-bit PNG,
+/// 10 B/px for a narrowed 8-bit source). So a compressed full-resolution output is
+/// inherently canvas-proportional, and above what memory can hold the only honest answer
+/// is a container that *can* be streamed. `StreamingTIFF` writes BigTIFF strip by strip
+/// at ≈ one strip of peak, so that is where large canvases go — **explicitly**, with the
+/// caller told which file it got, rather than silently shrinking the image to suit the
+/// encoder.
+public enum CorrectedExport {
+
+    public struct Written: Sendable {
+        public let url: URL
+        public let isTIFF: Bool
+    }
+
+    /// `rawURL` is top-down RGBA at `sampleBytes` per channel (1 or 2). The result is
+    /// written as `destinationBase` with a `.png` or `.tiff` extension.
+    ///
+    /// PNG, not HEIC: an edit is a *re*-encode of an already-encoded panorama, and a
+    /// second lossy generation is exactly the kind of quiet quality loss this path exists
+    /// to remove. (`PanoExporter.injectGPS` documents the same reasoning — a needless HEIC
+    /// re-encode measured 46.4 dB PSNR against its own input.)
+    public static func encode(rawURL: URL, width: Int, height: Int, sampleBytes: Int,
+                              destinationBase: URL, xmpPacket: Data? = nil) throws -> Written {
+        precondition(sampleBytes == 1 || sampleBytes == 2)
+        let bitDepth: BitDepth = sampleBytes == 2 ? .sixteen : .eight
+        let cost = width * height * OutOfCoreCompositor.imageIOBytesPerPixel(bitDepth)
+        if cost > Stitcher.availBytes() / 2 {
+            let url = destinationBase.deletingPathExtension().appendingPathExtension("tiff")
+            try FootprintProbe.measure("edit-encode-tiff \(width)x\(height) src\(sampleBytes * 8)") {
+                try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height,
+                                        bitDepth: bitDepth, to: url, xmpPacket: xmpPacket,
+                                        sourceBits: sampleBytes * 8)
+            }
+            return Written(url: url, isTIFF: true)
+        }
+        let url = destinationBase.deletingPathExtension().appendingPathExtension("png")
+        try FootprintProbe.measure("edit-encode-png \(width)x\(height) src\(sampleBytes * 8)") {
+            // Map the raw canvas rather than reading it: mapped pages are clean and
+            // file-backed, so ImageIO can touch all of it without any of it entering
+            // `phys_footprint`. Same trick as `OutOfCoreCompositor.encodeRaw`.
+            guard let mapped = try? NSData(contentsOf: rawURL, options: [.mappedIfSafe]),
+                  let provider = CGDataProvider(data: mapped as CFData) else {
+                throw PanoError.io("Couldn't read the edited canvas.")
+            }
+            let info: CGBitmapInfo = sampleBytes == 2
+                ? [CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), CGBitmapInfo.byteOrder16Little]
+                : [CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), CGBitmapInfo.byteOrder32Big]
+            guard let cg = CGImage(width: width, height: height,
+                                   bitsPerComponent: sampleBytes * 8, bitsPerPixel: sampleBytes * 32,
+                                   bytesPerRow: width * 4 * sampleBytes,
+                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info,
+                                   provider: provider, decode: nil, shouldInterpolate: false,
+                                   intent: .defaultIntent) else {
+                throw PanoError.io("Couldn't build the edited canvas.")
+            }
+            guard let dst = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+                throw PanoError.io("Couldn't create the edited file.")
+            }
+            CGImageDestinationAddImage(dst, cg, nil)
+            guard CGImageDestinationFinalize(dst) else { throw PanoError.io("Couldn't write the edited file.") }
+        }
+        return Written(url: url, isTIFF: false)
+    }
+}
+
 /// Turns the blended canvas texture into a file: optional auto inset-crop to the
 /// covered region, bit-depth-aware encoding, and GPano metadata for spherical
 /// panoramas (so web viewers / Photos / Vision Pro orient them on the equator).

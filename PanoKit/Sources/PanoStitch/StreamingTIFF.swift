@@ -8,14 +8,23 @@ import PanoTypes
 /// so it has no 4 GB / dimension ceiling, and ImageIO reads it back for previews/Photos.
 enum StreamingTIFF {
 
-    /// `raw16URL` is top-down RGBA, 16-bit little-endian per channel (8 B/px), width×height —
-    /// exactly what `OutOfCoreCompositor` streams to disk. Output is RGBA BigTIFF, 16-bit when
-    /// `bitDepth == .sixteen` else 8-bit (high byte of each channel).
+    /// `raw16URL` is top-down RGBA, `sourceBits`-per-channel little-endian, width×height —
+    /// 16 bits (8 B/px) is exactly what `OutOfCoreCompositor` streams to disk. Output is
+    /// RGBA BigTIFF, 16-bit when `bitDepth == .sixteen` else 8-bit (high byte of each
+    /// channel).
+    ///
+    /// `sourceBits == 8` exists for the correction renderer, which produces its raw canvas
+    /// at the SOURCE panorama's depth: an 8-bit edit then streams 4 B/px through here
+    /// instead of paying to widen every sample to 16 bits and narrow it straight back.
+    /// Widening 8 → 16 output replicates the byte (`v << 8 | v`) so full white stays full
+    /// white rather than landing at 65280.
     static func write(raw16URL: URL, width: Int, height: Int, bitDepth: BitDepth, to outURL: URL,
-                      xmpPacket: Data? = nil) throws {
+                      xmpPacket: Data? = nil, sourceBits: Int = 16) throws {
         precondition(width > 0 && height > 0)
+        precondition(sourceBits == 8 || sourceBits == 16)
         let sixteen = (bitDepth == .sixteen)
         let sampleBytes = sixteen ? 2 : 1
+        let inSampleBytes = sourceBits / 8
         let outRowBytes = width * 4 * sampleBytes
         let stripRows = max(1, min(height, 4_000_000 / max(outRowBytes, 1)))
         let nStrips = (height + stripRows - 1) / stripRows
@@ -35,7 +44,7 @@ enum StreamingTIFF {
         out.write(header)
 
         // --- stream the strips right after the header ---
-        let inRowBytes = width * 8
+        let inRowBytes = width * 4 * inSampleBytes
         var stripOffsets = [UInt64](), stripByteCounts = [UInt64]()
         var pos: UInt64 = 16
         for s in 0..<nStrips {
@@ -52,12 +61,18 @@ enum StreamingTIFF {
                 var outData = Data(count: rows * outRowBytes)
                 outData.withUnsafeMutableBytes { dst in
                     inData.withUnsafeBytes { src in
-                        if sixteen {
-                            dst.copyMemory(from: src)                      // identical RGBA16-LE layout
-                        } else {
+                        let samples = rows * width * 4
+                        switch (inSampleBytes, sixteen) {
+                        case (2, true), (1, false):
+                            dst.copyMemory(from: src)                      // depths already agree
+                        case (2, false):
                             let s16 = src.bindMemory(to: UInt16.self)
                             let d8 = dst.bindMemory(to: UInt8.self)
-                            for i in 0..<(rows * width * 4) { d8[i] = UInt8(truncatingIfNeeded: s16[i] >> 8) }
+                            for i in 0..<samples { d8[i] = UInt8(truncatingIfNeeded: s16[i] >> 8) }
+                        default:                                            // (1, true)
+                            let s8 = src.bindMemory(to: UInt8.self)
+                            let d16 = dst.bindMemory(to: UInt16.self)
+                            for i in 0..<samples { d16[i] = UInt16(s8[i]) << 8 | UInt16(s8[i]) }
                         }
                     }
                 }

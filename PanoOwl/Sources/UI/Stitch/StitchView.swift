@@ -313,6 +313,30 @@ struct StitchView: View {
                     }
                 }
 
+                // An edit that could not be applied at full resolution says so here as
+                // well as in the editor. Losing pixels is allowed to happen; losing them
+                // silently is not.
+                if let notice = model.editResolutionNotice {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.yellow).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Edited at reduced resolution").font(.footnote.weight(.semibold))
+                            Text(notice).font(.caption).foregroundStyle(.secondary)
+                            if model.canRevert {
+                                Text("Revert restores the original panorama.")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Edited at reduced resolution. \(notice)")
+                }
+
                 // (Rotation lives in Adjust — the result screen stays decluttered.)
                 HStack {
                     Button { showAdjust = true } label: {

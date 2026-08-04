@@ -162,7 +162,7 @@ permanently green no-op.
 | `deghost` | bool | `false` | Deghosting pass. |
 | `hdrMerge` | bool | `false` | Exposure-bracket fusion. |
 | `exposureCompensation` | bool | `true` | Per-frame gain solve. |
-| `autoCrop` | bool | `true` | Inset-crop to valid pixels. |
+| `autoCrop` | bool | `true` | Trim the canvas to the largest rectangle every pixel of which some frame covers (`AutoCrop`). Applied to the canvas *before* compositing, so it changes `pixelWidth`/`pixelHeight`/`megapixels` and drives `coverage` towards 1 — set it `false` on a case whose baseline is about raw canvas geometry. |
 | `matchConfidence` | number `(0,1]` | `0.5` | Pairwise match threshold. |
 | `detectMultiplePanoramas` | bool | `false` | Split into connected components. |
 | `framesDirectory` | string | — | Subfolder holding the frames, if not the case directory itself. |
