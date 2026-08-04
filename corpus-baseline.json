@@ -1,0 +1,875 @@
+{
+  "cases" : [
+    {
+      "durationSeconds" : 2.4210290908813477,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 6,
+      "id" : "public-boat",
+      "manifest" : {
+        "camera" : "unknown 10MP",
+        "deghost" : false,
+        "geometry" : "rotational",
+        "notes" : "Classic scale+rotation sequence. Hard registration case.",
+        "projection" : "spherical",
+        "scenario" : [
+          "scale-rotation",
+          "detector-stress"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 0.97100830078125,
+        "durationSeconds" : 2.4210290908813477,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 6,
+        "framesUsed" : 6,
+        "ghostEnergy" : 0.4849508747738671,
+        "grade" : "good",
+        "gradeRank" : 2,
+        "megapixels" : 28.608909,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.9561250997502729,
+        "overlapAgreementP10" : 0.7963137403562403,
+        "panoramaCount" : 1,
+        "pixelHeight" : 2667,
+        "pixelWidth" : 10727,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 10.302176475524902,
+        "residualP50" : 1.1746850609779358,
+        "residualP90" : 3.8425815105438224,
+        "residualSampleCount" : 702,
+        "seamStepP95" : 1.7943286864759775,
+        "warningCount" : 1
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 0.97100830078125,
+        "framesSupplied" : 6,
+        "framesUsed" : 6,
+        "ghostEnergy" : 0.4849508747738671,
+        "grade" : "good",
+        "overlapAgreementMedian" : 0.9561250997502729,
+        "overlapAgreementP10" : 0.7963137403562403,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 10.302176475524902,
+        "residualP50" : 1.1746850609779358,
+        "residualP90" : 3.8425815105438224,
+        "residualSampleCount" : 702,
+        "seamStepP95" : 1.7943286864759775,
+        "warnings" : [
+          {
+            "exposureStep" : {
+              "ratio" : 1.7943286864759775
+            }
+          }
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 1.3939110040664673,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 6,
+      "id" : "public-budapest",
+      "manifest" : {
+        "camera" : "unknown",
+        "deghost" : false,
+        "geometry" : "rotational",
+        "notes" : "Low-texture interior.",
+        "projection" : "spherical",
+        "scenario" : [
+          "low-texture-wall",
+          "indoor"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 0.9920085877862596,
+        "durationSeconds" : 1.3939110040664673,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 6,
+        "framesUsed" : 6,
+        "ghostEnergy" : 0.7077275016506002,
+        "grade" : "good",
+        "gradeRank" : 2,
+        "megapixels" : 2.696678,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.6504305785016451,
+        "overlapAgreementP10" : 0.4692812603668505,
+        "panoramaCount" : 1,
+        "pixelHeight" : 1174,
+        "pixelWidth" : 2297,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 4.488820552825928,
+        "residualP50" : 0.800923764705658,
+        "residualP90" : 1.9273686408996582,
+        "residualSampleCount" : 1126,
+        "seamStepP95" : 2.514832873976998,
+        "warningCount" : 1
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 0.9920085877862596,
+        "framesSupplied" : 6,
+        "framesUsed" : 6,
+        "ghostEnergy" : 0.7077275016506002,
+        "grade" : "good",
+        "overlapAgreementMedian" : 0.6504305785016451,
+        "overlapAgreementP10" : 0.4692812603668505,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 4.488820552825928,
+        "residualP50" : 0.800923764705658,
+        "residualP90" : 1.9273686408996582,
+        "residualSampleCount" : 1126,
+        "seamStepP95" : 2.514832873976998,
+        "warnings" : [
+          {
+            "exposureStep" : {
+              "ratio" : 2.514832873976998
+            }
+          }
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 1.7139860391616821,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 18,
+      "id" : "public-grail",
+      "manifest" : {
+        "camera" : "unknown (academic set)",
+        "deghost" : false,
+        "geometry" : "rotational",
+        "notes" : "Public academic benchmark set (SSARCandy/panoramas-image-stitching). Ground-truth focal lengths supplied (see focals.json).",
+        "projection" : "cylindrical",
+        "scenario" : [
+          "cylindrical-pan",
+          "low-texture-wall"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 1,
+        "durationSeconds" : 1.7139860391616821,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 18,
+        "framesUsed" : 18,
+        "ghostEnergy" : 0.10785816013320164,
+        "grade" : "excellent",
+        "gradeRank" : 3,
+        "megapixels" : 2.06142,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.9904147603323048,
+        "overlapAgreementP10" : 0.9873489585324122,
+        "panoramaCount" : 1,
+        "pixelHeight" : 516,
+        "pixelWidth" : 3995,
+        "projectionActual" : "cylindrical",
+        "projectionRequested" : "cylindrical",
+        "residualMax" : 36.91770935058594,
+        "residualP50" : 0.24041510373353958,
+        "residualP90" : 0.6519324958324433,
+        "residualSampleCount" : 820,
+        "seamStepP95" : 0.9146880818506875,
+        "warningCount" : 0
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 1,
+        "framesSupplied" : 18,
+        "framesUsed" : 18,
+        "ghostEnergy" : 0.10785816013320164,
+        "grade" : "excellent",
+        "overlapAgreementMedian" : 0.9904147603323048,
+        "overlapAgreementP10" : 0.9873489585324122,
+        "projectionActual" : "cylindrical",
+        "projectionRequested" : "cylindrical",
+        "residualMax" : 36.91770935058594,
+        "residualP50" : 0.24041510373353958,
+        "residualP90" : 0.6519324958324433,
+        "residualSampleCount" : 820,
+        "seamStepP95" : 0.9146880818506875,
+        "warnings" : [
+
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 2.026108980178833,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 14,
+      "id" : "public-library",
+      "manifest" : {
+        "camera" : "unknown (academic set)",
+        "deghost" : false,
+        "geometry" : "rotational",
+        "notes" : "Public academic benchmark set (SSARCandy/panoramas-image-stitching). Ground-truth focal lengths supplied (see focals.json).",
+        "projection" : "cylindrical",
+        "scenario" : [
+          "cylindrical-pan",
+          "repetitive-texture"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 0.966438137755102,
+        "durationSeconds" : 2.026108980178833,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 14,
+        "framesUsed" : 14,
+        "ghostEnergy" : 0.5579680305882404,
+        "grade" : "good",
+        "gradeRank" : 2,
+        "megapixels" : 3.628146,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.9166017893230312,
+        "overlapAgreementP10" : 0.8538668289389733,
+        "panoramaCount" : 1,
+        "pixelHeight" : 831,
+        "pixelWidth" : 4366,
+        "projectionActual" : "cylindrical",
+        "projectionRequested" : "cylindrical",
+        "residualMax" : 3.9126174449920654,
+        "residualP50" : 0.756748229265213,
+        "residualP90" : 1.530264973640442,
+        "residualSampleCount" : 1196,
+        "seamStepP95" : 1.6125891193850448,
+        "warningCount" : 1
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 0.966438137755102,
+        "framesSupplied" : 14,
+        "framesUsed" : 14,
+        "ghostEnergy" : 0.5579680305882404,
+        "grade" : "good",
+        "overlapAgreementMedian" : 0.9166017893230312,
+        "overlapAgreementP10" : 0.8538668289389733,
+        "projectionActual" : "cylindrical",
+        "projectionRequested" : "cylindrical",
+        "residualMax" : 3.9126174449920654,
+        "residualP50" : 0.756748229265213,
+        "residualP90" : 1.530264973640442,
+        "residualSampleCount" : 1196,
+        "seamStepP95" : 1.6125891193850448,
+        "warnings" : [
+          {
+            "exposureStep" : {
+              "ratio" : 1.6125891193850448
+            }
+          }
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 0.5526540279388428,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 4,
+      "id" : "public-newspaper",
+      "manifest" : {
+        "camera" : "unknown",
+        "deghost" : false,
+        "geometry" : "planar",
+        "notes" : "Translating scan of a flat subject - the affine/planar path.",
+        "projection" : "planar",
+        "scenario" : [
+          "planar-scan",
+          "flat-subject"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 0.9960218558282209,
+        "durationSeconds" : 0.5526540279388428,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 4,
+        "framesUsed" : 4,
+        "ghostEnergy" : 0.5391884089632135,
+        "grade" : "excellent",
+        "gradeRank" : 3,
+        "megapixels" : 2.04516,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.6840485451530389,
+        "overlapAgreementP10" : 0.5582616789489533,
+        "panoramaCount" : 1,
+        "pixelHeight" : 1140,
+        "pixelWidth" : 1794,
+        "projectionActual" : "planar",
+        "projectionRequested" : "planar",
+        "residualMax" : 0,
+        "residualP50" : 0,
+        "residualP90" : 0,
+        "residualSampleCount" : 0,
+        "seamStepP95" : 0,
+        "warningCount" : 0
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 0.9960218558282209,
+        "framesSupplied" : 4,
+        "framesUsed" : 4,
+        "ghostEnergy" : 0.5391884089632135,
+        "grade" : "excellent",
+        "overlapAgreementMedian" : 0.6840485451530389,
+        "overlapAgreementP10" : 0.5582616789489533,
+        "projectionActual" : "planar",
+        "projectionRequested" : "planar",
+        "residualMax" : 0,
+        "residualP50" : 0,
+        "residualP90" : 0,
+        "residualSampleCount" : 0,
+        "seamStepP95" : 0,
+        "warnings" : [
+
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 0.4528859853744507,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 3,
+      "id" : "public-opencv-a",
+      "manifest" : {
+        "camera" : "unknown",
+        "deghost" : false,
+        "geometry" : "rotational",
+        "notes" : "OpenCV regression set. a_result.png is a REFERENCE OUTPUT.",
+        "projection" : "spherical",
+        "scenario" : [
+          "classic-benchmark",
+          "reference-output"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 0.999049831081081,
+        "durationSeconds" : 0.4528859853744507,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 3,
+        "framesUsed" : 3,
+        "ghostEnergy" : 0.10463419232222344,
+        "grade" : "excellent",
+        "gradeRank" : 3,
+        "megapixels" : 0.77452,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.9738631643210979,
+        "overlapAgreementP10" : 0.9731502031057143,
+        "panoramaCount" : 1,
+        "pixelHeight" : 670,
+        "pixelWidth" : 1156,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 1.1781373023986816,
+        "residualP50" : 0.31993210315704346,
+        "residualP90" : 0.5986340939998627,
+        "residualSampleCount" : 240,
+        "seamStepP95" : 1.154312909134789,
+        "warningCount" : 0
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 0.999049831081081,
+        "framesSupplied" : 3,
+        "framesUsed" : 3,
+        "ghostEnergy" : 0.10463419232222344,
+        "grade" : "excellent",
+        "overlapAgreementMedian" : 0.9738631643210979,
+        "overlapAgreementP10" : 0.9731502031057143,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 1.1781373023986816,
+        "residualP50" : 0.31993210315704346,
+        "residualP90" : 0.5986340939998627,
+        "residualSampleCount" : 240,
+        "seamStepP95" : 1.154312909134789,
+        "warnings" : [
+
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 0.26309800148010254,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 2,
+      "id" : "public-opencv-b",
+      "manifest" : {
+        "camera" : "unknown",
+        "deghost" : false,
+        "geometry" : "rotational",
+        "notes" : "OpenCV regression set. b_result.png is a REFERENCE OUTPUT.",
+        "projection" : "spherical",
+        "scenario" : [
+          "classic-benchmark",
+          "reference-output"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 0.9151785714285714,
+        "durationSeconds" : 0.26309800148010254,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 2,
+        "framesUsed" : 2,
+        "ghostEnergy" : 0.1601858944161073,
+        "grade" : "good",
+        "gradeRank" : 2,
+        "megapixels" : 0.719682,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.9805965325256187,
+        "overlapAgreementP10" : 0.9805965325256187,
+        "panoramaCount" : 1,
+        "pixelHeight" : 642,
+        "pixelWidth" : 1121,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 1.6944659948349,
+        "residualP50" : 0.6043309569358826,
+        "residualP90" : 0.9421116590499876,
+        "residualSampleCount" : 29,
+        "seamStepP95" : 2.2775064502617663,
+        "warningCount" : 1
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 0.9151785714285714,
+        "framesSupplied" : 2,
+        "framesUsed" : 2,
+        "ghostEnergy" : 0.1601858944161073,
+        "grade" : "good",
+        "overlapAgreementMedian" : 0.9805965325256187,
+        "overlapAgreementP10" : 0.9805965325256187,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 1.6944659948349,
+        "residualP50" : 0.6043309569358826,
+        "residualP90" : 0.9421116590499876,
+        "residualSampleCount" : 29,
+        "seamStepP95" : 2.2775064502617663,
+        "warnings" : [
+          {
+            "exposureStep" : {
+              "ratio" : 2.2775064502617663
+            }
+          }
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 2.071276903152466,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 18,
+      "id" : "public-parrington",
+      "manifest" : {
+        "camera" : "Canon (academic set)",
+        "deghost" : false,
+        "geometry" : "rotational",
+        "notes" : "Public academic benchmark set (SSARCandy/panoramas-image-stitching). Ground-truth focal lengths supplied (see focals.json).",
+        "projection" : "cylindrical",
+        "scenario" : [
+          "cylindrical-pan",
+          "classic-benchmark"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 1,
+        "durationSeconds" : 2.071276903152466,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 18,
+        "framesUsed" : 18,
+        "ghostEnergy" : 0.1450978101243489,
+        "grade" : "excellent",
+        "gradeRank" : 3,
+        "megapixels" : 2.289519,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.9773425773051856,
+        "overlapAgreementP10" : 0.9696053723006463,
+        "panoramaCount" : 1,
+        "pixelHeight" : 513,
+        "pixelWidth" : 4463,
+        "projectionActual" : "cylindrical",
+        "projectionRequested" : "cylindrical",
+        "residualMax" : 10.160993576049805,
+        "residualP50" : 0.23462828993797302,
+        "residualP90" : 0.548291003704071,
+        "residualSampleCount" : 1648,
+        "seamStepP95" : 0.8340579146252536,
+        "warningCount" : 0
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 1,
+        "framesSupplied" : 18,
+        "framesUsed" : 18,
+        "ghostEnergy" : 0.1450978101243489,
+        "grade" : "excellent",
+        "overlapAgreementMedian" : 0.9773425773051856,
+        "overlapAgreementP10" : 0.9696053723006463,
+        "projectionActual" : "cylindrical",
+        "projectionRequested" : "cylindrical",
+        "residualMax" : 10.160993576049805,
+        "residualP50" : 0.23462828993797302,
+        "residualP90" : 0.548291003704071,
+        "residualSampleCount" : 1648,
+        "seamStepP95" : 0.8340579146252536,
+        "warnings" : [
+
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 0.4889479875564575,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 2,
+      "id" : "public-prague",
+      "manifest" : {
+        "camera" : "unknown",
+        "deghost" : false,
+        "geometry" : "rotational",
+        "notes" : "Minimal two-frame pair.",
+        "projection" : "spherical",
+        "scenario" : [
+          "two-frame"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 0.9906031468531469,
+        "durationSeconds" : 0.4889479875564575,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 2,
+        "framesUsed" : 2,
+        "ghostEnergy" : 0.28516740200627066,
+        "grade" : "good",
+        "gradeRank" : 2,
+        "megapixels" : 1.726356,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.8499518114436476,
+        "overlapAgreementP10" : 0.8499518114436476,
+        "panoramaCount" : 1,
+        "pixelHeight" : 1758,
+        "pixelWidth" : 982,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 2.675706148147583,
+        "residualP50" : 0.691326916217804,
+        "residualP90" : 1.4015599489212036,
+        "residualSampleCount" : 71,
+        "seamStepP95" : 1.570769686269569,
+        "warningCount" : 1
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 0.9906031468531469,
+        "framesSupplied" : 2,
+        "framesUsed" : 2,
+        "ghostEnergy" : 0.28516740200627066,
+        "grade" : "good",
+        "overlapAgreementMedian" : 0.8499518114436476,
+        "overlapAgreementP10" : 0.8499518114436476,
+        "projectionActual" : "spherical",
+        "projectionRequested" : "spherical",
+        "residualMax" : 2.675706148147583,
+        "residualP50" : 0.691326916217804,
+        "residualP90" : 1.4015599489212036,
+        "residualSampleCount" : 71,
+        "seamStepP95" : 1.570769686269569,
+        "warnings" : [
+          {
+            "exposureStep" : {
+              "ratio" : 1.570769686269569
+            }
+          }
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 0.37482404708862305,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 2,
+      "id" : "public-s-pair",
+      "manifest" : {
+        "camera" : "unknown",
+        "deghost" : false,
+        "geometry" : "planar",
+        "notes" : "OpenCV SCANS-mode pair (affine model), not a rotational pan.",
+        "projection" : "planar",
+        "scenario" : [
+          "planar-scan",
+          "two-frame"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 1,
+        "durationSeconds" : 0.37482404708862305,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 2,
+        "framesUsed" : 2,
+        "ghostEnergy" : 0.05940566319015139,
+        "grade" : "excellent",
+        "gradeRank" : 3,
+        "megapixels" : 1.272315,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.9967339035490741,
+        "overlapAgreementP10" : 0.9967339035490741,
+        "panoramaCount" : 1,
+        "pixelHeight" : 701,
+        "pixelWidth" : 1815,
+        "projectionActual" : "planar",
+        "projectionRequested" : "planar",
+        "residualMax" : 0,
+        "residualP50" : 0,
+        "residualP90" : 0,
+        "residualSampleCount" : 0,
+        "seamStepP95" : 0,
+        "warningCount" : 0
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 1,
+        "framesSupplied" : 2,
+        "framesUsed" : 2,
+        "ghostEnergy" : 0.05940566319015139,
+        "grade" : "excellent",
+        "overlapAgreementMedian" : 0.9967339035490741,
+        "overlapAgreementP10" : 0.9967339035490741,
+        "projectionActual" : "planar",
+        "projectionRequested" : "planar",
+        "residualMax" : 0,
+        "residualP50" : 0,
+        "residualP90" : 0,
+        "residualSampleCount" : 0,
+        "seamStepP95" : 0,
+        "warnings" : [
+
+        ]
+      },
+      "status" : "passed"
+    },
+    {
+      "durationSeconds" : 3.271056056022644,
+      "expectations" : [
+        {
+          "actual" : "success",
+          "expression" : "== success",
+          "key" : "outcome",
+          "passed" : true,
+          "rawKey" : "outcome"
+        }
+      ],
+      "failures" : [
+
+      ],
+      "frameCount" : 16,
+      "id" : "public-xue-mountain-enterance",
+      "manifest" : {
+        "camera" : "Nikon DSLR",
+        "deghost" : false,
+        "geometry" : "rotational",
+        "notes" : "Public academic benchmark set (SSARCandy/panoramas-image-stitching). Ground-truth focal lengths supplied (see focals.json).",
+        "projection" : "cylindrical",
+        "scenario" : [
+          "cylindrical-pan",
+          "outdoor-distant"
+        ]
+      },
+      "metrics" : {
+        "coverage" : 0.9918981481481481,
+        "durationSeconds" : 3.271056056022644,
+        "frameUseRatio" : 1,
+        "framesDropped" : 0,
+        "framesSupplied" : 16,
+        "framesUsed" : 16,
+        "ghostEnergy" : 0.6136260342056501,
+        "grade" : "good",
+        "gradeRank" : 2,
+        "megapixels" : 5.176409,
+        "outcome" : "success",
+        "overlapAgreementMedian" : 0.9551871969847185,
+        "overlapAgreementP10" : 0.8829807926037538,
+        "panoramaCount" : 1,
+        "pixelHeight" : 1043,
+        "pixelWidth" : 4963,
+        "projectionActual" : "cylindrical",
+        "projectionRequested" : "cylindrical",
+        "residualMax" : 3.428879976272583,
+        "residualP50" : 0.7973096966743469,
+        "residualP90" : 1.768777894973755,
+        "residualSampleCount" : 1427,
+        "seamStepP95" : 2.0640083550650203,
+        "warningCount" : 1
+      },
+      "outcome" : "success",
+      "quality" : {
+        "coverage" : 0.9918981481481481,
+        "framesSupplied" : 16,
+        "framesUsed" : 16,
+        "ghostEnergy" : 0.6136260342056501,
+        "grade" : "good",
+        "overlapAgreementMedian" : 0.9551871969847185,
+        "overlapAgreementP10" : 0.8829807926037538,
+        "projectionActual" : "cylindrical",
+        "projectionRequested" : "cylindrical",
+        "residualMax" : 3.428879976272583,
+        "residualP50" : 0.7973096966743469,
+        "residualP90" : 1.768777894973755,
+        "residualSampleCount" : 1427,
+        "seamStepP95" : 2.0640083550650203,
+        "warnings" : [
+          {
+            "exposureStep" : {
+              "ratio" : 2.0640083550650203
+            }
+          }
+        ]
+      },
+      "status" : "passed"
+    }
+  ],
+  "corpusRoot" : "/Users/blainemiller/PanoOwlCorpus",
+  "engine" : {
+    "backendDescription" : "opencv (features2d,calib3d,stitching) + Metal/CPU (out-of-core)",
+    "gitBranch" : "main",
+    "gitDirty" : false,
+    "gitRevision" : "30bb125",
+    "host" : "macbook.hawk-bowfin.ts.net",
+    "osVersion" : "Version 27.0 (Build 26A5388g)"
+  },
+  "generatedAt" : "2026-08-04T05:00:36Z",
+  "schemaVersion" : 1,
+  "summary" : {
+    "errored" : 0,
+    "failed" : 0,
+    "improvements" : 0,
+    "passed" : 11,
+    "regressions" : 0,
+    "skipped" : 0,
+    "total" : 11,
+    "totalDurationSeconds" : 16.05654501914978,
+    "worstGrade" : "good"
+  },
+  "tool" : "panocheck"
+}

@@ -568,3 +568,74 @@ space the gate actually covers.
   part of why timing is ungated.
 - The corpus does not yet cover HDR bracket sets (`hdrMerge`) or video-extracted
   frames. Both are supported by the manifest; neither has a case.
+
+---
+
+## 13. The public seed corpus
+
+`Tools/panocheck/fetch-public-corpus.py` populates `$PANO_CORPUS/public/` with 11
+cases (91 images, ~26 MB) from two public sources, so a useful corpus exists
+before anyone shoots a frame:
+
+- **SSARCandy/panoramas-image-stitching** — `parrington`, `grail`, `library`,
+  `Xue-Mountain-Enterance`. Classic academic cylindrical pans, ~664×1000, EXIF
+  stripped — but each ships an `image_list.txt` of per-image focal lengths (the
+  Brown/Lowe convention), saved alongside as `focals.json`. That is ground-truth
+  focal we can feed to `SourceCamera` without a camera.
+- **opencv/opencv_extra `testdata/stitching`** — `newspaper` (translating planar
+  scan), `boat` (10 MP, scale + rotation), `budapest` (low texture), `prague`,
+  `s-pair` (an affine SCANS pair — it is **not** a rotational pan; labelling it
+  rotational makes it fail with `needMoreImages`), and `opencv-a`/`opencv-b`,
+  which ship OpenCV's own reference outputs in `reference/`.
+
+**Licensing: neither repository declares a licence.** That is why the corpus
+lives outside this repo and is never redistributed. Do not commit these images.
+
+### What the seed corpus can and cannot do
+
+It covers breadth — many cameras, scenes and focal lengths — and it exercises the
+affine/planar path and the detector under scale and rotation. It is the
+regression half of the job, and it works.
+
+It cannot finish **calibration**, because:
+
+- nothing in it exceeds 10 MP, so tiling, the streaming BigTIFF and the memory
+  ceilings go untouched;
+- almost every set is outdoor or distant, so there is little close-range
+  parallax — the exact axis on which `ghostEnergy` was shown to be unusable;
+- there is no human verdict attached to any of them. They answer "does it
+  stitch", not "is this good enough that a threshold set here is right".
+
+### First baseline (frozen, 11/11 green)
+
+| case | grade | seamP95 | resP90 | aggP10 | ghost |
+|---|---|--:|--:|--:|--:|
+| boat | good | 1.79 | 3.84 | 0.796 | 0.485 |
+| budapest | good | 2.51 | 1.93 | **0.469** | **0.708** |
+| grail | excellent | 0.91 | 0.65 | 0.987 | 0.108 |
+| library | good | 1.61 | 1.53 | 0.854 | 0.558 |
+| newspaper | excellent | 0.00 | 0.00 | 0.558 | 0.539 |
+| opencv-a | excellent | 1.15 | 0.60 | 0.973 | 0.105 |
+| opencv-b | good | 2.28 | 0.94 | 0.981 | 0.160 |
+| parrington | excellent | 0.83 | 0.55 | 0.970 | 0.145 |
+| prague | good | 1.57 | 1.40 | 0.850 | 0.285 |
+| s-pair | excellent | 0.00 | 0.00 | 0.997 | 0.059 |
+| xue-mountain | good | 2.06 | 1.77 | 0.883 | **0.614** |
+
+Every frame placed in every set; no case graded `fair` or `poor`.
+
+Two things this run settled, using data independent of the captures the
+thresholds were cut on:
+
+1. **It confirms demoting `ghostEnergy` and `overlapAgreementP10`.** On these
+   *clean* sets `ghostEnergy` reaches 0.708 (budapest) and 0.614 (xue) — at or
+   past its retained 0.60 "severe" band — while `overlapAgreementP10` falls to
+   0.469 (budapest) and 0.558 (newspaper), well under its 0.70 "severe" band.
+   Had either still been grading, both sets would have been condemned. They
+   track content, not defects, exactly as the calibration work concluded.
+2. **It supports `seamStepP95`'s threshold rather than indicting it.** Every
+   clean public set lands between 0.00 and 2.51, under the 1.3/3.5 bands, where
+   the real Kitchen capture reads 4.5–6.6. That capture has a measured ~48-luma
+   auto-exposure swing, so its `fair` grade now looks like a **true positive**,
+   not the tail artefact it was suspected of being. Worth re-confirming against a
+   deliberately AE-locked capture of the same scene before closing the question.
