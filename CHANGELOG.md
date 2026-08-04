@@ -6,6 +6,8 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-08-03
+
 ### Added
 - **Stitch quality is now measured, and a bad one is no longer silent.** Every
   panorama carries a `StitchQuality` score computed from the stitch itself (no
