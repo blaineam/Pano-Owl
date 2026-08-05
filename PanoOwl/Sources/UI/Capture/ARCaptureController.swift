@@ -193,6 +193,63 @@ final class ARCaptureController: NSObject {
         started && !usesPlane && !isGuide && pivotDriftCM > Self.pivotDriftSoftCM
     }
 
+    // MARK: Scene-derived drift budget
+    //
+    // THE FIXED 8/20 cm LIMITS ABOVE ARE SCENE-BLIND, AND DRIFT IS NOT.
+    // Parallax between two viewpoints separated by baseline b, at subject depth d,
+    // seen through a lens of focal f pixels, is f·b/d pixels. Depth is in the
+    // denominator, so the SAME drift is invisible or ruinous depending purely on how
+    // close the nearest thing is. At f = 5376 px (48 MP still), 8 cm of drift gives:
+    //
+    //     nearest 50 m (landscape) →   8.6 px   invisible, yet the old limit nagged
+    //     nearest 15 m             →    29 px   marginal
+    //     nearest  3 m (a fence)   →   143 px   ruinous, yet the old limit allowed it
+    //
+    // The field report that started this — "I moved less than 9 cm, it should not
+    // affect it this badly" — is that third row: 9 cm against a 3 m retaining wall is
+    // ~161 px of misalignment, which no rotation-only warp can undo, because the two
+    // frames genuinely saw different sides of the object. The capture was already lost
+    // before the stitcher ran, and the app said almost nothing because 9 cm is barely
+    // past a threshold tuned for landscapes.
+    //
+    // So the budget is derived instead of assumed. ARKit already carries scene depth
+    // (frameSemantics.sceneDepth is enabled in makeConfig), which is the missing term.
+    //
+    // The target is expressed as a FRACTION of frame width, not a pixel count, so it
+    // means the same thing on every sensor and at every output size: f/W is the focal
+    // in widths, and the whole expression is resolution-free.
+    /// Parallax we're willing to accept at a seam, as a fraction of frame width.
+    /// 0.25 % ≈ 20 px on a 48 MP still — about where the seam finder stops being able
+    /// to route disagreement out of the blend and it starts reading as a visible step.
+    nonisolated static let acceptableParallaxFrac = 0.0025
+    /// Focal length in pixels ÷ image width, from the AR camera intrinsics. Unitless
+    /// ("focal in widths"), so it transfers to the still camera without knowing its
+    /// resolution. ~0.67 for the main lens; 0 until the first frame arrives.
+    var focalPerWidth = 0.0
+    /// Robust near depth of the scene in metres — the 5th percentile of the LiDAR
+    /// depth map, held as a running minimum across the capture. Percentile rather than
+    /// true minimum so one noisy pixel (or a passing hand) can't collapse the budget.
+    /// `nil` until measured, or on devices with no scene depth.
+    var nearestDepthM: Double?
+    /// How far the stance may drift before parallax exceeds `acceptableParallaxFrac`,
+    /// for the scene actually in front of the camera. Falls back to the old fixed soft
+    /// limit when depth is unavailable, so non-LiDAR devices behave exactly as before.
+    var pivotDriftBudgetCM: Double {
+        guard let d = nearestDepthM, d > 0.2, focalPerWidth > 0 else { return Self.pivotDriftSoftCM }
+        return 100.0 * d * Self.acceptableParallaxFrac / focalPerWidth
+    }
+    /// Estimated seam misalignment at the current drift, in pixels of a stitched frame
+    /// `width` px across. This is the number the user is actually looking at.
+    func pivotParallaxPx(frameWidth: Double) -> Double? {
+        guard let d = nearestDepthM, d > 0.2, focalPerWidth > 0 else { return nil }
+        return focalPerWidth * frameWidth * (pivotDriftCM / 100.0) / d
+    }
+    /// True when the scene is close enough that the honest budget is tighter than the
+    /// fixed limit — i.e. when showing the budget tells the user something new.
+    var pivotBudgetIsBinding: Bool {
+        nearestDepthM != nil && pivotDriftBudgetCM < Self.pivotDriftSoftCM
+    }
+
     /// Pivot grid overlap between adjacent cells. Was 0.5; 0.62 shrinks the angular step
     /// to ~0.38×FOV (portrait yaw ≈ 21° instead of ~28°, ~1.4× the frames for the same
     /// sweep). Denser cells mean adjacent frames are captured closer together in time
@@ -387,6 +444,7 @@ final class ARCaptureController: NSObject {
     private var hasRunOnce = false
     private var pendingRestoreIDs: [Int]?    // captured cells to re-mark after the plan rebuilds
     private var worldSaveCounter = 0
+    private var depthSampleCounter = 0
 
     /// Resume world tracking after a hybrid AVCapture still (no reset → anchors persist).
     private func resumeAR() {
@@ -608,6 +666,7 @@ final class ARCaptureController: NSObject {
         aimTargetID = nil; onTargetNow = false; preCaptureForward = nil
         activeRing = nil; frontierPoints = []; capturedPoints = []
         pivotDriftCM = 0; pivotDriftScreenDir = .zero
+        nearestDepthM = nil; depthSampleCounter = 0   // budget is per-capture, per-scene
         guideCells.removeAll(); guideCount = 0; guideCapturedPoints = []
         statusText = captureMode == .planar ? "Point at the surface to detect it"
             : (isGuide ? "Pan slowly to start tracking, then anchor your start point"
@@ -696,6 +755,38 @@ final class ARCaptureController: NSObject {
     }
 
     /// Measured depth (metres) at the centre of the LiDAR depth map, if available.
+    /// Robust NEAR depth of the whole scene, in metres — the 5th percentile of the
+    /// LiDAR depth map over a coarse grid.
+    ///
+    /// Percentile, not `min`: a single dropout, a speck of sensor noise or the user's
+    /// own thumb at the lens edge would otherwise collapse the drift budget to nothing.
+    /// The 5th percentile keeps the genuinely-closest surface while ignoring outliers.
+    ///
+    /// The ~5 m ceiling of LiDAR is not a limitation here, it is the useful range: the
+    /// budget only tightens for CLOSE subjects, and anything the sensor can't reach is
+    /// far enough that parallax is small and the fixed limit is already appropriate.
+    private func nearSceneDepth(_ frame: ARFrame) -> Float? {
+        guard let depth = (frame.smoothedSceneDepth ?? frame.sceneDepth)?.depthMap,
+              CVPixelBufferGetPixelFormatType(depth) == kCVPixelFormatType_DepthFloat32 else { return nil }
+        CVPixelBufferLockBaseAddress(depth, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depth, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(depth) else { return nil }
+        let w = CVPixelBufferGetWidth(depth), h = CVPixelBufferGetHeight(depth)
+        let stride = CVPixelBufferGetBytesPerRow(depth)
+        var samples: [Float] = []
+        samples.reserveCapacity((w / 4 + 1) * (h / 4 + 1))
+        for y in Swift.stride(from: 0, to: h, by: 4) {
+            let row = base.advanced(by: y * stride).assumingMemoryBound(to: Float32.self)
+            for x in Swift.stride(from: 0, to: w, by: 4) {
+                let d = row[x]
+                if d.isFinite, d > 0.2, d < 8 { samples.append(d) }
+            }
+        }
+        guard samples.count >= 32 else { return nil }
+        samples.sort()
+        return samples[samples.count / 20]
+    }
+
     private func centreSceneDepth(_ frame: ARFrame) -> Float? {
         guard let depth = (frame.smoothedSceneDepth ?? frame.sceneDepth)?.depthMap,
               CVPixelBufferGetPixelFormatType(depth) == kCVPixelFormatType_DepthFloat32 else { return nil }
@@ -821,6 +912,20 @@ final class ARCaptureController: NSObject {
         if !isGuide {
             let d = position(of: frame) - centerPos
             pivotDriftCM = Double(simd_length(d)) * 100
+
+            // Scene-derived drift budget. The focal is read every frame (cheap, and it
+            // changes if the lens switches); depth is sampled every 15th frame because
+            // it means locking and walking a pixel buffer, and the near depth of a room
+            // does not change at 60 Hz. Held as a running MINIMUM over the capture: the
+            // budget must reflect the closest thing any frame will see, not whatever
+            // happens to be in front of the camera at the end of the sweep.
+            let res = frame.camera.imageResolution.width
+            if res > 0 { focalPerWidth = Double(frame.camera.intrinsics[0][0]) / Double(res) }
+            depthSampleCounter += 1
+            if depthSampleCounter % 15 == 0, let near = nearSceneDepth(frame) {
+                nearestDepthM = min(nearestDepthM ?? .greatestFiniteMagnitude, Double(near))
+            }
+
             // Direction the USER should move, in current-orientation screen axes
             // (x right, y down) — viewMatrix applies the interface rotation for us.
             let vm = frame.camera.viewMatrix(for: interfaceOrientation)

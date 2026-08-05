@@ -1688,6 +1688,7 @@ public struct Stitcher: Sendable {
                 if getenv("PANO_DENSE") != nil, regCGs.count == urls.count {
                     let div = getenv("PANO_DENSE_DIV").flatMap { Int(String(cString: $0)) } ?? 16
                     let hybrid = (getenv("PANO_DENSE").map { String(cString: $0) } ?? "") == "2"
+                    let alpha = Float(getenv("PANO_DENSE_ALPHA").flatMap { Double(String(cString: $0)) } ?? 1.0)
                     let sparseMeshes = meshes   // keep the sparse solve for the hybrid blend
                     let t0 = Date()
                     // Same canvas scale the seam pass uses (declared below): flow is
@@ -1773,8 +1774,15 @@ public struct Stitcher: Sendable {
                                     let sx = (Float(xi) + 0.5) * m.cellW * up
                                     let sy = (Float(yi) + 0.5) * m.cellH * up
                                     let base = sparse.sample(sx, sy)
-                                    fx[k] = base.x + (ux[k] - lowX[k])
-                                    fy[k] = base.y + (uy[k] - lowY[k])
+                                    // alpha scales how much flow detail is trusted.
+                                    // 0 = pure sparse mesh, 1 = all of the measured
+                                    // high-frequency term. At 1 the geometry improves
+                                    // (held-out p90 19->18) while dense pixel agreement
+                                    // gets WORSE (ghost 0.738->0.754), which is the
+                                    // signature of injecting more detail than the flow
+                                    // can actually support.
+                                    fx[k] = base.x + alpha * (ux[k] - lowX[k])
+                                    fy[k] = base.y + alpha * (uy[k] - lowY[k])
                                 }
                             }
                         }

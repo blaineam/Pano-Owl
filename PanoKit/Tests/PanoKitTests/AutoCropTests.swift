@@ -297,6 +297,16 @@ struct AutoCropTests {
                                                SIMD3<Float>(-ox, -oy, 1)))
             }
             let sizes = [(w: Int, h: Int)](repeating: (6000, 8000), count: 8)
+            // WARM UP BEFORE MEASURING. `footprintBytes()` is a process-wide delta, so
+            // on the FIRST call into this path it also charges one-time costs that have
+            // nothing to do with the mask — malloc zone growth, lazily-initialised
+            // metadata. That is why this test failed when run alone (a cold process) and
+            // passed inside the full suite (heap already warm): exactly backwards from a
+            // real leak, which would show up worse under contention, not better.
+            // Building and discarding one mask first moves those bytes outside the
+            // measurement, leaving only what a second, identical build actually costs.
+            _ = AutoCrop.planarMask(hInv: hInv, sizes: sizes, minX: 0, minY: 0,
+                                    canvasW: canvasW, canvasH: canvasH)
             let base = Stitcher.footprintBytes()
             let mask = AutoCrop.planarMask(hInv: hInv, sizes: sizes, minX: 0, minY: 0,
                                            canvasW: canvasW, canvasH: canvasH)

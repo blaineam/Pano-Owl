@@ -193,6 +193,21 @@ def main():
     elif not have_magick():
         print("! ImageMagick not found — dashboard will show metrics only", file=sys.stderr)
 
+    # Adopt any tile set already on disk that this run did not rebuild. Tiles are
+    # expensive and they outlive a single run, but data.json is rewritten whole —
+    # so without this, ONE refresh from a run that kept no outputs (or a --no-tiles
+    # refresh) silently deletes every working viewer and leaves the case names
+    # pointing at anchors that no longer exist. Which is exactly what happened.
+    tdir = site / "tiles"
+    if tdir.is_dir():
+        for sub in sorted(tdir.iterdir()):
+            meta = sub / "meta.json"
+            if sub.is_dir() and meta.exists() and sub.name not in tiles:
+                try:
+                    tiles[sub.name] = json.loads(meta.read_text())
+                except Exception:
+                    pass
+
     (site / "data.json").write_text(json.dumps({
         "generated": int(time.time()),
         "latest": run,
@@ -284,7 +299,8 @@ function render(d){
   html+=`<th>frames</th><th>MP</th><th>s</th></tr>`;
   for(const id of ids){
     const c=L.cases[id];
-    html+=`<tr><td class="id"><a href="#v-${id}">${id}</a></td>`;
+    const hasView = !!d.tiles[id];
+    html+=`<tr><td class="id">${hasView?`<a href="#v-${id}">${id}</a>`:`<span class="dim" title="no preview — re-run panocheck with --keep-outputs">${id}</span>`}</td>`;
     html+=`<td><span class="grade g-${c.grade}">${c.grade}</span></td>`;
     for(const [k,,dec] of METRICS){
       const series=hist.map(r=>r.cases[id]?r.cases[id][k]:null);

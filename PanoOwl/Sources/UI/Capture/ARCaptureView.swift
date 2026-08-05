@@ -232,6 +232,8 @@ struct ARCaptureView: View {
             }
             if cam.pivotDriftActive {
                 pivotDriftCoach
+            } else if cam.started, cam.pivotBudgetIsBinding {
+                pivotBudgetNote
             }
         }
         .padding(12)
@@ -242,6 +244,24 @@ struct ARCaptureView: View {
     /// the pivot anchor and an arrow pointing the way back. Every centimetre of drift
     /// becomes parallax the stitcher can't fully hide on close objects, so the earlier
     /// the user corrects, the cleaner the seams.
+    /// Quiet, pre-emptive note shown when the scene itself is the constraint: a close
+    /// subject makes the tolerable drift much smaller than the fixed 8 cm warning
+    /// threshold, and the user has no way to know that by looking. Stating it up front
+    /// is the difference between a clean capture and discovering the parallax later —
+    /// and it deliberately does NOT gate the shutter or escalate in colour, because a
+    /// 1 cm pivot is hard and being nagged about it for a whole sweep helps nobody.
+    private var pivotBudgetNote: some View {
+        let cm = cam.pivotDriftBudgetCM
+        let budget = cm < 1 ? String(format: "%.1f cm", cm) : String(format: "%.0f cm", cm)
+        return Label(
+            String(format: "Closest subject %.1f m — keep your pivot within ~%@",
+                   cam.nearestDepthM ?? 0, budget),
+            systemImage: "scope"
+        )
+        .font(.caption)
+        .foregroundStyle(.white.opacity(0.75))
+    }
+
     private var pivotDriftCoach: some View {
         let d = cam.pivotDriftScreenDir
         let hard = cam.pivotDriftCM > ARCaptureController.pivotDriftHardCM
@@ -251,8 +271,15 @@ struct ARCaptureView: View {
                     .font(.caption.bold())
                     .rotationEffect(.radians(atan2(d.x, -d.y)))
             }
-            Text(String(format: hard ? "%.0f cm off your pivot — step back to keep seams clean"
-                                     : "%.0f cm off your pivot — drift back as you go", cam.pivotDriftCM))
+            // With a close subject the fixed wording understates the problem, so say
+            // what the scene actually allows — 9 cm reads as "a bit off" until you
+            // know the wall in front of you only tolerates 1.
+            Text(cam.pivotBudgetIsBinding
+                 ? String(format: "%.0f cm off your pivot — this scene allows ~%.1f cm",
+                          cam.pivotDriftCM, cam.pivotDriftBudgetCM)
+                 : String(format: hard ? "%.0f cm off your pivot — step back to keep seams clean"
+                                       : "%.0f cm off your pivot — drift back as you go",
+                          cam.pivotDriftCM))
                 .font(.caption)
         }
         .foregroundStyle(hard ? Color.red : Color.yellow)

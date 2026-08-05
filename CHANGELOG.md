@@ -6,6 +6,25 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-08-05
+
+### Added
+- **Capture now tells you how still your pivot has to be for the scene in front
+  of you.** Drift away from the pivot point turns into parallax the stitcher
+  cannot undo, and how much it matters depends entirely on how close the nearest
+  subject is: parallax is `focal × drift ÷ distance`, so distance is in the
+  denominator. The app had a single fixed warning at 8 cm, which is wrong in both
+  directions — at 50 m that is 8.6 px and invisible, so it nagged for nothing; at
+  3 m it is **143 px** and ruinous, and it stayed quiet. A field capture that
+  drifted about 9 cm against a 3 m retaining wall was ~161 px of misalignment
+  that no amount of warping can remove, because the two frames genuinely saw
+  different sides of the wall — and nothing on screen said so. ARKit already
+  measures scene depth, so the budget is now derived from it: the closest surface
+  in view sets the tolerable drift, and it is shown before you drift rather than
+  after. It **informs and never blocks** — the shutter is never gated, because a
+  1 cm pivot is genuinely hard and being nagged for a whole sweep helps nobody.
+  On devices without scene depth the previous fixed limits apply unchanged.
+
 ### Changed
 - **Adjust now edits at full resolution, whatever the size of the panorama.**
   Applying a correction used to run the chain a stage at a time — rotate, then
