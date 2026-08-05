@@ -1687,6 +1687,8 @@ public struct Stitcher: Sendable {
                 // problem looked like wins until measured against a fair baseline.
                 if getenv("PANO_DENSE") != nil, regCGs.count == urls.count {
                     let div = getenv("PANO_DENSE_DIV").flatMap { Int(String(cString: $0)) } ?? 16
+                    let hybrid = (getenv("PANO_DENSE").map { String(cString: $0) } ?? "") == "2"
+                    let sparseMeshes = meshes   // keep the sparse solve for the hybrid blend
                     let t0 = Date()
                     // Same canvas scale the seam pass uses (declared below): flow is
                     // O(pixels) and the correction is smooth relative to the canvas, so
@@ -1733,9 +1735,52 @@ public struct Stitcher: Sendable {
                                 ux[k] *= sc; uy[k] *= sc
                             }
                         }
+                        var fx = ux, fy = uy
+                        // HYBRID (PANO_DENSE=2). The two estimators fail in opposite
+                        // directions: the sparse mesh is RANSAC-verified and precise but
+                        // cannot represent a discontinuity; dense flow represents the
+                        // discontinuity but is noisy, and measured alone it lost on every
+                        // metric (P90 19.3 -> 23.0). So keep the sparse field's LOW
+                        // frequencies — the part it is demonstrably good at — and take
+                        // from flow only the HIGH-frequency detail, which is precisely
+                        // the depth-edge structure the coarse grid has no way to encode.
+                        if hybrid, let sparse = sparseMeshes[i] {
+                            let bw = max(1, Int((192.0 / Double(f.divisor)).rounded()))  // sparse cell in dense cells
+                            var lowX = [Float](repeating: 0, count: ux.count)
+                            var lowY = lowX
+                            let W = m.gw, H = m.gh
+                            for yi in 0..<H {
+                                for xi in 0..<W {
+                                    var ax: Float = 0, ay: Float = 0, c: Float = 0
+                                    var dy2 = -bw
+                                    while dy2 <= bw {
+                                        var dx2 = -bw
+                                        while dx2 <= bw {
+                                            let nx = xi + dx2, ny = yi + dy2
+                                            if nx >= 0, nx < W, ny >= 0, ny < H {
+                                                ax += ux[ny * W + nx]; ay += uy[ny * W + nx]; c += 1
+                                            }
+                                            dx2 += 1
+                                        }
+                                        dy2 += 1
+                                    }
+                                    if c > 0 { lowX[yi * W + xi] = ax / c; lowY[yi * W + xi] = ay / c }
+                                }
+                            }
+                            for yi in 0..<H {
+                                for xi in 0..<W {
+                                    let k = yi * W + xi
+                                    let sx = (Float(xi) + 0.5) * m.cellW * up
+                                    let sy = (Float(yi) + 0.5) * m.cellH * up
+                                    let base = sparse.sample(sx, sy)
+                                    fx[k] = base.x + (ux[k] - lowX[k])
+                                    fy[k] = base.y + (uy[k] - lowY[k])
+                                }
+                            }
+                        }
                         meshes[i] = MeshWarp.FrameMesh(gw: m.gw, gh: m.gh,
                                                        cellW: m.cellW * up, cellH: m.cellH * up,
-                                                       dx: ux, dy: uy)
+                                                       dx: fx, dy: fy)
                         adopted += 1
                     }
                     // Report the magnitude actually baked, in FULL-RES source px. A

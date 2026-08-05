@@ -1044,7 +1044,7 @@ struct OutOfCoreCompositor {
                 u16[rx + 1] = lut[Int(halfBytes[base + rx + 1])]
                 u16[rx + 2] = lut[Int(halfBytes[base + rx + 2])]
                 // Alpha is coverage, not colour — no transfer function.
-                let a = Float(Float16(bitPattern: halfBytes[base + rx + 3]))
+                let a = Half.toFloat(halfBytes[base + rx + 3])
                 u16[rx + 3] = UInt16(max(0, min(1, a)) * 65535 + 0.5)
             }
             try writeTileRow(u16, ry: ry, tx: tx, ty: ty, tw: tw, canvasH: canvasH,
@@ -1066,9 +1066,9 @@ struct OutOfCoreCompositor {
             for ry in 0..<th {
                 let row = ((srcY + ry) * stride + srcX) * 4
                 for rx in Swift.stride(from: 0, to: tw * 4, by: 4) {
-                    u16[rx] = lut[Int(Float16(t[row + rx]).bitPattern)]
-                    u16[rx + 1] = lut[Int(Float16(t[row + rx + 1]).bitPattern)]
-                    u16[rx + 2] = lut[Int(Float16(t[row + rx + 2]).bitPattern)]
+                    u16[rx] = lut[Int(Half.bits(t[row + rx]))]
+                    u16[rx + 1] = lut[Int(Half.bits(t[row + rx + 1]))]
+                    u16[rx + 2] = lut[Int(Half.bits(t[row + rx + 2]))]
                     u16[rx + 3] = UInt16(max(0, min(1, t[row + rx + 3])) * 65535 + 0.5)
                 }
                 try writeTileRow(u16, ry: ry, tx: tx, ty: ty, tw: tw, canvasH: canvasH,

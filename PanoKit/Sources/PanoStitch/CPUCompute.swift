@@ -68,7 +68,7 @@ enum CPUCompute {
     static let linearHalfToSrgb16: [UInt16] = {
         var lut = [UInt16](repeating: 0, count: 65536)
         for i in 0..<65536 {
-            let f = Float(Float16(bitPattern: UInt16(i)))
+            let f = Half.toFloat(UInt16(i))
             guard f.isFinite, f > 0 else { continue }
             lut[i] = UInt16(min(max(linearToSrgb(f), 0), 1) * 65535 + 0.5)
         }

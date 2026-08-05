@@ -17,6 +17,24 @@ settings:
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEVELOPMENT_TEAM: 8ZVSPZYSVF
     CODE_SIGN_STYLE: Automatic
+    # ARM64 EVERYWHERE, AND IT HAS TO BE SET AT THE PROJECT LEVEL.
+    # Setting ARCHS on the PanoOwlMac target alone does NOT work: the SwiftPM
+    # package targets are separate targets and take the PROJECT's settings, so
+    # the app compiled arm64 while PanoKit still compiled x86_64 —
+    #   CompileSwift normal x86_64 (in target 'PanoStitch' from project 'PanoKit')
+    # which is exactly where Xcode Cloud died.
+    #
+    # Intel is not merely unwanted here, it is unbuildable:
+    #   • the vendored opencv2.xcframework ships ios-arm64,
+    #     ios-arm64-simulator and macos-arm64 — no x86_64 slice exists to link;
+    #   • the engine's half-float paths call Float16(bitPattern:), which does not
+    #     exist on x86_64 (Float16 is unavailable there), producing the cloud's
+    #     "Value of type 'Float16' has no member 'bitPattern'".
+    # Supporting Intel again means x86_64 OpenCV slices AND a scalar fallback for
+    # every Float16 path — real work, not a build setting. Until then this says so
+    # once, here, instead of letting CI rediscover it every run.
+    ARCHS: arm64
+    EXCLUDED_ARCHS[sdk=macosx*]: x86_64
 
 # Local engine package — the platform-agnostic stitching core. The app target
 # depends only on this; OpenCV/C++ never leak past PanoKit's CVBridge.
@@ -86,6 +104,23 @@ targets:
         MARKETING_VERSION: "2.3.0"
         CURRENT_PROJECT_VERSION: "141"
         MACOSX_DEPLOYMENT_TARGET: "15.0"
+        # APPLE SILICON ONLY, declared rather than discovered. Xcode Cloud builds
+        # macOS with the standard architectures, which includes x86_64, and the
+        # Intel slice cannot be built at all:
+        #   • the vendored opencv2.xcframework has ios-arm64,
+        #     ios-arm64-simulator and macos-arm64 — there is no x86_64 slice, so
+        #     the link would fail even if everything compiled;
+        #   • the engine's half-float paths use Float16(bitPattern:) (CPUCompute's
+        #     sRGB LUT, OutOfCoreCompositor's tile reads), and Float16 has no
+        #     bitPattern on x86_64 — which is what the cloud build actually hit:
+        #     "Value of type 'Float16' has no member 'bitPattern'" while
+        #     compiling 11 Swift files for x86_64.
+        # Intel was therefore never supported; it was simply never SAID, so CI
+        # kept trying and failing on a slice that has no path to working. Adding
+        # it back means x86_64 OpenCV slices plus a scalar fallback for every
+        # Float16 path — a real piece of work, not a build setting.
+        ARCHS: arm64
+        EXCLUDED_ARCHS[sdk=macosx*]: x86_64
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES
