@@ -49,11 +49,62 @@ KEEP_MODULES="core,imgproc,features2d,calib3d,flann,imgcodecs,stitching"
 echo "▶ Building lean OpenCV ${OPENCV_VERSION} xcframework (modules: ${KEEP_MODULES})"
 echo "  scratch (space-free): ${WORK}"
 
+# SHA-256 of the GitHub source tarball for the pinned version. Two jobs: it turns a
+# truncated or substituted download into a loud failure instead of a confusing
+# compile error 15 minutes later, and it pins what we actually build against.
+# Update deliberately when OPENCV_VERSION changes (shasum -a 256 opencv.tgz).
+OPENCV_SHA256_4_11_0="9a7c11f924eff5f8d8070e297b322ee68b9227e003fd600d4b8122198091665f"
+eval "EXPECT_SHA=\${OPENCV_SHA256_${OPENCV_VERSION//./_}:-}"
+
 mkdir -p "${WORK}"
 cd "${WORK}"
+# The extracted tree is the "is it already downloaded?" marker, so it must only ever
+# exist COMPLETE. Xcode Cloud died at exactly this step with
+#   curl: (35) Recv failure: Connection reset by peer
+# and a bare `curl | tar` turns that flake into three separate ways to stay broken:
+# no retry, no integrity check, and a half-extracted directory that every later run
+# then treats as a finished download. Fixed in that order.
 if [ ! -d "opencv-${OPENCV_VERSION}" ]; then
-  curl -L "https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VERSION}.tar.gz" -o opencv.tgz
-  tar xzf opencv.tgz
+  URL="https://github.com/opencv/opencv/archive/refs/tags/${OPENCV_VERSION}.tar.gz"
+  echo "  fetching ${URL}"
+  # -f so an HTML error page is a failure rather than a 4 KB "tarball";
+  # --retry-all-errors so a reset connection (not an HTTP status) is retried too.
+  for attempt in 1 2 3 4 5; do
+    if curl -fL --retry 5 --retry-delay 5 --retry-all-errors \
+            --connect-timeout 30 --max-time 1200 \
+            "${URL}" -o opencv.tgz.part; then
+      break
+    fi
+    echo "  download attempt ${attempt} failed; retrying in $((attempt * 10))s"
+    rm -f opencv.tgz.part
+    [ "${attempt}" -eq 5 ] && { echo "ERROR: could not fetch OpenCV source after 5 attempts"; exit 1; }
+    sleep $((attempt * 10))
+  done
+
+  if [ -n "${EXPECT_SHA}" ]; then
+    GOT_SHA="$(shasum -a 256 opencv.tgz.part | awk '{print $1}')"
+    if [ "${GOT_SHA}" != "${EXPECT_SHA}" ]; then
+      echo "ERROR: OpenCV ${OPENCV_VERSION} tarball checksum mismatch"
+      echo "  expected ${EXPECT_SHA}"
+      echo "  got      ${GOT_SHA}"
+      rm -f opencv.tgz.part
+      exit 1
+    fi
+    echo "  checksum ok"
+  else
+    echo "  NOTE: no pinned checksum for ${OPENCV_VERSION} — skipping verification"
+  fi
+  mv opencv.tgz.part opencv.tgz
+
+  # Extract to a scratch name and rename only on success, so an interrupted
+  # extraction never leaves behind a directory that looks complete.
+  rm -rf "_extract"
+  mkdir -p "_extract"
+  tar xzf opencv.tgz -C "_extract"
+  [ -d "_extract/opencv-${OPENCV_VERSION}" ] || {
+    echo "ERROR: tarball did not contain opencv-${OPENCV_VERSION}"; exit 1; }
+  mv "_extract/opencv-${OPENCV_VERSION}" "opencv-${OPENCV_VERSION}"
+  rm -rf "_extract"
 fi
 
 SRC="${WORK}/opencv-${OPENCV_VERSION}"
