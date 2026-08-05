@@ -89,8 +89,10 @@ targets:
           - "UI/Capture/CaptureView.swift"
           - "UI/Capture/DemoCaptureView.swift"
       - path: PanoOwl/Resources/Assets.xcassets
+      - path: PanoOwl/Resources/AppIcon.icns
     resources:
       - path: PanoOwl/Resources/Assets.xcassets
+      - path: PanoOwl/Resources/AppIcon.icns
     dependencies:
       - package: PanoKit
         product: PanoKit
@@ -121,7 +123,19 @@ targets:
         # Float16 path — a real piece of work, not a build setting.
         ARCHS: arm64
         EXCLUDED_ARCHS[sdk=macosx*]: x86_64
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # NO asset-catalog app icon on macOS — the .icns is shipped directly.
+        # Xcode 26's actool emits a DELIBERATELY MINIMAL legacy .icns for macOS
+        # (measured: only 16, 16@2x, 128, 128@2x; the real icon now lives in
+        # Assets.car), and App Store validation still requires 512pt@2x inside the
+        # .icns — which is what rejected build 33:
+        #   ITMS-90236: does not have an icon in ICNS format containing a
+        #               512pt x 512pt @2x image
+        # Verified this is actool's behaviour and not a manifest error, by
+        # compiling a mac-ONLY appiconset with one file per slot in isolation and
+        # getting the same four sizes out. So the .icns is built by iconutil from
+        # icon_1024.png (see make-mac-icon.sh) and shipped as a resource, with
+        # CFBundleIconFile pointing at it.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES
         CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl-macOS.entitlements

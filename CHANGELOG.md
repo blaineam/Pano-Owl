@@ -55,6 +55,22 @@ semantic versioning.
   work directory the stitch already deletes when it finishes.
 
 ### Fixed
+- **The Mac app can be submitted to the App Store.** Apple rejected build 33 with
+  two macOS packaging requirements the Mac target had never had, both inherited
+  from a project that grew up as iOS-only:
+  `LSApplicationCategoryType` was simply absent (now
+  `public.app-category.photography`), and the app icon had no ICNS containing the
+  required 512pt@2x image. The second one was not a missing file — it is a change
+  in Xcode 26: `actool` now emits a deliberately minimal legacy `.icns` for macOS
+  (measured on this project: only 16, 16@2x, 128 and 128@2x, because the icon the
+  system actually draws comes from `Assets.car` now), while App Store validation
+  still requires 512pt@2x inside the `.icns`. Confirmed to be the tool's behaviour
+  rather than a bad manifest by compiling a Mac-only icon set with a distinct file
+  per slot in isolation and getting the same four sizes back. The `.icns` is now
+  built by `iconutil` and shipped directly, and the Mac artwork is properly inset
+  with the platform's rounded-rect grid instead of reusing the full-bleed iOS
+  square — which would have sat in the Dock as a hard-edged tile.
+
 - **OpenCV was being compiled unoptimised, and is now built at `-O3`.** Found
   while fixing the cloud build: the vendored OpenCV — which is where
   registration, feature matching and bundle adjustment actually run — was being
