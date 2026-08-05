@@ -290,6 +290,55 @@ pano_status_t pano_cv_build_warp_maps(const pano_camera_t *cameras,
 
 void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count);
 
+/// A per-frame DENSE displacement field over that frame's source pixels, stored
+/// at reduced resolution (`divisor` source px per field cell) and in SOURCE px.
+///
+/// This is the dense counterpart to the coarse control grid in MeshWarp. The
+/// distinction is not precision, it is REPRESENTABILITY: parallax disparity goes
+/// as 1/depth, so the correct displacement field is DISCONTINUOUS at every depth
+/// silhouette. A 192 px control grid cannot put an edge anywhere except on its own
+/// lattice, so near a silhouette it assigns the wrong displacement and the damage
+/// lands where it is most visible — measured, a layered coarse grid drove the
+/// on-seam residual p90 from 14 px to 34 px even while dense agreement improved.
+/// A field at `divisor` px resolves the silhouette to `divisor` px instead.
+///
+/// `dx`/`dy` are field_w*field_h floats (row-major), 0 where no overlap gave
+/// evidence (the frame is then unchanged there, matching the mesh's rigid
+/// default). `weight` is the accumulated evidence per cell — callers use it to
+/// tell "measured as zero" from "never measured".
+typedef struct {
+    int32_t field_w, field_h;
+    int32_t divisor;            // source px per field cell
+    float  *dx, *dy;            // displacement in SOURCE px
+    float  *weight;             // accumulated evidence per cell (0 = none)
+    int32_t valid;
+} pano_flow_field_t;
+
+/// Measure residual misalignment DENSELY, by optical flow between overlapping
+/// frames warped through the current cameras, and return it as a per-frame
+/// source-space displacement field.
+///
+/// Each frame takes HALF of each pairwise disagreement, the same symmetric
+/// convention the sparse mesh uses, so the two are interchangeable at the point
+/// where they are baked into the warp maps.
+///
+/// Canvas displacement is converted to source displacement EXACTLY rather than
+/// through a Jacobian: the warp maps already give canvas -> source, so the source
+/// step is M(c + f/2) - M(c) by construction, which stays correct where the
+/// projection is strongly non-linear (near the poles of a spherical warp).
+///
+/// `scale` is the canvas scale to measure at — this runs at a REDUCED scale on
+/// purpose: flow is O(pixels), the correction is smooth relative to the canvas,
+/// and full resolution would cost minutes for no extra accuracy.
+pano_status_t pano_cv_dense_align(const pano_image_t *images, int32_t count,
+                                  const pano_camera_t *cameras,
+                                  pano_projection_t projection,
+                                  double scale,
+                                  int32_t divisor,
+                                  pano_flow_field_t **out_fields);
+
+void pano_cv_free_flow_fields(pano_flow_field_t *fields, int32_t count);
+
 /// Cheap per-image warped bounding box ONLY (corner + size), allocating no map. Used to
 /// size the canvas before committing to the (potentially huge) per-source map allocations —
 /// so a diverged registration with a runaway focal can't OOM the app in the sizing pass.

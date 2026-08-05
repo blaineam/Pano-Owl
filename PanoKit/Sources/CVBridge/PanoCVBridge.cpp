@@ -203,6 +203,7 @@ void pano_cv_free(void *ptr) { std::free(ptr); }
 #include <opencv2/stitching/detail/exposure_compensate.hpp>
 #include <opencv2/stitching/detail/seam_finders.hpp>
 #include <opencv2/core/ocl.hpp>
+#include <opencv2/video/tracking.hpp>   // DISOpticalFlow — dense residual alignment
 #include <cmath>
 #include <cstdlib>
 #include <vector>
@@ -2538,6 +2539,262 @@ void pano_cv_free_warp_maps(pano_warp_map_t *maps, int32_t count) {
     if (!maps) return;
     for (int i = 0; i < count; ++i) { free(maps[i].xmap); free(maps[i].ymap); }
     free(maps);
+}
+
+// ── Dense residual alignment ──────────────────────────────────────────────────
+// Measures what is left misaligned AFTER the cameras, densely, and returns it as a
+// per-frame source-space displacement field.
+//
+// Why dense rather than the existing sparse control grid: parallax disparity goes
+// as 1/depth, so the correct displacement field is DISCONTINUOUS at every depth
+// silhouette. A control grid can only put an edge on its own lattice — measured on
+// a real capture, layering a 192 px grid moved dense agreement the right way but
+// drove the ON-SEAM residual p90 from 14 px to 34 px, because the label boundary
+// sat where the grid was, not where the fence was. Flow gives an edge per pixel.
+pano_status_t pano_cv_dense_align(const pano_image_t *images, int32_t count,
+                                  const pano_camera_t *cameras,
+                                  pano_projection_t projection, double scale,
+                                  int32_t divisor, pano_flow_field_t **out_fields) {
+    using namespace cv::detail;
+    if (!images || !cameras || !out_fields || count <= 1 || scale <= 0) {
+        return PANO_ERR_INVALID_INPUT;
+    }
+    if (divisor < 2) divisor = 16;
+    const bool diag = getenv("PANO_CV_DIAG") != nullptr;
+
+    pano_flow_field_t *fields =
+        (pano_flow_field_t *)calloc((size_t)count, sizeof(pano_flow_field_t));
+    if (!fields) return PANO_ERR_OUT_OF_MEMORY;
+
+    try {
+        const float s = (float)scale;
+        Ptr<RotationWarper> warper;
+        switch (projection) {
+            case PANO_PROJECTION_CYLINDRICAL: warper = makePtr<CylindricalWarper>(s); break;
+            case PANO_PROJECTION_PLANAR:      warper = makePtr<PlaneWarper>(s);       break;
+            case PANO_PROJECTION_SPHERICAL:
+            default:                          warper = makePtr<SphericalWarper>(s);   break;
+        }
+
+        // Warp every frame ONCE. The maps are built in ideal-pinhole space and then
+        // pushed through the forward lens model, exactly as pano_cv_build_warp_maps
+        // does, so the source coordinates they carry index the ORIGINAL frame. That
+        // matters: the field produced here is added to those same maps downstream, so
+        // both sides must speak the same coordinate contract.
+        struct Warped { Mat gray, mask, mx, my; Point corner; bool ok = false; };
+        std::vector<Warped> W((size_t)count);
+
+        for (int i = 0; i < count; ++i) {
+            const pano_camera_t &c = cameras[i];
+            if (!c.valid) continue;
+            Mat bgr = toBGR(images[i]);
+            if (bgr.empty()) continue;
+
+            Mat K = Mat::eye(3, 3, CV_32F);
+            K.at<float>(0, 0) = (float)c.focal;
+            K.at<float>(1, 1) = (float)(c.focal * (c.aspect > 0 ? c.aspect : 1.0));
+            K.at<float>(0, 2) = (float)c.ppx;
+            K.at<float>(1, 2) = (float)c.ppy;
+            Mat R(3, 3, CV_32F);
+            for (int r = 0; r < 3; ++r)
+                for (int col = 0; col < 3; ++col) R.at<float>(r, col) = (float)c.R[r * 3 + col];
+
+            Mat ix, iy;
+            Rect roi;
+            try { roi = warper->buildMaps(bgr.size(), K, R, ix, iy); }
+            catch (const cv::Exception &) { continue; }
+            if (roi.width <= 0 || roi.height <= 0 || ix.empty()) continue;
+
+            const Lens L = makeLens(c.focal, c.aspect, c.ppx, c.ppy, c.k1, c.k2);
+            Mat mx(roi.height, roi.width, CV_32F), my(roi.height, roi.width, CV_32F);
+            const double srcW = bgr.cols, srcH = bgr.rows;
+            for (int y = 0; y < roi.height; ++y) {
+                const float *xr = ix.ptr<float>(y), *yr = iy.ptr<float>(y);
+                float *xo = mx.ptr<float>(y), *yo = my.ptr<float>(y);
+                for (int x = 0; x < roi.width; ++x) {
+                    const double u = xr[x], v = yr[x];
+                    if (!(u > -1.0 && v > -1.0 && u < srcW && v < srcH)) {
+                        xo[x] = -1.0e6f; yo[x] = -1.0e6f; continue;
+                    }
+                    if (!L.active) { xo[x] = (float)u; yo[x] = (float)v; continue; }
+                    double du, dv; distortPx(L, u, v, &du, &dv);
+                    xo[x] = (float)du; yo[x] = (float)dv;
+                }
+            }
+
+            Mat gray; cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+            Mat wg, wm, full(gray.size(), CV_8U, Scalar::all(255));
+            remap(gray, wg, mx, my, INTER_LINEAR, BORDER_CONSTANT, Scalar::all(0));
+            remap(full, wm, mx, my, INTER_NEAREST, BORDER_CONSTANT, Scalar::all(0));
+            if (wg.empty() || wm.empty()) continue;
+            W[i].gray = wg; W[i].mask = wm; W[i].mx = mx; W[i].my = my;
+            W[i].corner = roi.tl(); W[i].ok = true;
+        }
+
+        for (int i = 0; i < count; ++i) {
+            if (!W[i].ok) continue;
+            const int fw = std::max(1, (images[i].width  + divisor - 1) / divisor);
+            const int fh = std::max(1, (images[i].height + divisor - 1) / divisor);
+            fields[i].field_w = fw; fields[i].field_h = fh; fields[i].divisor = divisor;
+            fields[i].dx     = (float *)calloc((size_t)fw * fh, sizeof(float));
+            fields[i].dy     = (float *)calloc((size_t)fw * fh, sizeof(float));
+            fields[i].weight = (float *)calloc((size_t)fw * fh, sizeof(float));
+            if (!fields[i].dx || !fields[i].dy || !fields[i].weight) {
+                free(fields[i].dx); free(fields[i].dy); free(fields[i].weight);
+                fields[i].dx = fields[i].dy = fields[i].weight = nullptr;
+                continue;
+            }
+            fields[i].valid = 1;
+        }
+
+        Ptr<DISOpticalFlow> dis = DISOpticalFlow::create(DISOpticalFlow::PRESET_MEDIUM);
+
+        // Bilinear read of a canvas->source map, refusing to interpolate across the
+        // "no source" sentinel: blending -1e6 with a real coordinate would fabricate a
+        // plausible-looking source position just outside the frame, and the splat below
+        // would then move real pixels toward it.
+        auto sampleMap = [](const Mat &mx, const Mat &my, float cx, float cy,
+                            double *ox, double *oy) -> bool {
+            if (!(cx >= 0 && cy >= 0 && cx <= mx.cols - 1.001f && cy <= mx.rows - 1.001f))
+                return false;
+            const int x0 = (int)cx, y0 = (int)cy;
+            const int x1 = std::min(x0 + 1, mx.cols - 1), y1 = std::min(y0 + 1, mx.rows - 1);
+            const float tx = cx - x0, ty = cy - y0;
+            const float a = mx.at<float>(y0, x0), b = mx.at<float>(y0, x1),
+                        c2 = mx.at<float>(y1, x0), d = mx.at<float>(y1, x1);
+            if (a < -1e5f || b < -1e5f || c2 < -1e5f || d < -1e5f) return false;
+            const float e = my.at<float>(y0, x0), f = my.at<float>(y0, x1),
+                        g = my.at<float>(y1, x0), h = my.at<float>(y1, x1);
+            *ox = (a * (1 - tx) + b * tx) * (1 - ty) + (c2 * (1 - tx) + d * tx) * ty;
+            *oy = (e * (1 - tx) + f * tx) * (1 - ty) + (g * (1 - tx) + h * tx) * ty;
+            return true;
+        };
+
+        int pairsUsed = 0, rejSmall = 0, rejShared = 0, rejFlow = 0, considered = 0;
+        for (int i = 0; i < count; ++i) {
+            for (int j = i + 1; j < count; ++j) {
+                if (!W[i].ok || !W[j].ok || !fields[i].valid || !fields[j].valid) continue;
+                ++considered;
+                const Rect ri(W[i].corner, W[i].gray.size());
+                const Rect rj(W[j].corner, W[j].gray.size());
+                const Rect ov = ri & rj;
+                if (ov.width < 48 || ov.height < 48) { ++rejSmall; continue; }
+
+                const Rect li(ov.x - W[i].corner.x, ov.y - W[i].corner.y, ov.width, ov.height);
+                const Rect lj(ov.x - W[j].corner.x, ov.y - W[j].corner.y, ov.width, ov.height);
+                // CLONED, not a view. A Mat ROI is non-contiguous, and DISOpticalFlow
+                // requires continuous input — passing the view made every overlapping
+                // pair throw (96 of 153 on the first real run) while the frames warped
+                // perfectly, which reads like "no overlap" rather than "wrong memory
+                // layout".
+                Mat gi = W[i].gray(li).clone(), gj = W[j].gray(lj).clone();
+                Mat both; bitwise_and(W[i].mask(li), W[j].mask(lj), both);
+                const int shared = countNonZero(both);
+                if (shared < ov.width * ov.height / 20) { ++rejShared; continue; }
+
+                // FORWARD-BACKWARD CONSISTENCY. Dense flow always returns an answer,
+                // including over the sky, over the lawn, and across a 2-stop exposure
+                // step — and a confident wrong vector is worse than no vector, because
+                // it gets baked into the geometry. So compute both directions and keep
+                // only pixels where following the flow out and back lands where it
+                // started. This is the difference between "measured the parallax" and
+                // "measured something"; without it the correctly-scaled field made
+                // every metric worse than no dense correction at all.
+                Mat flow, back;
+                try {
+                    dis->calc(gi, gj, flow);
+                    dis->calc(gj, gi, back);
+                } catch (const cv::Exception &) { ++rejFlow; continue; }
+                if (flow.empty() || flow.type() != CV_32FC2 ||
+                    back.empty() || back.type() != CV_32FC2) { ++rejFlow; continue; }
+                for (int y = 0; y < flow.rows; ++y) {
+                    Vec2f *fp = flow.ptr<Vec2f>(y);
+                    for (int x = 0; x < flow.cols; ++x) {
+                        const Vec2f f = fp[x];
+                        const float bxf = x + f[0], byf = y + f[1];
+                        if (!(bxf >= 0 && byf >= 0 && bxf <= back.cols - 1.001f
+                              && byf <= back.rows - 1.001f)) { fp[x] = Vec2f(NAN, NAN); continue; }
+                        const int bx0 = (int)bxf, by0 = (int)byf;
+                        const Vec2f b = back.at<Vec2f>(by0, bx0);
+                        const float ex = f[0] + b[0], ey = f[1] + b[1];
+                        const float err = std::sqrt(ex * ex + ey * ey);
+                        const float mag = std::sqrt(f[0] * f[0] + f[1] * f[1]);
+                        // Tolerance grows with the displacement: a 100 px vector is not
+                        // expected to round-trip as tightly as a 2 px one.
+                        if (err > 1.5f + 0.10f * mag) fp[x] = Vec2f(NAN, NAN);
+                    }
+                }
+                ++pairsUsed;
+
+                for (int y = 0; y < ov.height; ++y) {
+                    const uchar *bp = both.ptr<uchar>(y);
+                    const Vec2f *fp = flow.ptr<Vec2f>(y);
+                    for (int x = 0; x < ov.width; ++x) {
+                        if (!bp[x]) continue;
+                        const Vec2f f = fp[x];
+                        if (!std::isfinite(f[0]) || !std::isfinite(f[1])) continue;
+                        const float hx = f[0] * 0.5f, hy = f[1] * 0.5f;
+                        // Each frame takes HALF, the same symmetric split the sparse
+                        // mesh uses — so no frame drifts and the two representations
+                        // remain interchangeable downstream.
+                        struct { int idx; const Warped *w; float sx, sy; } side[2] = {
+                            { i, &W[i], (float)(li.x + x) + hx, (float)(li.y + y) + hy },
+                            { j, &W[j], (float)(lj.x + x) - hx, (float)(lj.y + y) - hy },
+                        };
+                        const float basex[2] = { (float)(li.x + x), (float)(lj.x + x) };
+                        const float basey[2] = { (float)(li.y + y), (float)(lj.y + y) };
+                        for (int t = 0; t < 2; ++t) {
+                            double s0x, s0y, s1x, s1y;
+                            if (!sampleMap(side[t].w->mx, side[t].w->my,
+                                           basex[t], basey[t], &s0x, &s0y)) continue;
+                            if (!sampleMap(side[t].w->mx, side[t].w->my,
+                                           side[t].sx, side[t].sy, &s1x, &s1y)) continue;
+                            const double ddx = s1x - s0x, ddy = s1y - s0y;
+                            if (!std::isfinite(ddx) || !std::isfinite(ddy)) continue;
+                            pano_flow_field_t &F = fields[side[t].idx];
+                            const int cxi = (int)(s0x / F.divisor), cyi = (int)(s0y / F.divisor);
+                            if (cxi < 0 || cyi < 0 || cxi >= F.field_w || cyi >= F.field_h) continue;
+                            const size_t o = (size_t)cyi * F.field_w + cxi;
+                            F.dx[o] += (float)ddx; F.dy[o] += (float)ddy; F.weight[o] += 1.f;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < count; ++i) {
+            if (!fields[i].valid) continue;
+            const size_t n = (size_t)fields[i].field_w * fields[i].field_h;
+            for (size_t k = 0; k < n; ++k) {
+                const float w = fields[i].weight[k];
+                if (w > 0) { fields[i].dx[k] /= w; fields[i].dy[k] /= w; }
+            }
+        }
+        if (diag) {
+            int okFrames = 0, validFields = 0;
+            for (int i = 0; i < count; ++i) { if (W[i].ok) ++okFrames; if (fields[i].valid) ++validFields; }
+            fprintf(stderr, "PANO_CV: dense_align %d pairs of %d considered (%d too small, %d too little shared, %d flow failed), %d/%d warped, %d fields, divisor %d\n",
+                    pairsUsed, considered, rejSmall, rejShared, rejFlow, okFrames, count, validFields, divisor);
+        }
+
+        *out_fields = fields;
+        return PANO_OK;
+    } catch (...) {
+        for (int i = 0; i < count; ++i) {
+            free(fields[i].dx); free(fields[i].dy); free(fields[i].weight);
+        }
+        free(fields);
+        *out_fields = nullptr;
+        return PANO_ERR_CAMERA_PARAMS_FAIL;
+    }
+}
+
+void pano_cv_free_flow_fields(pano_flow_field_t *fields, int32_t count) {
+    if (!fields) return;
+    for (int i = 0; i < count; ++i) {
+        free(fields[i].dx); free(fields[i].dy); free(fields[i].weight);
+    }
+    free(fields);
 }
 
 pano_status_t pano_cv_warp_roi(const pano_camera_t *cameras, const int32_t *img_w,

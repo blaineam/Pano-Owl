@@ -337,6 +337,58 @@ enum CVBackend {
         return (0..<n).map { (Int(ox[$0]), Int(oy[$0]), Int(ow[$0]), Int(oh[$0]), ov[$0] == 1) }
     }
 
+    /// A per-frame dense displacement field over that frame's SOURCE pixels, stored
+    /// at `divisor` source px per cell. `weight == 0` means "no overlap ever measured
+    /// this cell" — distinct from "measured and found to need no correction", which
+    /// matters because the two call for opposite behaviour (stay rigid vs trust it).
+    struct FlowField {
+        var fieldW: Int, fieldH: Int, divisor: Int
+        var dx: [Float], dy: [Float], weight: [Float]
+        var valid: Bool
+    }
+
+    /// Measure residual misalignment densely, by optical flow between overlapping
+    /// frames warped through the current cameras. See `pano_cv_dense_align`.
+    static func denseAlign(cgImages: [CGImage], cameras: [CVCamera],
+                           projection: pano_projection_t, scale: Double,
+                           divisor: Int = 16) -> [FlowField] {
+        let n = cgImages.count
+        var result = [FlowField](repeating: FlowField(fieldW: 0, fieldH: 0, divisor: divisor,
+                                                      dx: [], dy: [], weight: [], valid: false),
+                                 count: n)
+        guard n == cameras.count, n > 1, scale > 0 else { return result }
+        var buffers: [(ptr: UnsafeMutableRawPointer, stride: Int, w: Int, h: Int)] = []
+        defer { buffers.forEach { free($0.ptr) } }
+        for cg in cgImages {
+            guard let b = try? Self.topLeftRGBA(from: cg) else { return result }
+            buffers.append(b)
+        }
+        var cImages = buffers.map { b in
+            pano_image_t(data: b.ptr.assumingMemoryBound(to: UInt8.self),
+                         width: Int32(b.w), height: Int32(b.h),
+                         components: 4, bytes_per_component: 1, row_stride: b.stride)
+        }
+        var cCams = cCameras(cameras)
+        var fieldsPtr: UnsafeMutablePointer<pano_flow_field_t>? = nil
+        guard pano_cv_dense_align(&cImages, Int32(n), &cCams, projection, scale,
+                                  Int32(divisor), &fieldsPtr) == PANO_OK,
+              let f = fieldsPtr else { return result }
+        defer { pano_cv_free_flow_fields(f, Int32(n)) }
+        for i in 0..<n {
+            let e = f[i]
+            guard e.valid == 1, e.field_w > 0, e.field_h > 0,
+                  let dx = e.dx, let dy = e.dy, let w = e.weight else { continue }
+            let c = Int(e.field_w) * Int(e.field_h)
+            result[i] = FlowField(fieldW: Int(e.field_w), fieldH: Int(e.field_h),
+                                  divisor: Int(e.divisor),
+                                  dx: Array(UnsafeBufferPointer(start: dx, count: c)),
+                                  dy: Array(UnsafeBufferPointer(start: dy, count: c)),
+                                  weight: Array(UnsafeBufferPointer(start: w, count: c)),
+                                  valid: true)
+        }
+        return result
+    }
+
     static func buildWarpMaps(cameras: [CVCamera], sizes: [(w: Int, h: Int)],
                               projection: pano_projection_t, scale: Double) throws -> [WarpMap] {
         precondition(cameras.count == sizes.count)

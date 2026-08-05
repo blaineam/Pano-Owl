@@ -6,9 +6,17 @@
 #
 # We keep only the modules the stitching detail pipeline needs and drop the rest
 # to shrink the binary and cut App Store / Xcode Cloud upload size:
-#   keep: core imgproc features2d calib3d flann imgcodecs stitching
-#   drop: video dnn ml objdetect photo(*) gapi highgui videoio objc(**) js python java
+#   keep: core imgproc features2d calib3d flann imgcodecs stitching video(***)
+#   drop: dnn ml objdetect photo(*) gapi highgui videoio objc(**) js python java
 # (*) photo carries some HDR helpers; we do HDR in Metal, so it's dropped.
+# (***) video is kept ONLY for dense optical flow (DISOpticalFlow /
+#      calcOpticalFlowFarneback), which is what gives a PER-PIXEL disparity field.
+#      That is not a nicety: parallax makes the correct displacement field
+#      discontinuous at every depth silhouette, and a coarse control grid cannot
+#      represent that — labels on a 192 px grid put the boundary in the wrong place
+#      and the error lands at seams. phaseCorrelate (imgproc) does not substitute:
+#      it returns ONE vector per patch, not a field. Tracking/BG-subtraction from
+#      this module are unused and get dead-stripped at link.
 # (**) objc is the Obj-C/Swift binding wrapper. CVBridge is C++ and includes the
 #      opencv2/*.hpp headers directly, so it was always dead weight — and dropping
 #      it is also what unbreaks Xcode Cloud. See the long note at the build call.
@@ -160,7 +168,7 @@ python3 "${SRC}/platforms/apple/build_xcframework.py" \
   --macos_archs arm64 \
   --build_only_specified_archs \
   --without objc \
-  --without video --without dnn --without ml --without objdetect \
+  --without dnn --without ml --without objdetect \
   --without photo --without gapi --without highgui --without videoio \
   --disable PROTOBUF --disable-bitcode
 

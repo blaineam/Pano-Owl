@@ -114,6 +114,97 @@ enum MeshWarp {
         return d
     }
 
+    /// Adopt a dense flow field as a displacement mesh.
+    ///
+    /// `FrameMesh` is already a grid with bilinear sampling, so a dense field is just
+    /// a very fine one (16 source px per cell instead of 192) — no new bake path is
+    /// needed, and Metal/CPU compose parity is untouched.
+    ///
+    /// Two things must happen before the field is usable, and skipping either produces
+    /// a WORSE result than no correction at all:
+    ///
+    ///  1. UNMEASURED CELLS MUST BE FILLED. Flow only exists where two frames overlap;
+    ///     the rest of the field is zero. Baking that directly puts a hard step at the
+    ///     overlap boundary — the correction would switch off mid-image, which is a
+    ///     tear exactly where the sparse mesh used to stay smooth. So unmeasured cells
+    ///     are diffused from measured neighbours (the same role the Laplacian plays for
+    ///     the sparse grid: rigid where there is no evidence, continuous getting there).
+    ///  2. THE MEASURED CELLS MUST BE SMOOTHED A LITTLE. Per-pixel flow is noisy on
+    ///     low-texture content (sky, lawn), and unlike the sparse mesh there is no
+    ///     least-squares averaging to suppress it. A short box pass costs nothing and
+    ///     keeps the field from injecting its own high-frequency wobble.
+    static func fromFlowField(fieldW: Int, fieldH: Int, divisor: Int,
+                              dx: [Float], dy: [Float], weight: [Float]) -> FrameMesh? {
+        let n = fieldW * fieldH
+        guard n > 0, dx.count == n, dy.count == n, weight.count == n, divisor > 0 else { return nil }
+        guard weight.contains(where: { $0 > 0 }) else { return nil }
+
+        var vx = dx, vy = dy
+        var known = weight.map { $0 > 0 }
+
+        // Light smoothing of the measured cells (3x3 box over known neighbours only).
+        var sx = vx, sy = vy
+        for yi in 0..<fieldH {
+            for xi in 0..<fieldW where known[yi * fieldW + xi] {
+                var ax: Float = 0, ay: Float = 0, c: Float = 0
+                for dyi in -1...1 {
+                    for dxi in -1...1 {
+                        let nx = xi + dxi, ny = yi + dyi
+                        guard nx >= 0, nx < fieldW, ny >= 0, ny < fieldH else { continue }
+                        let o = ny * fieldW + nx
+                        if known[o] { ax += vx[o]; ay += vy[o]; c += 1 }
+                    }
+                }
+                if c > 0 { sx[yi * fieldW + xi] = ax / c; sy[yi * fieldW + xi] = ay / c }
+            }
+        }
+        vx = sx; vy = sy
+
+        // Diffuse into the unmeasured cells. Bounded rather than run to convergence:
+        // far from any overlap the right answer is "no correction", and a fully
+        // converged fill would instead smear the nearest measurement across the whole
+        // frame. Each pass reaches one cell further, so this carries the correction a
+        // bounded distance past the overlap and then lets it fade.
+        for _ in 0..<24 {
+            var changed = false
+            var nx2 = vx, ny2 = vy
+            var nk = known
+            for yi in 0..<fieldH {
+                for xi in 0..<fieldW where !known[yi * fieldW + xi] {
+                    var ax: Float = 0, ay: Float = 0, c: Float = 0
+                    for (ddx, ddy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                        let ax2 = xi + ddx, ay2 = yi + ddy
+                        guard ax2 >= 0, ax2 < fieldW, ay2 >= 0, ay2 < fieldH else { continue }
+                        let o = ay2 * fieldW + ax2
+                        if known[o] { ax += vx[o]; ay += vy[o]; c += 1 }
+                    }
+                    if c > 0 {
+                        let i = yi * fieldW + xi
+                        // 0.85 per ring: the correction decays as it leaves the region
+                        // that actually measured it, rather than being held at full
+                        // strength over content no pair ever compared.
+                        nx2[i] = 0.85 * ax / c; ny2[i] = 0.85 * ay / c
+                        nk[i] = true; changed = true
+                    }
+                }
+            }
+            vx = nx2; vy = ny2; known = nk
+            if !changed { break }
+        }
+
+        var mesh = FrameMesh(gw: fieldW, gh: fieldH,
+                             cellW: Float(divisor), cellH: Float(divisor),
+                             dx: vx, dy: vy)
+        for i in 0..<n {   // same safety clamp the sparse solver applies
+            let l = (mesh.dx[i] * mesh.dx[i] + mesh.dy[i] * mesh.dy[i]).squareRoot()
+            if l > Self.maxDisplacement {
+                let s = Self.maxDisplacement / l
+                mesh.dx[i] *= s; mesh.dy[i] *= s
+            }
+        }
+        return mesh.isIdentity ? nil : mesh
+    }
+
     /// Build per-frame meshes from canvas-space residuals.
     ///
     /// - matches: correspondences in SUBSET indices at REGISTRATION scale

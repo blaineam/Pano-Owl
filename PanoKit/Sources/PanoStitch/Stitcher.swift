@@ -1677,6 +1677,84 @@ public struct Stitcher: Sendable {
                 meshes = MeshWarp.buildMeshes(frameCount: urls.count, sizes: fullSizes,
                                               matches: fitMatches, fScale: fs,
                                               projected: fitProjected, fdStep: fdStep)
+                // ── Dense residual alignment (opt-in) ───────────────────────────
+                // Replaces the sparse control grid with a per-pixel field measured by
+                // optical flow. The sparse grid cannot represent a displacement
+                // discontinuity, and parallax puts one at every depth silhouette; a
+                // field at `divisor` source px resolves the silhouette instead of
+                // averaging across it. Behind an env flag so it can be A/B'd against
+                // the shipping path on the same frames — four earlier attempts at this
+                // problem looked like wins until measured against a fair baseline.
+                if getenv("PANO_DENSE") != nil, regCGs.count == urls.count {
+                    let div = getenv("PANO_DENSE_DIV").flatMap { Int(String(cString: $0)) } ?? 16
+                    let t0 = Date()
+                    // Same canvas scale the seam pass uses (declared below): flow is
+                    // O(pixels) and the correction is smooth relative to the canvas, so
+                    // measuring at full resolution would cost minutes for no accuracy.
+                    // Measured at a MULTIPLE of the seam canvas: flow resolution is the
+                    // accuracy limit here. At the seam scale (~1024 px long side) the
+                    // 161 px of parallax this is meant to remove is only ~8 px, and the
+                    // field is then upscaled ~19x — so every flow error is amplified by
+                    // the same factor. Cost is O(pixels), hence tunable.
+                    let dMul = getenv("PANO_DENSE_SCALE").flatMap { Double(String(cString: $0)) } ?? 1.0
+                    let denseS = scale * Double(Self.seamCanvasLongSide) * max(0.25, dMul)
+                               / Double(max(fullCanvasW, fullCanvasH))
+                    let ff = CVBackend.denseAlign(cgImages: regCGs, cameras: cameras,
+                                                  projection: proj, scale: denseS,
+                                                  divisor: max(2, div))
+                    var adopted = 0
+                    for i in 0..<min(ff.count, urls.count) where ff[i].valid {
+                        // The field was measured at REGISTRATION scale; the meshes that
+                        // get baked are in FULL-res source px. Scale both the cell size
+                        // and the displacements by 1/fScale — the same algebraic rescale
+                        // buildMeshBakedRegMaps does in the other direction.
+                        let f = ff[i]
+                        // reg -> FULL res. buildMeshBakedRegMaps goes the other way by
+                        // DIVIDING by fScale, so this must multiply. Getting the
+                        // direction wrong is silent: the field still bakes, still
+                        // improves dense agreement slightly, and simply under-corrects
+                        // by fScale^2 — measured p50 0.52 px where the parallax it is
+                        // meant to remove is 32-161 px.
+                        let up = Float(fScale)
+                        guard let m = MeshWarp.fromFlowField(fieldW: f.fieldW, fieldH: f.fieldH,
+                                                             divisor: f.divisor,
+                                                             dx: f.dx, dy: f.dy,
+                                                             weight: f.weight) else { continue }
+                        // Clamp AFTER the rescale. fromFlowField clamps in the units it
+                        // was handed (reg px), so clamping there let maxDisplacement=96
+                        // become 96*fScale once upscaled — measured max 645 src px, i.e.
+                        // no effective bound at all on exactly the wild vectors the
+                        // bound exists to stop.
+                        var ux = m.dx.map { $0 * up }, uy = m.dy.map { $0 * up }
+                        for k in 0..<ux.count {
+                            let l = (ux[k] * ux[k] + uy[k] * uy[k]).squareRoot()
+                            if l > MeshWarp.maxDisplacement {
+                                let sc = MeshWarp.maxDisplacement / l
+                                ux[k] *= sc; uy[k] *= sc
+                            }
+                        }
+                        meshes[i] = MeshWarp.FrameMesh(gw: m.gw, gh: m.gh,
+                                                       cellW: m.cellW * up, cellH: m.cellH * up,
+                                                       dx: ux, dy: uy)
+                        adopted += 1
+                    }
+                    // Report the magnitude actually baked, in FULL-RES source px. A
+                    // field that measured correctly but got rescaled wrong is
+                    // indistinguishable from "no parallax" in every downstream number,
+                    // so state it rather than infer it.
+                    var mags: [Float] = []
+                    for i in 0..<urls.count {
+                        guard let m = meshes[i] else { continue }
+                        for k in 0..<m.dx.count {
+                            mags.append((m.dx[k] * m.dx[k] + m.dy[k] * m.dy[k]).squareRoot())
+                        }
+                    }
+                    mags.sort()
+                    let q = { (f: Double) -> Float in mags.isEmpty ? 0 : mags[min(mags.count - 1, Int(Double(mags.count) * f))] }
+                    Self.diag("STAGE dense: \(adopted)/\(urls.count) frames from flow "
+                              + "(divisor \(div), \(String(format: "%.1f", -t0.timeIntervalSinceNow))s) "
+                              + "baked |d| p50=\(String(format: "%.2f", q(0.5))) p90=\(String(format: "%.2f", q(0.9))) max=\(String(format: "%.2f", q(0.999))) src-px")
+                }
                 Self.diag("STAGE mesh: \(meshes.count)/\(urls.count) frames locally refined from \(matches.count) matches + \(seamMatches.count) seam constraints (fit on \(fitMatches.count)/\(meshMatches.count); \(held.filter { $0 }.count) held out at fraction \(String(format: "%.3f", heldFraction)))")
                 // Alignment quality telemetry: canvas-px residual at every inlier match,
                 // before the mesh and as the mesh predicts after correction. p50/p90/max
@@ -1728,6 +1806,7 @@ public struct Stitcher: Sendable {
                 }
                 let seamPost = post.count > matches.count ? Array(post[matches.count...]) : []
                 Self.diag("STAGE mesh-residuals: pre[\(stats(pre))] post[\(stats(post))] seam-post[\(stats(seamPost))] held-out[\(stats(heldOut))] px (\(inadmissible) held-out correspondences un-alignable, excluded)")
+
                 quality.residual = PanoQuality.residualStats(heldOut)
                 qualityMs += Date().timeIntervalSince(heldT0) * 1000
             }
