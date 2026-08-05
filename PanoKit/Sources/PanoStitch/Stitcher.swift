@@ -1578,6 +1578,9 @@ public struct Stitcher: Sendable {
         // live at the seam canvas scale, which is deliberately the same as the quality
         // scale — so no rescaling is needed between mask and map.
         var qualityMasks = [CVBackend.SeamMask?](repeating: nil, count: urls.count)
+        /// Canvas-at-`scale` → seam-mask pixel ratio, hoisted so the residual telemetry
+        /// below can ask WHERE a correspondence lands relative to the seam.
+        var qualityMaskRatio: Float = 1
         if deghost, b.valid.count > 1, regCGs.count == urls.count {
             // Sized from the UNCROPPED canvas on purpose. Auto-crop is a framing choice; it
             // must not move a single blended pixel, and this scale feeds both the deghost
@@ -1591,6 +1594,7 @@ public struct Stitcher: Sendable {
             let masks = CVBackend.findSeams(cgImages: regCGs, cameras: cameras,
                                             projection: proj, scale: seamS)
             qualityMasks = masks
+            qualityMaskRatio = ratio
             var found = 0
             for i in 0..<urls.count {
                 guard let m = masks[i] else { continue }
@@ -1816,6 +1820,9 @@ public struct Stitcher: Sendable {
                 // that tuned the solver; `held-out` is the honest one that reaches the user.
                 var pre: [Float] = [], post: [Float] = [], heldOut: [Float] = []
                 var inadmissible = 0
+                /// Held-out residuals with WHERE they landed, so the band-restricted
+                /// reading below can be measured against the same correspondences.
+                var heldOutSites: [(r: Float, c: SIMD2<Float>, i: Int, j: Int)] = []
                 pre.reserveCapacity(meshMatches.count); post.reserveCapacity(meshMatches.count)
                 for (k, m) in meshMatches.enumerated() {
                     let ci = projPts[k * 4], cj = projPts[k * 4 + 3]
@@ -1848,6 +1855,7 @@ public struct Stitcher: Sendable {
                     // logged (`inadmissible`) precisely so that can be spotted.
                     if MeshWarp.halfDisplacement(residual: r, Jx: Jx, Jy: Jy) != nil {
                         heldOut.append(simd_length(corrected))
+                        heldOutSites.append((r: simd_length(corrected), c: ci, i: m.i, j: m.j))
                     } else {
                         inadmissible += 1
                     }
@@ -1857,8 +1865,49 @@ public struct Stitcher: Sendable {
                     let s = v.sorted()
                     return "p50=\(Int(s[s.count / 2])) p90=\(Int(s[s.count * 9 / 10])) max=\(Int(s.last!))"
                 }
+                // WHERE the misalignment lands decides whether anyone can see it.
+                //
+                // Held-out residual is sampled at feature correspondences spread across
+                // the WHOLE overlap, but the output only ever shows one frame's pixels
+                // except inside the blurred transition band around the seam. Outside
+                // that band the compositor single-sources the content, so a 40 px
+                // disagreement there is not a 40 px artifact — it is not visible at all.
+                // The seam finder actively exploits this: it routes boundaries around
+                // content that disagrees, which is why blend-band agreement measures
+                // 0.81 against 0.71 across the whole overlap on the same captures.
+                //
+                // This is the same argument the admissibility filter above already
+                // makes for un-alignable correspondences ("the seam finder single-
+                // sources that content, so counting it as seam shear reports a defect
+                // nobody can see") — it simply was never applied to the ADMISSIBLE
+                // ones. Parallax the compositor successfully hid still grades as if it
+                // were on screen, which is how a clean-looking panorama gets called a
+                // failure.
+                //
+                // Band test mirrors `refineSeamMatches`: both frames must hold real
+                // weight in the blurred ownership masks. MEASURED ONLY for now — the
+                // gate still votes on the all-overlap number until the corpus says what
+                // the band-restricted distribution actually looks like.
+                var heldOutBand: [Float] = []
+                if qualityMasks.contains(where: { $0 != nil }) {
+                    for s in heldOutSites {
+                        guard s.i < qualityMasks.count, s.j < qualityMasks.count,
+                              let mi = qualityMasks[s.i], let mj = qualityMasks[s.j] else { continue }
+                        let cx = Int((s.c.x * qualityMaskRatio).rounded())
+                        let cy = Int((s.c.y * qualityMaskRatio).rounded())
+                        let ix = cx - mi.x, iy = cy - mi.y
+                        let jx = cx - mj.x, jy = cy - mj.y
+                        guard ix >= 0, iy >= 0, ix < mi.width, iy < mi.height,
+                              jx >= 0, jy >= 0, jx < mj.width, jy < mj.height else { continue }
+                        let vi = Int(mi.bytes[iy * mi.width + ix])
+                        let vj = Int(mj.bytes[jy * mj.width + jx])
+                        guard vi >= 64, vj >= 64, vi + vj >= 160 else { continue }
+                        heldOutBand.append(s.r)
+                    }
+                }
                 let seamPost = post.count > matches.count ? Array(post[matches.count...]) : []
-                Self.diag("STAGE mesh-residuals: pre[\(stats(pre))] post[\(stats(post))] seam-post[\(stats(seamPost))] held-out[\(stats(heldOut))] px (\(inadmissible) held-out correspondences un-alignable, excluded)")
+                let bandPct = heldOut.isEmpty ? 0 : heldOutBand.count * 100 / heldOut.count
+                Self.diag("STAGE mesh-residuals: pre[\(stats(pre))] post[\(stats(post))] seam-post[\(stats(seamPost))] held-out[\(stats(heldOut))] px (\(inadmissible) held-out correspondences un-alignable, excluded); in-seam-band held-out[\(stats(heldOutBand))] n=\(heldOutBand.count)/\(heldOut.count) (\(bandPct)%)")
 
                 quality.residual = PanoQuality.residualStats(heldOut)
                 qualityMs += Date().timeIntervalSince(heldT0) * 1000

@@ -50,15 +50,17 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-Sharper seams and cleaner captures:
+Faster, cooler, and far more reliable on big panoramas:
 
-• Big alignment upgrade: edges that used to shear or double at seams — cabinets, window frames, chairs, table legs — now line up when you zoom in. The stitcher aligns finer detail along every seam and routes cuts around close objects instead of through them.
+• Large stitches finish. The blend used to grow with the number of overlapping frames and could be shut down by the system partway through a big capture. Memory per tile is now bounded, so multi-hundred-megapixel panoramas run to completion.
 
-• New drift coaching while you capture: because a panorama assumes you pivot in place, the guide now shows how far you've stepped from your starting point and points you back — so you take a cleaner set of photos to begin with.
+• Much faster and noticeably cooler. A 16-frame panorama was decoding the same photos over a thousand times; now each is read once. The image engine was also being built unoptimised — that's fixed, which speeds up every stitch on every device.
 
-• Denser capture guide: a few more frames per sweep means smaller gaps between shots and noticeably cleaner joins.
+• "Auto-crop edges" actually crops now. The switch had no effect on the final panorama.
 
-• Rock-solid on big panoramas: fixed a crash and several memory issues on very large, multi-hundred-megapixel stitches, and made results perfectly repeatable from the same photos.
+• Adjust edits at full resolution. Corrections used to quietly work on a smaller copy of very large panoramas; now the whole thing is edited at full size, in one resampling pass instead of four, so it also comes out a touch sharper. 16-bit panoramas stay 16-bit.
+
+• Capture tells you how steady to be for the scene you're in. How much a small step matters depends entirely on how close the nearest subject is — a few centimetres is nothing across a valley and a lot in front of a fence. The guide now measures the closest thing in view and shows the drift that scene can tolerate, before it costs you the shot.
 
 Thanks for flying with Pano Owl.
 
