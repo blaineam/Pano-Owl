@@ -1,4 +1,5 @@
 import SwiftUI
+import MillerKit
 import PanoCore
 
 /// About + diagnostics. Honestly reports whether the stitching engine is online
@@ -25,6 +26,12 @@ struct AboutView: View {
                     Text("The one-stop shop for panoramas: capture, stitch, correct, and view in 360 — built on a modern Metal pipeline.")
                         .font(.callout)
                 }
+
+                SupportSection(app: .panoOwl, extraContext: [
+                    "Engine": engine.isEngineOnline ? "online" : "offline",
+                    "Backend": engine.backendDescription,
+                ])
+                LoveThisAppSection(app: .panoOwl)
             }
             .navigationTitle("About")
         }

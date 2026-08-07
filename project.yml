@@ -39,6 +39,9 @@ settings:
 # Local engine package — the platform-agnostic stitching core. The app target
 # depends only on this; OpenCV/C++ never leak past PanoKit's CVBridge.
 packages:
+  # Shared feedback / rating / "other apps" kit (Libraries/MillerKit).
+  MillerKit:
+    path: ../Libraries/MillerKit
   PanoKit:
     path: PanoKit
 
@@ -53,6 +56,7 @@ targets:
     resources:
       - path: PanoOwl/Resources/Assets.xcassets
     dependencies:
+      - package: MillerKit
       - package: PanoKit
         product: PanoKit
     settings:
@@ -94,6 +98,7 @@ targets:
       - path: PanoOwl/Resources/Assets.xcassets
       - path: PanoOwl/Resources/AppIcon.icns
     dependencies:
+      - package: MillerKit
       - package: PanoKit
         product: PanoKit
     settings:
