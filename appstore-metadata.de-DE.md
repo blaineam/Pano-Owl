@@ -8,67 +8,63 @@
 Pano Owl
 
 ## subtitle
-Panoramen in 360° zusammenfügen
-
-Wait — that's 34 characters.
-
-**Panoramen in 360° vereinen**
+Panoramen nahtlos in 360°
 
 ## description
-Pano Owl ist die Komplettlösung für Panoramen – aufnehmen, zusammenfügen, korrigieren und in immersivem 360° betrachten. Von Grund auf neu auf einer modernen Metal-Pipeline entwickelt, verbindet die App beliebig viele Fotos zuverlässig zu einem einzigen nahtlosen Panorama – ohne Qualitätsverlust gegenüber den Originalen.
+Pano Owl ist die Komplettlösung für Panoramen – aufnehmen, zusammenfügen, korrigieren und in immersivem 360° betrachten. Von Grund auf neu auf einer modernen Metal-Pipeline aufgebaut, verbindet die App beliebig viele Fotos zuverlässig zu einem einzigen nahtlosen Panorama – ohne Qualitätsverlust gegenüber den Originalen.
 
 AUFNAHME AUF PROFI-NIVEAU
-• Die AR-geführte Aufnahme verankert ein Zielraster im Raum um dich herum – schwenke zu jedem Punkt, und die Kamera löst automatisch aus, sobald du ihn triffst.
-• Fotografiere mit den vollen 48 MP deiner Kamera oder wähle 24 bzw. 12 MP. Die Aufnahme in Apple ProRAW (DNG) bewahrt die echten Sensordaten jedes Einzelbilds.
-• HDR-Belichtungsreihen nehmen 3 Belichtungen pro Bild auf; der Stitcher verrechnet alle Ebenen zu einem 16-Bit-Panorama.
-• Eine Live-Anzeige misst deine Bewegung während jeder Aufnahme – und verwirft das Bild, wenn du verwackelst. So schleichen sich keine unscharfen Bilder ein.
-• Drehe dich für sphärische Panoramen auf der Stelle oder fahre an Wand, Boden oder Decke entlang für flache planare Mosaike – in allen sechs Richtungen.
-• Rig-Guide-Modus für Kamera-Rigs: Das Handy sitzt auf deiner DSLR oder Systemkamera und zeichnet ein Raster passend zu DEINEM Objektiv und Sensor, während du mit der echten Kamera auslöst.
-• Wähle jedes Objektiv – auch Tele – für feinste Details. Die Unschärfeerkennung direkt auf dem Gerät wiederholt weiche Aufnahmen sofort.
+• AR-geführte Aufnahme verankert ein Zielraster im Raum um dich herum – schwenke zu jedem Punkt, und die Aufnahme löst automatisch aus, sobald du im Ziel bist.
+• Fotografiere mit den vollen 48 MP deiner Kamera oder wähle 24 / 12 MP. Apple ProRAW (DNG) bewahrt die echten Sensordaten jeder Aufnahme.
+• HDR-Belichtungsreihen erfassen 3 Belichtungen pro Aufnahme; der Stitcher verrechnet jede Ebene zu einem 16-Bit-Panorama.
+• Eine Live-Anzeige misst deine Bewegung während jeder Aufnahme – und verwirft das Bild bei Verwacklung, damit keine unscharfen Frames durchrutschen.
+• Drehe dich für sphärische Panoramen auf der Stelle oder fahre an Wand, Boden oder Decke entlang für flache Mosaike – in allen sechs Richtungen.
+• Rig-Guide-Modus für Kamera-Rigs: Das iPhone sitzt auf deiner DSLR oder spiegellosen Kamera und zeichnet ein Raster passend zu DEINEM Objektiv und Sensor, während du mit der echten Kamera auslöst.
+• Wähle jedes Objektiv – auch das Teleobjektiv – für feinste Details. Die Unschärfeerkennung auf dem Gerät wiederholt unscharfe Aufnahmen sofort.
 
 ZUVERLÄSSIGES STITCHING
 • Planare, zylindrische und echte sphärische 360°-Projektionen (equirektangular).
 • Teilpanoramen und volle 360° – jeder aufgenommene Bogen lässt sich zusammenfügen.
-• Ergebnisse in Gigapixel-Klasse: Die Streaming-Engine erstellt und exportiert Panoramen weit jenseits des Gerätespeichers, ganz ohne Auflösungsgrenze.
-• HDR-Belichtungsfusion, Deghosting für bewegte Motive und Belichtungsabgleich pro Bild für nahtlose Übergänge.
+• Ergebnisse im Gigapixel-Bereich: Die Streaming-Engine erstellt und exportiert Panoramen weit jenseits des Gerätespeichers, ganz ohne Auflösungsgrenze.
+• HDR-Belichtungsfusion, Deghosting für bewegte Motive und Belichtungsabgleich pro Frame für nahtlose Übergänge.
 • Erkennt und stitcht mehrere separate Panoramen aus einem gemischten Fotosatz.
 
 ANSEHEN & TEILEN
-• Immersiver 360°-Viewer direkt in der App – schau dich um, indem du ziehst oder dein Gerät bewegst. Teilpanoramen füllen exakt ihren Ausschnitt der Kugel.
+• Immersiver 360°-Viewer in der App – sieh dich per Fingerwisch oder durch Bewegen des Geräts um. Teilpanoramen belegen exakt ihren Ausschnitt der Kugel.
 • Öffne jedes Panorama aus deiner Fotomediathek und betrachte es in 360°.
-• visionOS-fertige Exporte: Die kompletten 360°-Metadaten (GPano-Projektion, Maße und Ausrichtung) werden verlustfrei eingebettet, EXIF und GPS bleiben erhalten – Fotos, Web-Viewer und Panorama-Umgebungen auf Apple Vision Pro erkennen jeden Export als 360°.
+• visionOS-fertige Exporte: Die kompletten 360°-Metadaten (GPano-Projektion, Abmessungen und Lage) werden verlustfrei eingebettet, EXIF und GPS bleiben erhalten – Fotos, Web-Viewer und Panorama-Umgebungen der Apple Vision Pro erkennen jeden Export als 360°.
 
 MIT SHORTCUTS AUTOMATISIEREN
-• Panoramen direkt aus Shortcuts zusammenfügen: Fotos rein, fertige Panoramadatei raus – mit Optionen für Projektion, Export-Preset, Ghost-Reduzierung und Auto-Zuschnitt, inklusive Live-Fortschritt.
-• Standards per Get/Set Setting skripten und Ausgabeoptionen mit Get Export Presets abrufen.
+• Panoramen direkt aus Shortcuts zusammenfügen: Fotos rein, fertige Panoramadatei raus – mit Optionen für Projektion, Export-Preset, Ghost-Reduzierung und Auto-Zuschnitt sowie Live-Fortschritt.
+• Steuere deine Voreinstellungen per Get/Set Setting und finde Ausgabeoptionen mit Get Export Presets.
 
 PERFEKTIONIEREN
 • Der Auto-Zuschnitt findet mit einem Tipp das größte saubere Rechteck – nie wieder schwarze Ränder.
-• Richte den Horizont aus, zieh die Ecken zurecht, um Verzerrungen zu korrigieren, und feine den Zuschnitt ab.
-• Mach aus einem Video ein Panorama – Pano Owl extrahiert die saubersten Bilder für dich.
+• Richte den Horizont aus, ziehe die Ecken zur Entzerrung und feile am Bildausschnitt.
+• Mach aus einem Video ein Panorama – Pano Owl extrahiert die saubersten Frames für dich.
 
-Ob weite Landschaft, komplettes 360°-Rundum eines Raums oder Gigapixel-Stadtpanorama: Mit Pano Owl gelingt es mühelos.
+Ob weite Landschaft, komplettes 360°-Rundbild eines Raums oder Gigapixel-Stadtpanorama: Mit Pano Owl gelingt es mühelos.
 
 ## keywords
-panorama,360 grad,stitching,kugelpanorama,rundumfoto,hdr,gigapixel,weitwinkel,landschaft,virtueller rundgang
+panorama,360 grad,stitchen,kugelpanorama,equirektangular,weitwinkel,hdr,rundgang,gigapixel,proraw
 
 ## promotional_text
-Neu auf Metal: AR-geführte Aufnahme mit 48 MP oder ProRAW, HDR-Ebenen-Stitching, Gigapixel ohne Auflösungslimit, echte 360°-Panoramen, immersiver Viewer.
+Neu auf Metal: AR-geführte Aufnahme mit 48 MP oder ProRAW, HDR-Stitching, Gigapixel ohne Auflösungslimit, echte 360°-Panoramen, immersiver Viewer.
 
 ## whats_new
 Schneller, kühler und deutlich zuverlässiger bei großen Panoramen:
 
-• Große Panoramen laufen durch. Bisher wuchs der Speicherbedarf beim Überblenden mit der Anzahl überlappender Bilder, und das System konnte die Verarbeitung mitten in einer großen Aufnahme beenden. Der Speicher pro Kachel ist jetzt begrenzt, sodass auch Panoramen mit mehreren hundert Megapixeln vollständig fertig werden.
+• Große Stitches laufen durch. Das Blending wuchs bisher mit der Anzahl überlappender Bilder und konnte vom System mitten in einer großen Aufnahme beendet werden. Der Speicherbedarf pro Kachel ist jetzt begrenzt, sodass Panoramen mit mehreren hundert Megapixeln vollständig fertig werden.
 
-• Deutlich schneller und spürbar kühler. Ein Panorama aus 16 Bildern hat dieselben Fotos über tausendmal decodiert – jetzt wird jedes nur einmal gelesen. Zusätzlich wurde die Bild-Engine ohne Optimierung gebaut. Das ist behoben und beschleunigt jede Zusammensetzung auf jedem Gerät.
+• Deutlich schneller, spürbar kühler. Ein Panorama aus 16 Bildern hat dieselben Fotos über tausendmal dekodiert – jetzt wird jedes nur einmal gelesen. Zudem wurde die Bild-Engine ohne Optimierung gebaut. Das ist behoben und beschleunigt jeden Stitch auf jedem Gerät.
 
-• „Ränder automatisch zuschneiden" schneidet jetzt wirklich zu. Der Schalter hatte bisher keinerlei Wirkung auf das fertige Panorama.
+• „Ränder automatisch zuschneiden" schneidet jetzt wirklich zu. Bisher hatte der Schalter keine Wirkung auf das fertige Panorama.
 
-• Bearbeiten in voller Auflösung. Korrekturen wurden bei sehr großen Panoramen unbemerkt auf einer kleineren Kopie ausgeführt. Jetzt wird das gesamte Bild in Originalgröße bearbeitet, in einem statt vier Resampling-Durchgängen – dadurch wird das Ergebnis zugleich eine Spur schärfer. 16-Bit-Panoramen bleiben 16-Bit.
+• Anpassungen in voller Auflösung. Korrekturen liefen bei sehr großen Panoramen unbemerkt auf einer verkleinerten Kopie. Jetzt wird das gesamte Bild in Originalgröße bearbeitet, in einem statt vier Resampling-Durchgängen – dadurch wird es zusätzlich eine Spur schärfer. 16-Bit-Panoramen bleiben 16-Bit.
 
-• Die Aufnahme sagt Ihnen, wie ruhig Sie für Ihre Szene sein müssen. Wie stark sich ein kleiner Schritt auswirkt, hängt ganz davon ab, wie nah das nächste Motiv ist: Über ein Tal hinweg sind ein paar Zentimeter nichts, vor einem Zaun sehr viel. Die Führung misst jetzt das nächstgelegene Objekt im Bild und zeigt, wie viel Drift diese Szene verträgt – bevor er Sie die Aufnahme kostet.
+• Die Aufnahme sagt dir, wie ruhig du für dein Motiv sein musst. Wie stark sich ein kleiner Schritt auswirkt, hängt ganz davon ab, wie nah das nächste Motiv ist – ein paar Zentimeter sind über ein Tal hinweg nichts, vor einem Zaun dagegen viel. Die Führung misst jetzt das nächstgelegene Objekt im Bild und zeigt dir, wie viel Abweichung diese Szene verträgt, bevor sie dich die Aufnahme kostet.
 
-Danke, dass Sie mit Pano Owl fliegen.
+Danke, dass du mit Pano Owl fliegst.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/
