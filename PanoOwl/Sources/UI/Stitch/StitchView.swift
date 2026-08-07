@@ -1,10 +1,12 @@
 import SwiftUI
+import MillerKit
 import PhotosUI
 import UniformTypeIdentifiers
 import PanoCore
 
 /// Pick photos → choose projection/geometry → stitch → preview + save.
 struct StitchView: View {
+    @EnvironmentObject private var rating: RatingManager
     @Environment(\.panoEngine) private var engine
     @Environment(CaptureHandoff.self) private var handoff
     @State private var model = StitchModel()
@@ -35,6 +37,8 @@ struct StitchView: View {
                 content
             }
             .navigationTitle("Stitch")
+            // Only on a finished stitch — .failed and .cancelled must never ask.
+            .requestReviewAfterSuccess(rating, when: didFinishStitch)
             .keepAwake(model.isBusy)
             // Consume a capture hand-off both on change AND on appear — the change can
             // land while the Stitch tab is offscreen (so its onChange never fires).
@@ -63,11 +67,19 @@ struct StitchView: View {
         }
     }
 
+    /// True only in the finished state — .failed and .cancelled deliberately
+    /// don't count, and never trigger the ask.
+    private var didFinishStitch: Bool {
+        if case .done = model.phase { return true }
+        return false
+    }
+
     @ViewBuilder
     private var content: some View {
         switch model.phase {
         case .done:
             resultView
+                .onAppear { rating.recordSignificantAction() }
         case .stitching(let stage, let fraction):
             progressView(stage: stage, fraction: fraction)
         case .preparing:
