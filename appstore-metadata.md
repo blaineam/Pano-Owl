@@ -50,19 +50,15 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-Faster, cooler, and far more reliable on big panoramas:
+Pano Owl now speaks your language:
 
-• Large stitches finish. The blend used to grow with the number of overlapping frames and could be shut down by the system partway through a big capture. Memory per tile is now bounded, so multi-hundred-megapixel panoramas run to completion.
+• Full localization into eight languages — Japanese, German, French, Spanish, Korean, Portuguese (Brazil), Simplified Chinese, and Italian.
 
-• Much faster and noticeably cooler. A 16-frame panorama was decoding the same photos over a thousand times; now each is read once. The image engine was also being built unoptimised — that's fixed, which speeds up every stitch on every device.
+• New Feedback & Support: contact the developer and leave a rating right from the app.
 
-• "Auto-crop edges" actually crops now. The switch had no effect on the final panorama.
+• Seam quality is now judged where it matters — measured at the seam itself rather than across the whole overlap — for cleaner joins on tricky scenes.
 
-• Adjust edits at full resolution. Corrections used to quietly work on a smaller copy of very large panoramas; now the whole thing is edited at full size, in one resampling pass instead of four, so it also comes out a touch sharper. 16-bit panoramas stay 16-bit.
-
-• Capture tells you how steady to be for the scene you're in. How much a small step matters depends entirely on how close the nearest subject is — a few centimetres is nothing across a valley and a lot in front of a fence. The guide now measures the closest thing in view and shows the drift that scene can tolerate, before it costs you the shot.
-
-Thanks for flying with Pano Owl.
+• Reliability fixes and polish throughout.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/
