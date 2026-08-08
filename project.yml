@@ -1,6 +1,7 @@
 name: PanoOwl
 options:
   bundleIdPrefix: com.blainemiller
+  developmentLanguage: en
   deploymentTarget:
     iOS: "26.0"
   xcodeVersion: "26.0"
@@ -17,6 +18,9 @@ settings:
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEVELOPMENT_TEAM: 8ZVSPZYSVF
     CODE_SIGN_STYLE: Automatic
+    # In-app localization: let the compiler extract Swift string literals into
+    # the string catalog workflow (xcodebuild -exportLocalizations).
+    SWIFT_EMIT_LOC_STRINGS: YES
     # ARM64 EVERYWHERE, AND IT HAS TO BE SET AT THE PROJECT LEVEL.
     # Setting ARCHS on the PanoOwlMac target alone does NOT work: the SwiftPM
     # package targets are separate targets and take the PROJECT's settings, so
@@ -53,6 +57,9 @@ targets:
     sources:
       - path: PanoOwl/Sources
       - path: PanoOwl/Resources/Assets.xcassets
+      - path: PanoOwl/Resources/Localizable.xcstrings
+      - path: PanoOwl/Resources/InfoPlist.xcstrings
+      - path: PanoOwl/Resources/AppShortcuts.xcstrings
     resources:
       - path: PanoOwl/Resources/Assets.xcassets
     dependencies:
@@ -94,6 +101,9 @@ targets:
           - "UI/Capture/DemoCaptureView.swift"
       - path: PanoOwl/Resources/Assets.xcassets
       - path: PanoOwl/Resources/AppIcon.icns
+      - path: PanoOwl/Resources/Localizable.xcstrings
+      - path: PanoOwl/Resources/InfoPlist.xcstrings
+      - path: PanoOwl/Resources/AppShortcuts.xcstrings
     resources:
       - path: PanoOwl/Resources/Assets.xcassets
       - path: PanoOwl/Resources/AppIcon.icns

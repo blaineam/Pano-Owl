@@ -1,0 +1,412 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "CFBundleDisplayName" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl"
+          }
+        }
+      }
+    },
+    "CFBundleName" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PanoOwl"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PanoOwl"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PanoOwl"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PanoOwl"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PanoOwl"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PanoOwl"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PanoOwl"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PanoOwl"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PanoOwl"
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryAddUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl saves finished panoramas back to your photo library with full quality and orientation metadata."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl 会将完成的全景照片以完整画质和方向元数据存回你的照片图库。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl は完成したパノラマを、フル画質と向きのメタデータを保ったまま写真ライブラリに保存します。"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl sichert fertige Panoramen in voller Qualität und mit Ausrichtungsmetadaten zurück in deine Fotomediathek."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl enregistre les panoramas terminés dans votre photothèque, en qualité maximale et avec les métadonnées d’orientation."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl guarda los panoramas terminados en tu fototeca con la máxima calidad y los metadatos de orientación."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl은 완성된 파노라마를 원본 화질과 방향 메타데이터 그대로 사진 라이브러리에 저장합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Pano Owl salva os panoramas finalizados na sua fototeca com qualidade total e metadados de orientação."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl salva i panorami completati nella tua libreria foto con qualità piena e metadati di orientamento."
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl imports your photos to stitch them into panoramas and lets you open existing panoramas to view in 360."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl 会导入你的照片以拼接成全景照片，并可让你打开已有的全景照片进行 360° 观看。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl は写真を読み込んでパノラマに合成し、既存のパノラマを開いて360度で表示できます。"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl importiert deine Fotos, um sie zu Panoramen zusammenzufügen, und lässt dich vorhandene Panoramen in der 360°-Ansicht öffnen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl importe vos photos pour les assembler en panoramas et vous permet d’ouvrir des panoramas existants pour les visionner à 360°."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl importa tus fotos para unirlas en panoramas y te permite abrir panoramas existentes para verlos en 360°."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl은 사진을 가져와 파노라마로 이어 붙이고, 기존 파노라마를 열어 360도로 볼 수 있게 해줍니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Pano Owl importa suas fotos para uni-las em panoramas e permite abrir panoramas existentes para visualizá-los em 360°."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl importa le tue foto per unirle in panorami e ti permette di aprire i panorami esistenti per visualizzarli a 360°."
+          }
+        }
+      }
+    },
+    "NSCameraUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl uses the camera to capture high-resolution frames for your panoramas, with on-screen guidance to help you cover the whole scene."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl 使用相机拍摄高分辨率画面用于合成全景照片，并通过屏幕上的引导帮助你拍全整个场景。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl はカメラを使ってパノラマ用の高解像度フレームを撮影し、画面上のガイドでシーン全体を漏れなく撮影できるようサポートします。"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl nutzt die Kamera, um hochauflösende Einzelbilder für deine Panoramen aufzunehmen – mit Hinweisen auf dem Bildschirm, damit du die ganze Szene erfasst."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl utilise l’appareil photo pour capturer des images haute résolution destinées à vos panoramas, avec des repères à l’écran pour vous aider à couvrir toute la scène."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl usa la cámara para capturar fotogramas de alta resolución para tus panoramas, con guías en pantalla que te ayudan a cubrir toda la escena."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl은 카메라로 파노라마용 고해상도 프레임을 촬영하며, 화면 안내를 통해 장면 전체를 빠짐없이 담도록 도와줍니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Pano Owl usa a câmera para capturar quadros em alta resolução para seus panoramas, com orientações na tela que ajudam a cobrir toda a cena."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl usa la fotocamera per acquisire fotogrammi ad alta risoluzione per i tuoi panorami, con indicazioni a schermo che ti aiutano a coprire l’intera scena."
+          }
+        }
+      }
+    },
+    "NSLocationWhenInUseUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl can tag your panoramas with the capture location and compass heading so web and Vision Pro viewers orient them correctly."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl 可为你的全景照片添加拍摄位置和罗盘方向标记，以便网页和 Vision Pro 查看器正确定位。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl はパノラマに撮影地とコンパスの方位を記録できるため、WebやVision Proのビューアで正しい向きに表示されます。"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl kann deine Panoramen mit Aufnahmeort und Kompassrichtung versehen, damit Web- und Vision Pro-Viewer sie korrekt ausrichten."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl peut associer à vos panoramas le lieu de prise de vue et le cap de la boussole, afin que les visionneuses web et Vision Pro les orientent correctement."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl puede etiquetar tus panoramas con la ubicación de captura y el rumbo de la brújula para que los visores web y de Vision Pro los orienten correctamente."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl은 파노라마에 촬영 위치와 나침반 방위를 기록해 웹 및 Vision Pro 뷰어에서 올바른 방향으로 표시되도록 합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Pano Owl pode marcar seus panoramas com o local da captura e a direção da bússola para que visualizadores na web e no Vision Pro os orientem corretamente."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl può contrassegnare i tuoi panorami con il luogo di scatto e la direzione della bussola, così i visualizzatori web e Vision Pro li orientano correttamente."
+          }
+        }
+      }
+    },
+    "NSMotionUsageDescription" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl uses motion sensors to guide your capture sweep and to record the orientation of each panorama."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl 使用运动传感器引导你的拍摄扫描，并记录每张全景照片的方向。"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl はモーションセンサーを使って撮影時のスイープをガイドし、各パノラマの向きを記録します。"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl nutzt Bewegungssensoren, um deinen Aufnahmeschwenk zu führen und die Ausrichtung jedes Panoramas festzuhalten."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl utilise les capteurs de mouvement pour guider votre balayage lors de la prise de vue et enregistrer l’orientation de chaque panorama."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl usa los sensores de movimiento para guiar tu barrido de captura y registrar la orientación de cada panorama."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl은 모션 센서를 사용해 촬영 시 회전 동작을 안내하고 각 파노라마의 방향을 기록합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Pano Owl usa os sensores de movimento para guiar seu movimento de captura e registrar a orientação de cada panorama."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl usa i sensori di movimento per guidare la panoramica durante lo scatto e registrare l’orientamento di ogni panorama."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}
