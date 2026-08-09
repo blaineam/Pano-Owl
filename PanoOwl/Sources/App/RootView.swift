@@ -61,6 +61,13 @@ struct RootView: View {
             StitchView()
                 .tabItem { Label("Stitch", systemImage: "square.grid.3x3.square") }
                 .tag(Tab.stitch)
+
+            // About carries the only contact/rating surface in the app. It had
+            // a `Tab` case and a fully built screen but no tab, so the whole
+            // support path — and the `-PanoOwlTab about` launch arg — was dead.
+            AboutView()
+                .tabItem { Label("About", systemImage: "info.circle") }
+                .tag(Tab.about)
         }
         .environment(handoff)
         .onChange(of: handoff.pendingURLs) { _, urls in

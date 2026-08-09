@@ -50,15 +50,14 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-Pano Owl now speaks your language:
+There is now an About tab.
 
-• Full localization into eight languages — Japanese, German, French, Spanish, Korean, Portuguese (Brazil), Simplified Chinese, and Italian.
+Pano Owl had a support screen built and shipped — it just had no way in. The tab was missing, so the version and engine diagnostics, the "email the developer" buttons, and the rating link were all sitting there unreachable. The tab is back.
 
-• New Feedback & Support: contact the developer and leave a rating right from the app.
-
-• Seam quality is now judged where it matters — measured at the seam itself rather than across the whole overlap — for cleaner joins on tricky scenes.
-
-• Reliability fixes and polish throughout.
+From About you can now:
+- Report an issue, suggest a feature, or ask a question — the email arrives with your version, device, and which stitching backend you're on, so I can actually diagnose it.
+- Rate Pano Owl, or see the other apps I make.
+- Check the stitching engine's status when something looks off.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/
