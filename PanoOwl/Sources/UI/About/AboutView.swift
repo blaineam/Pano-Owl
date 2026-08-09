@@ -9,29 +9,38 @@ struct AboutView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    LabeledContent("Version", value: appVersion)
-                    LabeledContent("Engine", value: engine.isEngineOnline ? "Online" : "Offline (foundation build)")
-                    LabeledContent("Backend", value: engine.backendDescription)
-                } header: {
-                    Text("Diagnostics")
-                } footer: {
-                    Text(engine.isEngineOnline
-                         ? "The hybrid stitching core is linked and ready."
-                         : "The stitching core isn't linked in this build yet — coming in the next milestone.")
-                }
+            ZStack {
+                // Same treatment as LibraryView/CaptureView — About was the one
+                // tab without it, so it read as a black slab next to the others.
+                PanoTheme.backgroundGradient.opacity(0.18).ignoresSafeArea()
 
-                Section("Pano Owl") {
-                    Text("The one-stop shop for panoramas: capture, stitch, correct, and view in 360 — built on a modern Metal pipeline.")
-                        .font(.callout)
-                }
+                List {
+                    Section {
+                        LabeledContent("Version", value: appVersion)
+                        LabeledContent("Engine", value: engine.isEngineOnline ? "Online" : "Offline (foundation build)")
+                        LabeledContent("Backend", value: engine.backendDescription)
+                    } header: {
+                        Text("Diagnostics")
+                    } footer: {
+                        Text(engine.isEngineOnline
+                             ? "The hybrid stitching core is linked and ready."
+                             : "The stitching core isn't linked in this build yet — coming in the next milestone.")
+                    }
 
-                SupportSection(app: .panoOwl, extraContext: [
-                    "Engine": engine.isEngineOnline ? "online" : "offline",
-                    "Backend": engine.backendDescription,
-                ])
-                LoveThisAppSection(app: .panoOwl)
+                    Section("Pano Owl") {
+                        Text("The one-stop shop for panoramas: capture, stitch, correct, and view in 360 — built on a modern Metal pipeline.")
+                            .font(.callout)
+                    }
+
+                    SupportSection(app: .panoOwl, extraContext: [
+                        "Engine": engine.isEngineOnline ? "online" : "offline",
+                        "Backend": engine.backendDescription,
+                    ])
+                    LoveThisAppSection(app: .panoOwl)
+                    }
+                    // A List paints its own opaque background over the ZStack, so
+                    // the gradient only shows once that's cleared.
+                .scrollContentBackground(.hidden)
             }
             .navigationTitle("About")
         }
