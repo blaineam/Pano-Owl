@@ -89,3 +89,13 @@ Miller
 
 ## review_email
 blaine@wemiller.com
+
+## availability
+<!-- Store policy — applied by: rocket territories "Pano Owl" --apply   (_shared/rocket/docs/compliance.md)
+     monetised app — out of the EU (DSA trader status not declared), France (ANSSI crypto filing) and China (ICP filing) -->
+exclude: eu, france, china
+new_territories: yes
+
+## price
+<!-- Base-territory (USA) customer price — applied by: rocket price "Pano Owl" --apply -->
+9.99
