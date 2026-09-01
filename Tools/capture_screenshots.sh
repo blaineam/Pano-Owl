@@ -12,6 +12,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Shared capture helpers (cap_locales / cap_locale_args for localized heroes).
+source "${ROOT}/../_shared/screenshots/capture-lib.sh"
+
 SCHEME="PanoOwl"
 BUNDLE="com.blainemiller.OwlPano"
 DD="${ROOT}/build/.ss-dd"
@@ -49,15 +53,33 @@ capture_device() {  # <udid> <subdir>
   xcrun simctl privacy "${sim}" grant media-library "${BUNDLE}" >/dev/null 2>&1 || true
   shoot() {  # <name> <launch args…>
     xcrun simctl terminate "${sim}" "${BUNDLE}" >/dev/null 2>&1 || true
+    local name="$1"; shift
     xcrun simctl launch "${sim}" "${BUNDLE}" "$@" >/dev/null
     sleep 3
-    xcrun simctl io "${sim}" screenshot "${out}/$1.png"
-    echo "  ✓ $1.png"
+    # simctl's screenshot service can't write ~/Documents (no TCC grant) —
+    # capture to TMPDIR and mv from this shell, failing loudly.
+    local stmp="${TMPDIR:-/tmp}/.panoowl-shot-$$.png"
+    xcrun simctl io "${sim}" screenshot "${stmp}" \
+      || { echo "  ✗ ${name}.png — simctl screenshot failed" >&2; return 1; }
+    mkdir -p "$(dirname "${out}/${name}.png")"
+    mv -f "${stmp}" "${out}/${name}.png"
+    echo "  ✓ ${name}.png"
   }
   # ASC shows scenes in filename order — the mid-capture HERO SHOT goes first.
   shoot 01-capture -PanoOwlTab capture -PanoOwlDemo capture
   shoot 02-viewer  -PanoOwlDemo 360
   shoot 03-library -PanoOwlTab library
+
+  # Localized hero captures (CAP_LOCALES=big8) → <subdir>/<locale>/
+  if [[ "$2" == iphone* ]] && [ -n "$(cap_locales)" ]; then
+    for LOCALE in $(cap_locales); do
+      echo "  — locale $LOCALE"
+      # shellcheck disable=SC2046
+      shoot "$LOCALE/01-capture" -PanoOwlTab capture -PanoOwlDemo capture $(cap_locale_args "$LOCALE")
+      # shellcheck disable=SC2046
+      shoot "$LOCALE/02-viewer" -PanoOwlDemo 360 $(cap_locale_args "$LOCALE")
+    done
+  fi
   shoot 04-stitch  -PanoOwlTab stitch
   # (no About scene: "-PanoOwlTab about" has no tab — SwiftUI fell back to the
   # first tab and silently duplicated the Library shot. The Capture scene uses
