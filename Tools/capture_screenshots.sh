@@ -71,13 +71,15 @@ capture_device() {  # <udid> <subdir>
   shoot 03-library -PanoOwlTab library
 
   # Localized hero captures (CAP_LOCALES=big8) → <subdir>/<locale>/
-  if [[ "$2" == iphone* ]] && [ -n "$(cap_locales)" ]; then
+  if [ -n "$(cap_locales)" ]; then
     for LOCALE in $(cap_locales); do
       echo "  — locale $LOCALE"
       # shellcheck disable=SC2046
       shoot "$LOCALE/01-capture" -PanoOwlTab capture -PanoOwlDemo capture $(cap_locale_args "$LOCALE")
       # shellcheck disable=SC2046
       shoot "$LOCALE/02-viewer" -PanoOwlDemo 360 $(cap_locale_args "$LOCALE")
+      # shellcheck disable=SC2046
+      shoot "$LOCALE/03-library" -PanoOwlTab library $(cap_locale_args "$LOCALE")
     done
   fi
   shoot 04-stitch  -PanoOwlTab stitch

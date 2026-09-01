@@ -52,14 +52,7 @@ panorama,360,cucitura,equirettangolare,foto sferica,hdr,gigapixel,proraw,paesagg
 Ricostruita su Metal: acquisizione guidata in AR a 48 MP o ProRAW, cucitura HDR a livelli, output gigapixel senza limiti, panoramiche a 360° reali, visore immersivo.
 
 ## whats_new
-Ora c'è una scheda Info.
-
-Pano Owl aveva già una schermata di supporto, pronta e spedita con l'app — mancava solo il modo per raggiungerla. La scheda non c'era, così la versione, la diagnostica del motore, i pulsanti per scrivere allo sviluppatore e il link per la valutazione restavano lì, irraggiungibili. Ora la scheda è tornata.
-
-Da Info puoi:
-- Segnalare un problema, proporre una funzione o fare una domanda — l'email arriva con la tua versione, il dispositivo e il motore di giunzione in uso, così posso davvero capire cosa non va.
-- Valutare Pano Owl o scoprire le altre app che realizzo.
-- Controllare lo stato del motore di giunzione quando qualcosa non torna.
+Piccole correzioni e miglioramenti interni.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

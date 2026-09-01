@@ -50,14 +50,7 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-There is now an About tab.
-
-Pano Owl had a support screen built and shipped — it just had no way in. The tab was missing, so the version and engine diagnostics, the "email the developer" buttons, and the rating link were all sitting there unreachable. The tab is back.
-
-From About you can now:
-- Report an issue, suggest a feature, or ask a question — the email arrives with your version, device, and which stitching backend you're on, so I can actually diagnose it.
-- Rate Pano Owl, or see the other apps I make.
-- Check the stitching engine's status when something looks off.
+Small fixes and refinements under the hood.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

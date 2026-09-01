@@ -52,17 +52,7 @@ panorama,360,costura,equiretangular,foto esférica,hdr,gigapixel,proraw,paisagem
 Reconstruído no Metal: captura guiada por AR em 48 MP ou ProRAW, costura HDR em camadas, saída gigapixel sem limite, panorâmicas 360° reais, visor imersivo.
 
 ## whats_new
-Agora existe uma aba Sobre.
-
-O Pano Owl já tinha uma tela de suporte pronta e publicada — só faltava um caminho até ela. A aba estava ausente, então a versão, o diagnóstico do mecanismo, os botões de "enviar e-mail ao desenvolvedor" e o link de avaliação ficaram lá, inacessíveis. A aba voltou.
-
-Em Sobre, agora você pode:
-
-• Relatar um problema, sugerir um recurso ou tirar uma dúvida — o e-mail chega com a sua versão, o dispositivo e qual mecanismo de costura você está usando, para que eu consiga realmente diagnosticar.
-
-• Avaliar o Pano Owl ou conhecer os outros apps que eu faço.
-
-• Conferir o status do mecanismo de costura quando algo parecer estranho.
+Pequenas correções e melhorias internas.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

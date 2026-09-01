@@ -4,6 +4,10 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [2.5.1] — 2026-09-01
+
+Maintenance release: refreshed, fully localized App Store screenshots across all eight additional languages, and small under-the-hood refinements.
+
 ## [Unreleased]
 
 ## [2.3.1] - 2026-08-05

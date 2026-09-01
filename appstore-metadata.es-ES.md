@@ -52,14 +52,7 @@ panorámica,360,unir fotos,equirectangular,foto esférica,hdr,gigapíxel,proraw,
 Reconstruida en Metal: captura guiada por AR a 48 MP o ProRAW, fusión HDR, salida de gigapíxeles sin límite, panorámicas 360° reales y visor inmersivo.
 
 ## whats_new
-Ahora hay una pestaña Acerca de.
-
-Pano Owl ya tenía una pantalla de soporte lista y publicada; lo que faltaba era la puerta de entrada. Al no estar la pestaña, la información de versión, los diagnósticos del motor, los botones para escribir al desarrollador y el enlace para valorar la app estaban ahí, pero fuera de tu alcance. La pestaña ha vuelto.
-
-Desde Acerca de ahora puedes:
-• Informar de un problema, sugerir una función o hacer una consulta: el correo llega con tu versión, tu dispositivo y el motor de unión que estás usando, así puedo diagnosticarlo de verdad.
-• Valorar Pano Owl o descubrir las demás apps que desarrollo.
-• Consultar el estado del motor de unión cuando algo no cuadre.
+Pequeñas correcciones y mejoras internas.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

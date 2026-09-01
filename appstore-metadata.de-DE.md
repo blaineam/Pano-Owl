@@ -52,17 +52,7 @@ panorama,360 grad,stitchen,kugelpanorama,equirektangular,weitwinkel,hdr,rundgang
 Neu auf Metal: AR-geführte Aufnahme mit 48 MP oder ProRAW, HDR-Stitching, Gigapixel ohne Auflösungslimit, echte 360°-Panoramen, immersiver Viewer.
 
 ## whats_new
-Es gibt jetzt einen „Über"-Tab.
-
-Pano Owl hatte längst einen Support-Bereich – es fehlte nur der Weg dorthin. Ohne Tab lagen Versions- und Engine-Diagnose, die „E-Mail an den Entwickler"-Buttons und der Bewertungslink unerreichbar brach. Der Tab ist zurück.
-
-Unter „Über" kannst du jetzt:
-
-• Ein Problem melden, eine Funktion vorschlagen oder eine Frage stellen – die E-Mail enthält deine Version, dein Gerät und das verwendete Stitching-Backend, damit ich das Ganze wirklich nachvollziehen kann.
-
-• Pano Owl bewerten oder meine anderen Apps entdecken.
-
-• Den Status der Stitching-Engine prüfen, wenn etwas seltsam aussieht.
+Kleine Korrekturen und Verfeinerungen unter der Haube.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/
