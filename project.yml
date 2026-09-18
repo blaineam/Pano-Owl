@@ -70,7 +70,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPano
-        PRODUCT_NAME: PanoOwl
+        PRODUCT_NAME: Pano Owl
         INFOPLIST_FILE: PanoOwl/Resources/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
@@ -115,7 +115,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPano
-        PRODUCT_NAME: PanoOwl
+        PRODUCT_NAME: Pano Owl
         INFOPLIST_FILE: PanoOwl/Resources/Info-macOS.plist
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
