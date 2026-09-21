@@ -240,7 +240,7 @@ struct StitchView: View {
             VStack(alignment: .leading) {
                 Text("Projection").font(.subheadline.bold())
                 Picker("Projection", selection: $model.options.projection) {
-                    ForEach(PanoProjection.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    ForEach(PanoProjection.allCases, id: \.self) { Text($0.localizedName).tag($0) }
                 }.pickerStyle(.segmented)
                 Text("Planar = flat mosaic · Cylindrical = wide pan · Spherical = 360.")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -338,7 +338,7 @@ struct StitchView: View {
                         Picker("Projection", selection: Binding(
                             get: { model.options.projection },
                             set: { proj in model.stitchTask = Task { await model.reproject(to: proj, using: engine) } })) {
-                            ForEach(PanoProjection.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                            ForEach(PanoProjection.allCases, id: \.self) { Text($0.localizedName).tag($0) }
                         }.pickerStyle(.segmented)
                         Toggle("Reduce ghosting (moving objects)", isOn: Binding(
                             get: { model.options.deghost },
@@ -470,6 +470,22 @@ struct StitchView: View {
             Text(message)
         } actions: {
             Button("Try Again") { model.reset() }.buttonStyle(.borderedProminent)
+        }
+    }
+}
+
+extension PanoProjection {
+    /// The projection's name in the reader's language.
+    ///
+    /// `displayName` lives in PanoKit, which has no string catalog and returns
+    /// plain English — `Text(String)` renders a String verbatim, so the segmented
+    /// control said "Planar / Cylindrical / Spherical" on a Chinese iPhone, right
+    /// above a translated picker. Written as literals here so Xcode extracts them.
+    var localizedName: String {
+        switch self {
+        case .planar:      return String(localized: "Planar")
+        case .cylindrical: return String(localized: "Cylindrical")
+        case .spherical:   return String(localized: "Spherical")
         }
     }
 }

@@ -10,6 +10,20 @@ Maintenance release: refreshed, fully localized App Store screenshots across all
 
 ## [Unreleased]
 
+### Fixed
+- **The projection picker speaks your language.** Planar / Cylindrical /
+  Spherical came from the stitching engine, which carries no translations, so
+  they stayed English on every non-English iPhone — directly above a fully
+  translated picker. They are translated now, in words that match the hint line
+  beneath them (Chinese and Korean had used a different word for "cylindrical"
+  in the segment than in the hint).
+- **Apple's Files and Shortcuts apps are called by their local names.** Ten
+  strings in all eight languages said "从 Files 打开" and the like, because the
+  translation tool treated both as brand names that never change — but Apple
+  ships them as 文件 / ファイル / Dateien / Fichiers and 快捷指令 / Kurzbefehle /
+  Raccourcis. The folder path *Pano Owl › Panoramas* is now left untranslated
+  everywhere, because that is its name on disk.
+
 ## [2.5.3] — 2026-09-21
 
 ### Fixed

@@ -1119,52 +1119,52 @@
     },
     "A Shortcuts stitch of %lld photos was interrupted — iOS pauses background stitches when the phone locks. Resume it now?" : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "通过 Shortcuts 拼接的 %lld 张照片被中断——iOS 会在设备锁定时暂停后台拼接。现在继续吗？"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shortcuts による %lld 枚の写真のスティッチが中断されました。iOS はデバイスがロックされるとバックグラウンドのスティッチを一時停止します。今すぐ再開しますか？"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ein Shortcuts-Zusammenfügen von %lld Fotos wurde unterbrochen – iOS pausiert Zusammenfügungen im Hintergrund, wenn das Gerät gesperrt wird. Jetzt fortsetzen?"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un assemblage Shortcuts de %lld photos a été interrompu — iOS met en pause les assemblages en arrière-plan lorsque l’appareil est verrouillé. Le reprendre maintenant ?"
+            "value" : "Ein über „Kurzbefehle“ gestarteter Stitch mit %lld Fotos wurde unterbrochen – iOS pausiert Stitches im Hintergrund, wenn das iPhone gesperrt wird. Jetzt fortsetzen?"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Se interrumpió una unión de %lld fotos desde Shortcuts — iOS pausa las uniones en segundo plano cuando se bloquea el dispositivo. ¿Reanudarla ahora?"
+            "value" : "Se interrumpió una unión de %lld fotos desde Atajos: iOS pausa las uniones en segundo plano al bloquear el teléfono. ¿Reanudarla ahora?"
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shortcuts로 시작한 사진 %lld장의 이어붙이기가 중단되었습니다. iOS는 기기가 잠기면 백그라운드 이어붙이기를 일시 정지합니다. 지금 재개할까요?"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Uma junção de %lld fotos pelo Shortcuts foi interrompida — o iOS pausa junções em segundo plano quando o aparelho é bloqueado. Retomar agora?"
+            "value" : "Un assemblage Raccourcis de %lld photos a été interrompu — iOS suspend les assemblages en arrière-plan au verrouillage. Le reprendre ?"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Un’unione di %lld foto avviata da Shortcuts è stata interrotta — iOS mette in pausa le unioni in background quando il dispositivo si blocca. Riprenderla ora?"
+            "value" : "Una cucitura da Comandi rapidi di %lld foto è stata interrotta: iOS mette in pausa le cuciture in background quando il telefono si blocca. Riprenderla ora?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ショートカットでの %lld 枚の写真のスティッチが中断されました。iOS は画面ロック時にバックグラウンドのスティッチを一時停止します。今すぐ再開しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "단축어 스티치(사진 %lld장)가 중단되었습니다 — iPhone이 잠기면 iOS가 백그라운드 스티치를 일시 정지합니다. 지금 재개할까요?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uma costura de %lld fotos pelo Atalhos foi interrompida — o iOS pausa costuras em segundo plano quando o telefone é bloqueado. Retomar agora?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通过“快捷指令”拼接 %lld 张照片的任务已中断——iPhone 锁定时 iOS 会暂停后台拼接。现在继续吗？"
           }
         }
       }
@@ -1483,52 +1483,52 @@
     },
     "Allow photo access to see your panoramas here, or open one from the Files app." : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "允许访问照片即可在此查看你的全景图，也可以从 Files App 打开一张。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "写真へのアクセスを許可するとパノラマがここに表示されます。Files App から開くこともできます。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erlaube den Fotozugriff, um deine Panoramen hier zu sehen, oder öffne eines aus der Files App."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorisez l’accès aux photos pour voir vos panoramas ici, ou ouvrez-en un depuis l’app Files."
+            "value" : "Erlaube den Fotozugriff, um deine Panoramen hier zu sehen, oder öffne eines aus Dateien."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Permite el acceso a las fotos para ver tus panoramas aquí, o abre uno desde la app Files."
+            "value" : "Permite el acceso a Fotos para ver aquí tus panorámicas, o abre una desde la app Archivos."
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "사진 접근을 허용하면 여기에서 파노라마를 볼 수 있습니다. 또는 Files 앱에서 열어 보세요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permita o acesso às fotos para ver seus panoramas aqui, ou abra um pelo app Files."
+            "value" : "Autorisez l'accès aux photos pour voir vos panoramas ici, ou ouvrez-en un depuis l'app Fichiers."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Consenti l’accesso alle foto per vedere qui i tuoi panorami, oppure aprine uno dall’app Files."
+            "value" : "Consenti l'accesso alle foto per vedere qui i tuoi panorami, oppure aprine uno dall'app File."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここにパノラマを表示するには写真へのアクセスを許可するか、ファイル App から開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진 접근을 허용하면 여기에서 파노라마를 볼 수 있습니다. 또는 파일 앱에서 열어 보세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Permita o acesso às fotos para ver seus panoramas aqui ou abra um pelo app Arquivos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "允许访问照片即可在此查看全景图，或从“文件”App 打开一张。"
           }
         }
       }
@@ -2786,7 +2786,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "圆柱"
+            "value" : "柱面"
           }
         },
         "ja" : {
@@ -2816,7 +2816,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "원통형"
+            "value" : "원통"
           }
         },
         "pt-BR" : {
@@ -3979,52 +3979,52 @@
     },
     "From Files" : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从 Files"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Files から"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aus Files"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Depuis Files"
+            "value" : "Aus Dateien"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Desde Files"
+            "value" : "Desde Archivos"
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Files에서"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Do Files"
+            "value" : "Depuis Fichiers"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Da Files"
+            "value" : "Da File"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルから"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파일에서"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Do app Arquivos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从“文件”"
           }
         }
       }
@@ -5123,52 +5123,52 @@
     },
     "No panoramas found in your photo library yet. Stitch one, or open a panorama from Files." : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "您的照片图库中还没有全景照片。拼接一张，或从 Files 打开全景照片。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "写真ライブラリにパノラマがまだありません。撮影してスティッチするか、Files からパノラマを開いてください。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In deiner Fotomediathek sind noch keine Panoramen vorhanden. Erstelle eines durch Stitching oder öffne ein Panorama aus Files."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aucun panorama dans votre photothèque pour l'instant. Assemblez-en un ou ouvrez un panorama depuis Files."
+            "value" : "Noch keine Panoramen in deiner Fotomediathek. Stitche eines oder öffne ein Panorama aus Dateien."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aún no hay panorámicas en tu fototeca. Crea una uniendo imágenes o abre una panorámica desde Files."
+            "value" : "Aún no hay panorámicas en tu fototeca. Une una o abre una panorámica desde Archivos."
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "사진 보관함에 아직 파노라마가 없습니다. 새로 스티칭하거나 Files에서 파노라마를 여세요."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ainda não há panoramas na sua fototeca. Crie um por costura ou abra um panorama pelo Files."
+            "value" : "Aucun panorama dans votre photothèque pour l'instant. Assemblez-en un, ou ouvrez un panorama depuis Fichiers."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nessun panorama nella tua libreria foto. Creane uno con l'unione o apri un panorama da Files."
+            "value" : "Nessun panorama nella tua libreria foto. Creane uno o apri un panorama da File."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写真ライブラリにパノラマがまだありません。スティッチするか、ファイルからパノラマを開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진 보관함에 파노라마가 아직 없습니다. 하나 스티치하거나 파일에서 파노라마를 여세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nenhum panorama na sua fototeca ainda. Costure um ou abra um panorama pelo app Arquivos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "照片图库中暂无全景图。拼接一张，或从“文件”打开全景图。"
           }
         }
       }
@@ -5227,52 +5227,52 @@
     },
     "Open from Files" : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从 Files 打开"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Files から開く"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aus Files öffnen"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ouvrir depuis Files"
+            "value" : "Aus Dateien öffnen"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abrir desde Files"
+            "value" : "Abrir desde Archivos"
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Files에서 열기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Abrir pelo Files"
+            "value" : "Ouvrir depuis Fichiers"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apri da Files"
+            "value" : "Apri da File"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルから開く"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파일에서 열기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abrir do app Arquivos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从“文件”打开"
           }
         }
       }
@@ -7307,52 +7307,52 @@
     },
     "Save to Files" : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "存储到“Files”"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“Files”に保存"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In „Files“ sichern"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enregistrer dans Files"
+            "value" : "In Dateien sichern"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Guardar en Files"
+            "value" : "Guardar en Archivos"
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Files에 저장"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Salvar em Files"
+            "value" : "Enregistrer dans Fichiers"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Salva su Files"
+            "value" : "Salva su File"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルに保存"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파일에 저장"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvar em Arquivos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存储到“文件”"
           }
         }
       }
@@ -7515,104 +7515,104 @@
     },
     "Saved to Files › On My iPhone › Pano Owl › Panoramas. Allow Photos access in Settings to have panoramas land in your Photos library." : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已保存到 Files › 我的 iPhone › Pano Owl › Panoramas。在「设置」中允许访问「照片」，即可将全景照片直接存入你的照片图库。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Files › この iPhone 内 › Pano Owl › Panoramas に保存しました。「設定」で写真へのアクセスを許可すると、パノラマが写真ライブラリに保存されます。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In Files › Auf meinem iPhone › Pano Owl › Panoramas gesichert. Erlaube in den Einstellungen den Zugriff auf Fotos, damit Panoramen direkt in deiner Fotomediathek landen."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enregistré dans Files › Sur mon iPhone › Pano Owl › Panoramas. Autorisez l'accès à Photos dans Réglages pour que vos panoramas arrivent directement dans votre photothèque."
+            "value" : "Gesichert in Dateien › Auf meinem iPhone › Pano Owl › Panoramas. Erlaube den Fotozugriff in den Einstellungen, damit Panoramen in deiner Fotomediathek landen."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Guardado en Files › En mi iPhone › Pano Owl › Panoramas. Permite el acceso a Fotos en Ajustes para que las panorámicas se guarden en tu fototeca."
+            "value" : "Guardada en Archivos › En mi iPhone › Pano Owl › Panoramas. Permite el acceso a Fotos en Ajustes para que las panorámicas vayan a tu fototeca."
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Files › 나의 iPhone › Pano Owl › Panoramas에 저장되었습니다. 설정에서 사진 접근을 허용하면 파노라마가 사진 보관함에 바로 저장됩니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Salvo em Files › No meu iPhone › Pano Owl › Panoramas. Permita o acesso a Fotos nos Ajustes para que os panoramas sejam salvos na sua fototeca."
+            "value" : "Enregistré dans Fichiers › Sur mon iPhone › Pano Owl › Panoramas. Autorisez l'accès à Photos dans Réglages pour que les panoramas arrivent dans votre photothèque."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Salvato in Files › Sul mio iPhone › Pano Owl › Panoramas. Consenti l'accesso a Foto in Impostazioni per salvare i panorami nella tua libreria foto."
+            "value" : "Salvato in File › Su iPhone › Pano Owl › Panoramas. Consenti l'accesso a Foto in Impostazioni per salvare i panorami nella libreria Foto."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイル › この iPhone 内 › Pano Owl › Panoramas に保存しました。パノラマを写真ライブラリに保存するには、設定で写真へのアクセスを許可してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파일 › 나의 iPhone › Pano Owl › Panoramas에 저장했습니다. 설정에서 사진 접근을 허용하면 파노라마가 사진 보관함에 저장됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvo em Arquivos › No meu iPhone › Pano Owl › Panoramas. Permita o acesso ao Fotos nos Ajustes para que os panoramas vão para a sua fototeca."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已存储到“文件”›“我的 iPhone”›Pano Owl›Panoramas。在“设置”中允许访问照片，即可让全景图存入照片图库。"
           }
         }
       }
     },
     "Saved to your Photos library — see it in Pano Owl's Library tab. A copy is in Files › On My iPhone › Pano Owl › Panoramas." : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已保存到你的照片图库 — 可在 Pano Owl 的「图库」标签中查看。副本位于 Files › 我的 iPhone › Pano Owl › Panoramas。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "写真ライブラリに保存しました — Pano Owl の「ライブラリ」タブで確認できます。コピーは Files › この iPhone 内 › Pano Owl › Panoramas にあります。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In deiner Fotomediathek gesichert — zu finden im Tab „Mediathek“ von Pano Owl. Eine Kopie liegt in Files › Auf meinem iPhone › Pano Owl › Panoramas."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enregistré dans votre photothèque — retrouvez-le dans l'onglet Bibliothèque de Pano Owl. Une copie se trouve dans Files › Sur mon iPhone › Pano Owl › Panoramas."
+            "value" : "In deiner Fotomediathek gesichert – zu sehen im Tab „Mediathek“ von Pano Owl. Eine Kopie liegt in Dateien › Auf meinem iPhone › Pano Owl › Panoramas."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Guardado en tu fototeca — puedes verlo en la pestaña Biblioteca de Pano Owl. Hay una copia en Files › En mi iPhone › Pano Owl › Panoramas."
+            "value" : "Guardada en tu fototeca: la verás en la pestaña Fototeca de Pano Owl. Hay una copia en Archivos › En mi iPhone › Pano Owl › Panoramas."
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "사진 보관함에 저장되었습니다 — Pano Owl의 라이브러리 탭에서 확인할 수 있습니다. 사본은 Files › 나의 iPhone › Pano Owl › Panoramas에 있습니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Salvo na sua fototeca — veja na aba Biblioteca do Pano Owl. Há uma cópia em Files › No meu iPhone › Pano Owl › Panoramas."
+            "value" : "Enregistré dans votre photothèque — à voir dans l'onglet Photothèque de Pano Owl. Une copie se trouve dans Fichiers › Sur mon iPhone › Pano Owl › Panoramas."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Salvato nella tua libreria foto — lo trovi nella scheda Libreria di Pano Owl. Una copia è in Files › Sul mio iPhone › Pano Owl › Panoramas."
+            "value" : "Salvato nella libreria Foto: lo trovi nel pannello Libreria di Pano Owl. Una copia è in File › Su iPhone › Pano Owl › Panoramas."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写真ライブラリに保存しました。Pano Owl のライブラリタブで確認できます。コピーはファイル › この iPhone 内 › Pano Owl › Panoramas にあります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진 보관함에 저장했습니다 — Pano Owl의 라이브러리 탭에서 확인하세요. 사본은 파일 › 나의 iPhone › Pano Owl › Panoramas에 있습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvo na sua fototeca — veja na aba Biblioteca do Pano Owl. Há uma cópia em Arquivos › No meu iPhone › Pano Owl › Panoramas."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已存储到照片图库——可在 Pano Owl 的“图库”标签页中查看。副本位于“文件”›“我的 iPhone”›Pano Owl›Panoramas。"
           }
         }
       }
@@ -8289,6 +8289,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sfocato: inquadra di nuovo questo punto"
+          }
+        }
+      }
+    },
+    "Spherical" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sphärisch"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esférica"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sphérique"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sferica"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "球面"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "구면"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esférica"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "球面"
           }
         }
       }
@@ -9075,52 +9127,52 @@
     },
     "Stitches two or more overlapping photos into a panorama — entirely in the background, with a system progress indicator. The finished panorama lands in your Photos library and Files; run it from inside Pano Owl with a small set to get the file returned directly." : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将两张或多张有重叠的照片拼接成全景图 — 全程在后台完成，并显示系统进度指示器。完成的全景图会保存到你的“照片”图库和 Files 中；在 Pano Owl 内以少量照片运行时，可直接返回文件。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重なり合う2枚以上の写真をパノラマに合成します。すべてバックグラウンドで実行され、システムの進行状況インジケータが表示されます。完成したパノラマは写真ライブラリと Files に保存されます。Pano Owl 内から少数の写真で実行すると、ファイルが直接返されます。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fügt zwei oder mehr überlappende Fotos zu einem Panorama zusammen – vollständig im Hintergrund, mit systemeigener Fortschrittsanzeige. Das fertige Panorama landet in deiner Fotos-Mediathek und in Files; führe es in Pano Owl mit wenigen Fotos aus, um die Datei direkt zurückzuerhalten."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Assemble deux photos qui se chevauchent ou plus en un panorama — entièrement en arrière-plan, avec un indicateur de progression système. Le panorama terminé arrive dans votre photothèque et dans Files ; lancez-le depuis Pano Owl avec un petit lot pour récupérer directement le fichier."
+            "value" : "Fügt zwei oder mehr überlappende Fotos zu einem Panorama zusammen – komplett im Hintergrund, mit System-Fortschrittsanzeige. Das fertige Panorama landet in deiner Fotomediathek und in Dateien; starte es mit wenigen Fotos direkt in Pano Owl, um die Datei direkt zurückzubekommen."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Une dos o más fotos superpuestas en una panorámica: todo en segundo plano y con un indicador de progreso del sistema. La panorámica terminada se guarda en tu fototeca y en Files; ejecútala desde Pano Owl con un grupo pequeño para obtener el archivo directamente."
+            "value" : "Une dos o más fotos superpuestas en una panorámica, del todo en segundo plano y con indicador de progreso del sistema. La panorámica final va a tu fototeca y a Archivos; ejecútalo desde Pano Owl con pocas fotos para recibir el archivo directamente."
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "겹치는 사진 두 장 이상을 파노라마로 이어붙입니다. 모든 작업은 백그라운드에서 진행되며 시스템 진행률 표시기가 나타납니다. 완성된 파노라마는 사진 보관함과 Files에 저장됩니다. Pano Owl 안에서 적은 수의 사진으로 실행하면 파일을 바로 받을 수 있습니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Costura duas ou mais fotos sobrepostas em uma panorâmica — tudo em segundo plano, com indicador de progresso do sistema. A panorâmica finalizada vai para a sua fototeca e para o Files; execute a partir do Pano Owl com poucas fotos para receber o arquivo diretamente."
+            "value" : "Assemble deux photos ou plus qui se chevauchent en un panorama — entièrement en arrière-plan, avec un indicateur de progression système. Le panorama terminé arrive dans votre photothèque et dans Fichiers ; lancez-le depuis Pano Owl avec peu de photos pour récupérer le fichier directement."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Unisce due o più foto sovrapposte in una panoramica: tutto in background, con l'indicatore di avanzamento di sistema. La panoramica finita finisce nella tua libreria Foto e in Files; avviala da Pano Owl con un piccolo gruppo per ottenere il file direttamente."
+            "value" : "Unisce due o più foto sovrapposte in un panorama, interamente in background e con indicatore di avanzamento di sistema. Il panorama finito arriva nella libreria Foto e in File; eseguilo dentro Pano Owl con poche foto per ricevere il file direttamente."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重なり合う 2 枚以上の写真をパノラマにスティッチします。処理はすべてバックグラウンドで行われ、システムの進行状況インジケータが表示されます。完成したパノラマは写真ライブラリとファイルに保存されます。Pano Owl 内から少ない枚数で実行すると、ファイルが直接返されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "겹치는 사진 두 장 이상을 파노라마로 스티치합니다 — 전 과정이 백그라운드에서 진행되며 시스템 진행률이 표시됩니다. 완성된 파노라마는 사진 보관함과 파일에 저장됩니다. Pano Owl 안에서 적은 수의 사진으로 실행하면 파일을 바로 돌려받습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Costura duas ou mais fotos sobrepostas em um panorama — totalmente em segundo plano, com indicador de progresso do sistema. O panorama final vai para a sua fototeca e o Arquivos; execute dentro do Pano Owl com poucas fotos para receber o arquivo diretamente."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将两张或更多重叠的照片拼接成全景图——全程在后台进行，并显示系统进度指示器。完成的全景图会存入照片图库和“文件”；在 Pano Owl 内使用少量照片运行，可直接返回文件。"
           }
         }
       }
@@ -9283,52 +9335,52 @@
     },
     "Stitching %lld photos from Shortcuts — the finished panorama lands in your Photos library and Files." : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在从 Shortcuts 拼接 %lld 张照片 — 完成的全景图会保存到你的“照片”图库和 Files 中。"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shortcuts から %lld 枚の写真を合成中 — 完成したパノラマは写真ライブラリと Files に保存されます。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld Fotos aus Shortcuts werden zusammengefügt – das fertige Panorama landet in deiner Fotos-Mediathek und in Files."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Assemblage de %lld photos depuis Shortcuts — le panorama terminé arrive dans votre photothèque et dans Files."
+            "value" : "%lld Fotos aus der App „Kurzbefehle“ werden zusammengefügt – das fertige Panorama landet in deiner Fotomediathek und in Dateien."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Uniendo %lld fotos desde Shortcuts: la panorámica terminada se guarda en tu fototeca y en Files."
+            "value" : "Uniendo %lld fotos desde Atajos: la panorámica final irá a tu fototeca y a Archivos."
           }
         },
-        "ko" : {
+        "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shortcuts에서 사진 %lld장을 이어붙이는 중입니다. 완성된 파노라마는 사진 보관함과 Files에 저장됩니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Costurando %lld fotos do Shortcuts — a panorâmica finalizada vai para a sua fototeca e para o Files."
+            "value" : "Assemblage de %lld photos depuis Raccourcis — le panorama terminé arrive dans votre photothèque et dans Fichiers."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Unione di %lld foto da Shortcuts: la panoramica finita finisce nella tua libreria Foto e in Files."
+            "value" : "Cucitura di %lld foto da Comandi rapidi: il panorama finito arriva nella libreria Foto e in File."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ショートカットから %lld 枚の写真をスティッチ中です。完成したパノラマは写真ライブラリとファイルに保存されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "단축어에서 사진 %lld장을 스티치하는 중 — 완성된 파노라마는 사진 보관함과 파일에 저장됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Costurando %lld fotos pelo Atalhos — o panorama final vai para a sua fototeca e o Arquivos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在通过“快捷指令”拼接 %lld 张照片——完成的全景图会存入照片图库和“文件”。"
           }
         }
       }
