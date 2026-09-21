@@ -1,7 +1,7 @@
 import Testing
 import Foundation
 import PanoCore
-@testable import PanoOwl
+@testable import Pano_Owl
 
 /// The save gate: which stitches interrupt the user, and what they're told.
 ///

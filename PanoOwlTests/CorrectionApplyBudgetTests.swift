@@ -4,7 +4,7 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 import PanoCore
-@testable import PanoOwl
+@testable import Pano_Owl
 
 /// Regression cover for the **Apply crash**, and for the fix that replaced its
 /// stop-gap.

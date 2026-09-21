@@ -55,6 +55,13 @@ targets:
   PanoOwl:
     type: application
     platform: iOS
+    # The simulator suite (PanoOwlTests) has to hang off this scheme, or
+    # `xcodebuild test -scheme PanoOwl` refuses with "not currently configured
+    # for the test action". Xcode Cloud's workflow only archives, so this
+    # changes nothing there.
+    scheme:
+      testTargets:
+        - PanoOwlTests
     sources:
       - path: PanoOwl/Sources
       - path: PanoOwl/Resources/Assets.xcassets
@@ -167,3 +174,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPanoTests
         GENERATE_INFOPLIST_FILE: YES
+        # Spelled out because xcodegen derives the host from the TARGET name
+        # ("PanoOwl.app"), and since 2.5.2 the product is "Pano Owl.app" — the
+        # derived path pointed at an app that no longer exists.
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pano Owl.app/Pano Owl"
+        BUNDLE_LOADER: "$(TEST_HOST)"

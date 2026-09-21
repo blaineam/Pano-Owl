@@ -40,23 +40,31 @@ enum StitchQualityGate {
 enum StitchQualityCopy {
 
     // MARK: - Overall verdict
+    //
+    // Every string here goes through `String(localized:)`. This screen appears at
+    // exactly the moment a stitch has gone wrong, and it was English-only in every
+    // language — a Chinese user with a ghosted scan was told what went wrong in a
+    // language they had not chosen. Sentences are kept WHOLE on purpose: splicing
+    // fragments ("so \(missing) in the picture", "a \(shapeName)") bakes English
+    // grammar into the code, and agreement, articles and word order then come out
+    // wrong in every language that inflects.
 
     static func title(for grade: StitchQuality.Grade) -> String {
         switch grade {
-        case .excellent, .good: return "Panorama looks good"
-        case .fair:             return "This panorama came out rough"
-        case .poor:            return "This panorama didn’t come out"
+        case .excellent, .good: return String(localized: "Panorama looks good")
+        case .fair:             return String(localized: "This panorama came out rough")
+        case .poor:             return String(localized: "This panorama didn’t come out")
         }
     }
 
     static func summary(for grade: StitchQuality.Grade) -> String {
         switch grade {
         case .excellent, .good:
-            return "Nothing to flag."
+            return String(localized: "Nothing to flag.")
         case .fair:
-            return "It’s usable, but there are visible problems. Here’s what Pano Owl found — keep it anyway, or try again."
+            return String(localized: "It’s usable, but there are visible problems. Here’s what Pano Owl found — keep it anyway, or try again.")
         case .poor:
-            return "Pano Owl couldn’t put these shots together properly. Here’s what went wrong — you can still keep it, but re-shooting will look far better."
+            return String(localized: "Pano Owl couldn’t put these shots together properly. Here’s what went wrong — you can still keep it, but re-shooting will look far better.")
         }
     }
 
@@ -67,8 +75,9 @@ enum StitchQualityCopy {
     }
 
     /// Shown when quality could not be measured. Not a warning — an absence of one.
-    static let unknownQualityNote =
-        "Pano Owl couldn’t measure this one’s quality — give it a look before you save."
+    static var unknownQualityNote: String {
+        String(localized: "Pano Owl couldn’t measure this one’s quality — give it a look before you save.")
+    }
 
     // MARK: - Per-warning copy
 
@@ -76,19 +85,25 @@ enum StitchQualityCopy {
     static func headline(for warning: StitchQuality.Warning) -> String {
         switch warning {
         case .framesDropped(let dropped, _):
-            return dropped == 1 ? "One shot was left out" : "\(dropped) shots were left out"
+            return dropped == 1
+                ? String(localized: "One shot was left out")
+                : String(localized: "\(dropped) shots were left out")
         case .projectionFellBack(_, let actual):
-            return "It came out as a \(shapeName(actual)) instead"
+            switch actual {
+            case .planar:      return String(localized: "It came out as a flat mosaic instead")
+            case .cylindrical: return String(localized: "It came out as a wide panorama instead")
+            case .spherical:   return String(localized: "It came out as a 360° panorama instead")
+            }
         case .misalignment:
-            return "The shots don’t line up at the joins"
+            return String(localized: "The shots don’t line up at the joins")
         case .ghosting:
-            return "Something moved between shots"
+            return String(localized: "Something moved between shots")
         case .lowAgreement:
-            return "Two shots don’t match where they overlap"
+            return String(localized: "Two shots don’t match where they overlap")
         case .exposureStep:
-            return "Brightness jumps across a join"
+            return String(localized: "Brightness jumps across a join")
         case .coverageGap:
-            return "Part of the panorama is empty"
+            return String(localized: "Part of the panorama is empty")
         }
     }
 
@@ -96,27 +111,45 @@ enum StitchQualityCopy {
     static func detail(for warning: StitchQuality.Warning) -> String {
         switch warning {
         case .framesDropped(let dropped, let supplied):
-            let missing = dropped == 1 ? "it isn’t" : "they aren’t"
-            return "\(dropped) of your \(supplied) shots couldn’t be fitted to the rest, so \(missing) in the picture. "
-                + "That’s usually too little overlap — aim for about a third of each shot to repeat in the next one."
+            return dropped == 1
+                ? String(localized: "1 of your \(supplied) shots couldn’t be fitted to the rest, so it isn’t in the picture. That’s usually too little overlap — aim for about a third of each shot to repeat in the next one.")
+                : String(localized: "\(dropped) of your \(supplied) shots couldn’t be fitted to the rest, so they aren’t in the picture. That’s usually too little overlap — aim for about a third of each shot to repeat in the next one.")
         case .projectionFellBack(let requested, let actual):
-            return "The \(shapeName(requested)) you asked for couldn’t be built from these shots, so Pano Owl made a \(shapeName(actual)) instead. "
-                + "Straight lines and proportions won’t match what you framed."
+            // One whole sentence per (asked for, delivered) pair — six of them — so
+            // each language can decline "360° panorama" and "flat mosaic" as its own
+            // grammar needs, rather than slotting a shape name into a fixed frame.
+            let tail = String(localized: "Straight lines and proportions won’t match what you framed.")
+            let lead: String
+            switch (requested, actual) {
+            case (.spherical, .planar):
+                lead = String(localized: "The 360° panorama you asked for couldn’t be built from these shots, so Pano Owl made a flat mosaic instead.")
+            case (.spherical, .cylindrical):
+                lead = String(localized: "The 360° panorama you asked for couldn’t be built from these shots, so Pano Owl made a wide panorama instead.")
+            case (.cylindrical, .planar):
+                lead = String(localized: "The wide panorama you asked for couldn’t be built from these shots, so Pano Owl made a flat mosaic instead.")
+            case (.cylindrical, .spherical):
+                lead = String(localized: "The wide panorama you asked for couldn’t be built from these shots, so Pano Owl made a 360° panorama instead.")
+            case (.planar, .cylindrical):
+                lead = String(localized: "The flat mosaic you asked for couldn’t be built from these shots, so Pano Owl made a wide panorama instead.")
+            case (.planar, .spherical):
+                lead = String(localized: "The flat mosaic you asked for couldn’t be built from these shots, so Pano Owl made a 360° panorama instead.")
+            case (.planar, .planar), (.cylindrical, .cylindrical), (.spherical, .spherical):
+                // Not a fallback at all; never raised, but the switch stays total.
+                lead = String(localized: "These shots couldn’t be built into the shape you chose.")
+            }
+            // Through the catalog's "%@ %@" so languages that join sentences without
+            // a space (zh, ja) can say so.
+            return String(localized: "\(lead) \(tail)")
         case .misalignment:
-            return "Where two shots join, the picture is offset — look for doubled or broken lines along the seams. "
-                + "Pivoting the phone on one spot, instead of walking as you shoot, is the usual fix."
+            return String(localized: "Where two shots join, the picture is offset — look for doubled or broken lines along the seams. Pivoting the phone on one spot, instead of walking as you shoot, is the usual fix.")
         case .ghosting:
-            return "People, cars or branches that moved between shots appear twice, or half-erased, in the overlaps. "
-                + "Turning on “Reduce ghosting” and stitching again normally clears it up."
+            return String(localized: "People, cars or branches that moved between shots appear twice, or half-erased, in the overlaps. Turning on “Reduce ghosting” and stitching again normally clears it up.")
         case .lowAgreement:
-            return "One pair of overlapping shots doesn’t agree — the overlap may be too small, too blurry, or the scene changed between them. "
-                + "Re-shoot that part more slowly, with more overlap."
+            return String(localized: "One pair of overlapping shots doesn’t agree — the overlap may be too small, too blurry, or the scene changed between them. Re-shoot that part more slowly, with more overlap.")
         case .exposureStep:
-            return "The panorama gets noticeably lighter or darker as you pan across a join. "
-                + "Leaving “Lock focus & exposure” on before you start keeps every shot matched."
+            return String(localized: "The panorama gets noticeably lighter or darker as you pan across a join. Leaving “Lock focus & exposure” on before you start keeps every shot matched.")
         case .coverageGap:
-            return "There are blank areas where nothing was photographed. "
-                + "Fill them in by aiming at the remaining guide dots, or crop them away in Adjust."
+            return String(localized: "There are blank areas where nothing was photographed. Fill them in by aiming at the remaining guide dots, or crop them away in Adjust.")
         }
     }
 
@@ -135,7 +168,8 @@ enum StitchQualityCopy {
 
     /// Combined string for VoiceOver — the icon carries no meaning of its own.
     static func accessibilityLabel(for warning: StitchQuality.Warning) -> String {
-        "\(headline(for: warning)). \(detail(for: warning))"
+        // Through the catalog's "%@. %@" so the joining stop is the language's own (。 in zh/ja).
+        String(localized: "\(headline(for: warning)). \(detail(for: warning))")
     }
 
     /// True when the warning is "some frames were dropped", which the user can act on
@@ -145,16 +179,5 @@ enum StitchQualityCopy {
             if case .framesDropped(let dropped, _) = w, dropped > 0 { return dropped }
         }
         return nil
-    }
-
-    // MARK: - Helpers
-
-    /// Projections named the way a person would describe the picture, not the maths.
-    private static func shapeName(_ projection: PanoProjection) -> String {
-        switch projection {
-        case .planar:      return "flat mosaic"
-        case .cylindrical: return "wide panorama"
-        case .spherical:   return "360° panorama"
-        }
     }
 }

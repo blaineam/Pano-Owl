@@ -53,6 +53,58 @@
         }
       }
     },
+    "%@ %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@%2$@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@%2$@"
+          }
+        }
+      }
+    },
     "%@. %@" : {
       "localizations" : {
         "en" : {
@@ -64,13 +116,13 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. %2$@"
+            "value" : "%1$@。%2$@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@. %2$@"
+            "value" : "%1$@。%2$@"
           }
         },
         "de" : {
@@ -159,6 +211,110 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld"
+          }
+        }
+      }
+    },
+    "%lld of your %lld shots couldn’t be fitted to the rest, so they aren’t in the picture. That’s usually too little overlap — aim for about a third of each shot to repeat in the next one." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld von deinen %lld Aufnahmen ließen sich nicht einpassen und fehlen im Bild. Meist liegt das an zu wenig Überlappung – etwa ein Drittel jeder Aufnahme sollte sich in der nächsten wiederholen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld de tus %lld tomas no encajaban con las demás, así que no aparecen en la imagen. Suele deberse a poco solapamiento: procura que un tercio de cada toma se repita en la siguiente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld de vos %lld prises n’ont pas pu être raccordées aux autres et n’apparaissent donc pas. C’est généralement un manque de recouvrement : visez environ un tiers de chaque prise répété sur la suivante."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld dei tuoi %lld scatti non si sono allineati agli altri e non compaiono nell’immagine. Di solito è colpa di una sovrapposizione insufficiente: fai in modo che circa un terzo di ogni scatto si ripeta nel successivo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld枚中%lld枚が他の写真とつながらず、パノラマに含まれていません。多くは重なりが足りないためです。次の写真に各写真の約3分の1が重なるように撮影してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "촬영한 %2$lld장 중 %1$lld장이 나머지와 맞물리지 않아 결과물에서 빠졌습니다. 대개 겹치는 부분이 부족해서입니다. 각 사진의 3분의 1 정도가 다음 사진에 반복되도록 찍어 보세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld das suas %lld fotos não puderam ser encaixadas nas demais e ficaram de fora. Isso costuma ser pouca sobreposição — faça com que cerca de um terço de cada foto se repita na seguinte."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的 %lld 张照片（共 %lld 张）无法与其余照片拼合，因此未出现在画面中。这通常是重叠太少——每张照片约三分之一的内容应在下一张中重复出现。"
+          }
+        }
+      }
+    },
+    "%lld shots were left out" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld Aufnahmen wurden ausgelassen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se descartaron %lld tomas"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld prises ont été écartées"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld scatti esclusi"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld枚が除外されました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld장이 제외됨"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld fotos ficaram de fora"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有 %lld 张照片被舍弃"
           }
         }
       }
@@ -645,6 +801,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1"
+          }
+        }
+      }
+    },
+    "1 of your %lld shots couldn’t be fitted to the rest, so it isn’t in the picture. That’s usually too little overlap — aim for about a third of each shot to repeat in the next one." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 von deinen %lld Aufnahmen ließ sich nicht einpassen und fehlt im Bild. Meist liegt das an zu wenig Überlappung – etwa ein Drittel jeder Aufnahme sollte sich in der nächsten wiederholen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 de tus %lld tomas no encajaba con las demás, así que no aparece en la imagen. Suele deberse a poco solapamiento: procura que un tercio de cada toma se repita en la siguiente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 de vos %lld prises n’a pas pu être raccordée aux autres et n’apparaît donc pas. C’est généralement un manque de recouvrement : visez environ un tiers de chaque prise répété sur la suivante."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 dei tuoi %lld scatti non si è allineato agli altri e non compare nell’immagine. Di solito è colpa di una sovrapposizione insufficiente: fai in modo che circa un terzo di ogni scatto si ripeta nel successivo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld枚中1枚が他の写真とつながらず、パノラマに含まれていません。多くは重なりが足りないためです。次の写真に各写真の約3分の1が重なるように撮影してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "촬영한 %lld장 중 1장이 나머지와 맞물리지 않아 결과물에서 빠졌습니다. 대개 겹치는 부분이 부족해서입니다. 각 사진의 3분의 1 정도가 다음 사진에 반복되도록 찍어 보세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 das suas %lld fotos não pôde ser encaixada nas demais e ficou de fora. Isso costuma ser pouca sobreposição — faça com que cerca de um terço de cada foto se repita na seguinte."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你的 %lld 张照片中有 1 张无法与其余照片拼合，因此未出现在画面中。这通常是重叠太少——每张照片约三分之一的内容应在下一张中重复出现。"
           }
         }
       }
@@ -2205,6 +2413,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sfocato — riscatta questo punto"
+          }
+        }
+      }
+    },
+    "Brightness jumps across a join" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Helligkeitssprung an einer Naht"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saltos de brillo en una unión"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saut de luminosité à un raccord"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sbalzi di luminosità su una giunzione"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "継ぎ目で明るさが急に変わる"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이음새에서 밝기가 갑자기 바뀜"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salto de brilho em uma emenda"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接缝处亮度突变"
           }
         }
       }
@@ -4601,6 +4861,214 @@
         }
       }
     },
+    "It came out as a 360° panorama instead" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daraus wurde ein 360°-Panorama"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ha salido como panorama de 360° en su lugar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le résultat est un panorama à 360°"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "È venuto invece un panorama a 360°"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代わりに360°パノラマになりました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대신 360° 파노라마로 만들어졌습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saiu como panorama de 360° em vez disso"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结果生成了 360° 全景图"
+          }
+        }
+      }
+    },
+    "It came out as a flat mosaic instead" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daraus wurde ein flaches Mosaik"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ha salido como mosaico plano en su lugar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le résultat est une mosaïque plane"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "È venuto invece un mosaico piatto"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代わりに平面モザイクになりました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대신 평면 모자이크로 만들어졌습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saiu como mosaico plano em vez disso"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结果生成了平面拼图"
+          }
+        }
+      }
+    },
+    "It came out as a wide panorama instead" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Daraus wurde ein weites Panorama"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ha salido como panorama ancho en su lugar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le résultat est un panorama large"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "È venuto invece un panorama ampio"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "代わりにワイドパノラマになりました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "대신 와이드 파노라마로 만들어졌습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saiu como panorama amplo em vez disso"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "结果生成了宽幅全景图"
+          }
+        }
+      }
+    },
+    "It’s usable, but there are visible problems. Here’s what Pano Owl found — keep it anyway, or try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Brauchbar, aber mit sichtbaren Problemen. Das hat Pano Owl gefunden – behalte es oder versuch es noch mal."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es utilizable, pero tiene fallos visibles. Esto es lo que ha detectado Pano Owl: consérvalo igualmente o inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisable, mais avec des défauts visibles. Voici ce que Pano Owl a relevé : conservez-le tel quel ou recommencez."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "È utilizzabile, ma ci sono problemi visibili. Ecco cosa ha rilevato Pano Owl: tienilo così o riprova."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用できますが、目立つ問題があります。Pano Owlが見つけた内容です。このまま保存するか、撮り直してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "쓸 만하지만 눈에 띄는 문제가 있습니다. Pano Owl이 찾아낸 내용입니다. 그대로 두거나 다시 찍어 보세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dá para usar, mas há problemas visíveis. Veja o que o Pano Owl encontrou — salve assim mesmo ou tente de novo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可以使用，但有明显问题。以下是 Pano Owl 发现的情况——你可以保留，也可以重试。"
+          }
+        }
+      }
+    },
     "Keep It Anyway" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5173,6 +5641,58 @@
         }
       }
     },
+    "Nothing to flag." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nichts zu beanstanden."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada que señalar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rien à signaler."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessun problema da segnalare."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "問題はありません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "알릴 문제가 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nada a sinalizar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有需要提示的问题。"
+          }
+        }
+      }
+    },
     "OK" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5221,6 +5741,110 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
+          }
+        }
+      }
+    },
+    "One pair of overlapping shots doesn’t agree — the overlap may be too small, too blurry, or the scene changed between them. Re-shoot that part more slowly, with more overlap." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Paar überlappender Aufnahmen passt nicht zusammen – die Überlappung ist zu klein oder zu unscharf, oder die Szene hat sich verändert. Nimm diesen Teil langsamer und mit mehr Überlappung neu auf."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un par de tomas solapadas no coinciden: puede que el solapamiento sea muy pequeño, esté borroso o la escena cambiara entre ambas. Repite esa parte más despacio y con más solapamiento."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deux prises qui se recouvrent ne concordent pas : recouvrement trop faible, trop flou, ou scène modifiée entre les deux. Refaites cette partie plus lentement, avec plus de recouvrement."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una coppia di scatti sovrapposti non coincide: la sovrapposizione è troppo piccola o sfocata, oppure la scena è cambiata. Rifai quella parte più lentamente, con più sovrapposizione."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重なり合う2枚が一致しません。重なりが小さすぎる、ぼやけている、または撮影の間に風景が変わった可能性があります。その部分をもっとゆっくり、重なりを多くして撮り直してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "겹치는 사진 한 쌍이 서로 맞지 않습니다. 겹친 부분이 너무 좁거나 흐리거나, 그 사이에 장면이 바뀌었을 수 있습니다. 그 부분을 더 천천히, 더 많이 겹쳐 다시 찍어 보세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um par de fotos sobrepostas não combina — a sobreposição pode ser pequena demais, borrada demais, ou a cena mudou entre elas. Refaça essa parte mais devagar e com mais sobreposição."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一对重叠照片无法对齐——重叠可能太少、太模糊，或两张之间场景发生了变化。请放慢速度、加大重叠，重拍这一部分。"
+          }
+        }
+      }
+    },
+    "One shot was left out" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine Aufnahme wurde ausgelassen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se descartó una toma"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une prise a été écartée"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uno scatto escluso"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1枚が除外されました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1장이 제외됨"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uma foto ficou de fora"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有 1 张照片被舍弃"
           }
         }
       }
@@ -5433,6 +6057,110 @@
         }
       }
     },
+    "Pano Owl couldn’t measure this one’s quality — give it a look before you save." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl konnte die Qualität hier nicht messen – sieh es dir vor dem Sichern an."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl no ha podido medir la calidad de este: revísalo antes de guardar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl n’a pas pu évaluer la qualité de ce panorama : vérifiez-le avant d’enregistrer."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl non è riuscito a misurarne la qualità: dagli un’occhiata prima di salvare."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owlはこのパノラマの品質を測定できませんでした。保存する前に確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl이 이 파노라마의 품질을 측정하지 못했습니다. 저장하기 전에 확인해 보세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Pano Owl não conseguiu medir a qualidade deste — confira antes de salvar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl 无法评估这张的质量——保存前请先查看。"
+          }
+        }
+      }
+    },
+    "Pano Owl couldn’t put these shots together properly. Here’s what went wrong — you can still keep it, but re-shooting will look far better." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl konnte diese Aufnahmen nicht sauber zusammensetzen. Das ist schiefgelaufen – du kannst es behalten, aber neu aufgenommen sieht es deutlich besser aus."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl no ha podido unir bien estas tomas. Esto es lo que ha fallado: puedes conservarlo, pero repetirlo quedará mucho mejor."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl n’a pas réussi à assembler correctement ces prises. Voici ce qui a échoué : vous pouvez le conserver, mais une nouvelle prise sera bien meilleure."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl non è riuscito a unire bene questi scatti. Ecco cosa non ha funzionato: puoi tenerlo comunque, ma rifare gli scatti darà un risultato molto migliore."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owlはこれらの写真をうまくつなげられませんでした。原因は次のとおりです。このまま保存もできますが、撮り直すとはるかにきれいになります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl이 이 사진들을 제대로 이어 붙이지 못했습니다. 문제는 다음과 같습니다. 그대로 둘 수도 있지만 다시 찍으면 훨씬 좋아집니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Pano Owl não conseguiu juntar direito essas fotos. Veja o que deu errado — dá para salvar assim mesmo, mas refazer as fotos fica bem melhor."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pano Owl 无法正确拼合这些照片。以下是出错的原因——你仍可保留，但重拍效果会好得多。"
+          }
+        }
+      }
+    },
     "Panorama" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5481,6 +6209,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Panorama"
+          }
+        }
+      }
+    },
+    "Panorama looks good" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Panorama sieht gut aus"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El panorama tiene buena pinta"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le panorama est réussi"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il panorama è venuto bene"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パノラマは良好です"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파노라마가 잘 나왔습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O panorama ficou bom"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全景图效果良好"
           }
         }
       }
@@ -5585,6 +6365,110 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Panorama unito."
+          }
+        }
+      }
+    },
+    "Part of the panorama is empty" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Teil des Panoramas ist leer"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parte del panorama está vacía"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une partie du panorama est vide"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parte del panorama è vuota"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "パノラマの一部が空白です"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파노라마 일부가 비어 있음"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parte do panorama está vazia"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全景图有部分区域空白"
+          }
+        }
+      }
+    },
+    "People, cars or branches that moved between shots appear twice, or half-erased, in the overlaps. Turning on “Reduce ghosting” and stitching again normally clears it up." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Personen, Autos oder Zweige, die sich zwischen den Aufnahmen bewegt haben, erscheinen in den Überlappungen doppelt oder halb gelöscht. „Geisterbilder reduzieren“ einschalten und neu zusammensetzen behebt das meist."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las personas, coches o ramas que se movieron entre tomas salen duplicados o medio borrados en los solapamientos. Activar «Reducir fantasmas» y unir de nuevo suele resolverlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les personnes, voitures ou branches qui ont bougé entre les prises apparaissent en double ou à moitié effacées dans les recouvrements. Activez « Réduire les fantômes » et relancez l’assemblage : cela suffit en général."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Persone, auto o rami che si sono mossi tra uno scatto e l’altro compaiono due volte, o a metà, nelle sovrapposizioni. Di solito basta attivare “Riduci effetto fantasma” e rifare l’unione."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撮影中に動いた人物・車・枝が、重なり部分で二重になったり途切れたりしています。「ゴーストを軽減」をオンにして合成し直すと、通常は解消します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진 사이에 움직인 사람, 자동차, 나뭇가지가 겹친 부분에서 두 번 나타나거나 반쯤 지워져 보입니다. ‘고스팅 줄이기’를 켜고 다시 이어 붙이면 대개 해결됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pessoas, carros ou galhos que se moveram entre as fotos aparecem duplicados, ou meio apagados, nas sobreposições. Ativar “Reduzir fantasmas” e unir de novo costuma resolver."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在照片之间移动的人、车或树枝会在重叠处出现两次或残缺。开启“减少重影”后重新拼接通常可以解决。"
           }
         }
       }
@@ -8293,6 +9177,58 @@
         }
       }
     },
+    "Something moved between shots" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwischen den Aufnahmen hat sich etwas bewegt"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algo se movió entre tomas"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quelque chose a bougé entre les prises"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Qualcosa si è mosso tra gli scatti"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撮影中に何かが動きました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사진 사이에 무언가 움직임"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Algo se moveu entre as fotos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拍摄期间有物体移动"
+          }
+        }
+      }
+    },
     "Spherical" : {
       "localizations" : {
         "de" : {
@@ -9593,6 +10529,266 @@
         }
       }
     },
+    "Straight lines and proportions won’t match what you framed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gerade Linien und Proportionen entsprechen nicht deinem Bildausschnitt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las líneas rectas y las proporciones no coincidirán con lo que encuadraste."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les lignes droites et les proportions ne correspondront pas à votre cadrage."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le linee rette e le proporzioni non corrisponderanno all'inquadratura."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直線や比率が撮影時の構図と一致しません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "직선과 비율이 촬영한 구도와 다르게 보입니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linhas retas e proporções não corresponderão ao que você enquadrou."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直线和比例将与取景时不一致。"
+          }
+        }
+      }
+    },
+    "The 360° panorama you asked for couldn’t be built from these shots, so Pano Owl made a flat mosaic instead." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das gewünschte 360°-Panorama ließ sich aus diesen Aufnahmen nicht erstellen – Pano Owl hat stattdessen ein flaches Mosaik erstellt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo crear la panorámica de 360° que pediste con estas fotos, así que Pano Owl hizo un mosaico plano."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer le panorama 360° demandé à partir de ces photos ; Pano Owl a créé une mosaïque plate à la place."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il panorama a 360° richiesto non è realizzabile con questi scatti, quindi Pano Owl ha creato un mosaico piano."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指定された360°パノラマはこれらの写真から作成できなかったため、Pano Owlは代わりに平面モザイクを作成しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요청한 360° 파노라마를 이 사진들로 만들 수 없어 Pano Owl이 평면 모자이크로 대신 만들었습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O panorama 360° que você pediu não pôde ser criado com estas fotos, então o Pano Owl fez um mosaico plano."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些照片无法拼成你选择的 360° 全景，Pano Owl 改为生成了平面拼图。"
+          }
+        }
+      }
+    },
+    "The 360° panorama you asked for couldn’t be built from these shots, so Pano Owl made a wide panorama instead." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das gewünschte 360°-Panorama ließ sich aus diesen Aufnahmen nicht erstellen – Pano Owl hat stattdessen ein Breitbild-Panorama erstellt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo crear la panorámica de 360° que pediste con estas fotos, así que Pano Owl hizo una panorámica amplia."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer le panorama 360° demandé à partir de ces photos ; Pano Owl a créé un panorama large à la place."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il panorama a 360° richiesto non è realizzabile con questi scatti, quindi Pano Owl ha creato un panorama ampio."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指定された360°パノラマはこれらの写真から作成できなかったため、Pano Owlは代わりにワイドパノラマを作成しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요청한 360° 파노라마를 이 사진들로 만들 수 없어 Pano Owl이 와이드 파노라마로 대신 만들었습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O panorama 360° que você pediu não pôde ser criado com estas fotos, então o Pano Owl fez um panorama amplo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些照片无法拼成你选择的 360° 全景，Pano Owl 改为生成了宽幅全景。"
+          }
+        }
+      }
+    },
+    "The flat mosaic you asked for couldn’t be built from these shots, so Pano Owl made a 360° panorama instead." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das gewünschte flache Mosaik ließ sich aus diesen Aufnahmen nicht erstellen – Pano Owl hat stattdessen ein 360°-Panorama erstellt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo crear el mosaico plano que pediste con estas fotos, así que Pano Owl hizo una panorámica de 360°."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer la mosaïque plate demandée à partir de ces photos ; Pano Owl a créé un panorama 360° à la place."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il mosaico piano richiesto non è realizzabile con questi scatti, quindi Pano Owl ha creato un panorama a 360°."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指定された平面モザイクはこれらの写真から作成できなかったため、Pano Owlは代わりに360°パノラマを作成しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요청한 평면 모자이크를 이 사진들로 만들 수 없어 Pano Owl이 360° 파노라마로 대신 만들었습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O mosaico plano que você pediu não pôde ser criado com estas fotos, então o Pano Owl fez um panorama 360°."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些照片无法拼成你选择的平面拼图，Pano Owl 改为生成了 360° 全景。"
+          }
+        }
+      }
+    },
+    "The flat mosaic you asked for couldn’t be built from these shots, so Pano Owl made a wide panorama instead." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das gewünschte flache Mosaik ließ sich aus diesen Aufnahmen nicht erstellen – Pano Owl hat stattdessen ein Breitbild-Panorama erstellt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo crear el mosaico plano que pediste con estas fotos, así que Pano Owl hizo una panorámica amplia."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer la mosaïque plate demandée à partir de ces photos ; Pano Owl a créé un panorama large à la place."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il mosaico piano richiesto non è realizzabile con questi scatti, quindi Pano Owl ha creato un panorama ampio."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指定された平面モザイクはこれらの写真から作成できなかったため、Pano Owlは代わりにワイドパノラマを作成しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요청한 평면 모자이크를 이 사진들로 만들 수 없어 Pano Owl이 와이드 파노라마로 대신 만들었습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O mosaico plano que você pediu não pôde ser criado com estas fotos, então o Pano Owl fez um panorama amplo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些照片无法拼成你选择的平面拼图，Pano Owl 改为生成了宽幅全景。"
+          }
+        }
+      }
+    },
     "The hybrid stitching core is linked and ready." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9693,6 +10889,110 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tutto per le panoramiche in un unico posto: cattura, unisci, correggi e guarda a 360° — su una moderna pipeline Metal."
+          }
+        }
+      }
+    },
+    "The panorama gets noticeably lighter or darker as you pan across a join. Leaving “Lock focus & exposure” on before you start keeps every shot matched." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Panorama wird an einer Naht merklich heller oder dunkler. Lass „Fokus & Belichtung sperren“ vor dem Start an, dann passen alle Aufnahmen zusammen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El panorama se aclara u oscurece de forma notable al pasar por una unión. Dejar activado «Bloquear enfoque y exposición» antes de empezar mantiene todas las tomas igualadas."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le panorama s’éclaircit ou s’assombrit nettement au passage d’un raccord. Laissez « Verrouiller la mise au point et l’exposition » activé avant de commencer pour harmoniser toutes les prises."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il panorama diventa più chiaro o più scuro in corrispondenza di una giunzione. Lascia attivo “Blocca messa a fuoco ed esposizione” prima di iniziare per mantenere ogni scatto uniforme."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "継ぎ目をまたぐとパノラマの明るさが目立って変わります。撮影前に「フォーカスと露出を固定」をオンのままにすると、すべての写真が揃います。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이음새를 지날 때 파노라마가 눈에 띄게 밝아지거나 어두워집니다. 시작 전에 ‘초점 및 노출 고정’을 켜 두면 모든 사진의 밝기가 일정하게 유지됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O panorama fica visivelmente mais claro ou mais escuro ao passar por uma emenda. Deixar “Bloquear foco e exposição” ativado antes de começar mantém todas as fotos iguais."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "横移经过接缝时，全景图会明显变亮或变暗。开拍前保持开启“锁定对焦和曝光”可让每张照片保持一致。"
+          }
+        }
+      }
+    },
+    "The shots don’t line up at the joins" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Aufnahmen passen an den Nähten nicht zusammen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las tomas no cuadran en las uniones"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les prises ne s’alignent pas aux raccords"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gli scatti non combaciano alle giunzioni"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "継ぎ目で写真がずれている"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이음새에서 사진이 어긋남"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "As fotos não se alinham nas emendas"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "接缝处照片未对齐"
           }
         }
       }
@@ -9801,6 +11101,214 @@
         }
       }
     },
+    "The wide panorama you asked for couldn’t be built from these shots, so Pano Owl made a 360° panorama instead." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das gewünschte Breitbild-Panorama ließ sich aus diesen Aufnahmen nicht erstellen – Pano Owl hat stattdessen ein 360°-Panorama erstellt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo crear la panorámica amplia que pediste con estas fotos, así que Pano Owl hizo una panorámica de 360°."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer le panorama large demandé à partir de ces photos ; Pano Owl a créé un panorama 360° à la place."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il panorama ampio richiesto non è realizzabile con questi scatti, quindi Pano Owl ha creato un panorama a 360°."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指定されたワイドパノラマはこれらの写真から作成できなかったため、Pano Owlは代わりに360°パノラマを作成しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요청한 와이드 파노라마를 이 사진들로 만들 수 없어 Pano Owl이 360° 파노라마로 대신 만들었습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O panorama amplo que você pediu não pôde ser criado com estas fotos, então o Pano Owl fez um panorama 360°."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些照片无法拼成你选择的宽幅全景，Pano Owl 改为生成了 360° 全景。"
+          }
+        }
+      }
+    },
+    "The wide panorama you asked for couldn’t be built from these shots, so Pano Owl made a flat mosaic instead." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das gewünschte Breitbild-Panorama ließ sich aus diesen Aufnahmen nicht erstellen – Pano Owl hat stattdessen ein flaches Mosaik erstellt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo crear la panorámica amplia que pediste con estas fotos, así que Pano Owl hizo un mosaico plano."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer le panorama large demandé à partir de ces photos ; Pano Owl a créé une mosaïque plate à la place."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il panorama ampio richiesto non è realizzabile con questi scatti, quindi Pano Owl ha creato un mosaico piano."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指定されたワイドパノラマはこれらの写真から作成できなかったため、Pano Owlは代わりに平面モザイクを作成しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "요청한 와이드 파노라마를 이 사진들로 만들 수 없어 Pano Owl이 평면 모자이크로 대신 만들었습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O panorama amplo que você pediu não pôde ser criado com estas fotos, então o Pano Owl fez um mosaico plano."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些照片无法拼成你选择的宽幅全景，Pano Owl 改为生成了平面拼图。"
+          }
+        }
+      }
+    },
+    "There are blank areas where nothing was photographed. Fill them in by aiming at the remaining guide dots, or crop them away in Adjust." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es gibt leere Stellen, an denen nichts fotografiert wurde. Fülle sie, indem du die restlichen Hilfspunkte anvisierst, oder schneide sie unter „Anpassen“ weg."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hay zonas en blanco donde no se fotografió nada. Rellénalas apuntando a los puntos guía restantes o recórtalas en Ajustar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Certaines zones n’ont pas été photographiées et restent vides. Complétez-les en visant les points de guidage restants, ou recadrez dans Ajuster."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ci sono aree vuote dove non è stato fotografato nulla. Riempile inquadrando i punti guida rimasti, oppure ritagliale in Regola."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撮影されていない空白の領域があります。残っているガイドの点を狙って埋めるか、「調整」で切り取ってください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "촬영되지 않은 빈 영역이 있습니다. 남은 안내 점을 조준해 채우거나, ‘조절’에서 잘라내세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Há áreas em branco onde nada foi fotografado. Preencha-as mirando nos pontos-guia restantes ou recorte-as em Ajustar."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有些区域未拍摄到，因此是空白。可对准剩余的引导点补拍，或在“调整”中裁掉。"
+          }
+        }
+      }
+    },
+    "These shots couldn’t be built into the shape you chose." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus diesen Aufnahmen ließ sich die gewählte Form nicht erstellen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con estas fotos no se pudo crear la forma que elegiste."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer la forme choisie à partir de ces photos."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con questi scatti non è stato possibile creare la forma scelta."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "これらの写真では選択した形式を作成できませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 사진들로는 선택한 형태를 만들 수 없습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível criar o formato escolhido com estas fotos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些照片无法拼成你选择的形式。"
+          }
+        }
+      }
+    },
     "This device doesn’t support world-tracked capture." : {
       "localizations" : {
         "zh-Hans" : {
@@ -9901,6 +11409,110 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Per unire così tante foto è necessario aprire Pano Owl: consenti «Apri all'esecuzione» per questa azione oppure unisci fino a %lld foto interamente in background."
+          }
+        }
+      }
+    },
+    "This panorama came out rough" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Panorama ist unsauber geworden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este panorama ha salido tosco"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce panorama est de qualité moyenne"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo panorama è venuto male"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このパノラマは粗い仕上がりです"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파노라마가 거칠게 나왔습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este panorama ficou ruim"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这张全景图效果粗糙"
+          }
+        }
+      }
+    },
+    "This panorama didn’t come out" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Panorama ist nichts geworden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta panorámica no ha salido bien"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce panorama n'a pas abouti"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questa panoramica non è riuscita"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このパノラマは失敗しました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 파노라마는 제대로 촬영되지 않았습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este panorama não deu certo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这张全景照片没拍成功"
           }
         }
       }
@@ -10165,6 +11777,58 @@
         }
       }
     },
+    "Two shots don’t match where they overlap" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwei Aufnahmen passen in der Überlappung nicht zusammen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dos tomas no encajan donde se solapan"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deux prises ne coïncident pas dans leur zone de recouvrement"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Due scatti non combaciano nella sovrapposizione"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2枚の重なり部分が一致していません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "두 장의 사진이 겹치는 부분이 맞지 않습니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duas fotos não coincidem na sobreposição"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "两张照片的重叠处对不上"
+          }
+        }
+      }
+    },
     "Value" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10317,6 +11981,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Visualizza in 360°"
+          }
+        }
+      }
+    },
+    "Where two shots join, the picture is offset — look for doubled or broken lines along the seams. Pivoting the phone on one spot, instead of walking as you shoot, is the usual fix." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wo zwei Aufnahmen aneinanderstoßen, ist das Bild versetzt – achte auf doppelte oder abgerissene Linien an den Nahtstellen. Meist hilft es, das Handy auf der Stelle zu drehen, statt beim Aufnehmen zu laufen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Donde se unen dos tomas, la imagen queda desplazada: busca líneas dobles o rotas en las uniones. Suele arreglarse girando el teléfono sobre un mismo punto en lugar de desplazarte al disparar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "À la jonction de deux prises, l'image est décalée — repérez les lignes doublées ou brisées le long des raccords. Pivoter le téléphone sur place, au lieu de vous déplacer pendant la prise, corrige généralement le problème."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dove due scatti si uniscono l’immagine è disallineata: cerca linee doppie o spezzate lungo le giunzioni. Di solito basta ruotare il telefono su un punto fisso invece di camminare mentre scatti."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "2枚のつなぎ目で画像がずれています。継ぎ目沿いに線が二重になったり途切れたりしていないか確認してください。撮影中に歩き回らず、一点を軸にiPhoneを回すと改善します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "두 사진이 이어지는 곳에서 화면이 어긋납니다. 경계선을 따라 선이 겹치거나 끊겨 있는지 확인하세요. 촬영 중 이동하지 말고 한 자리에서 기기를 회전시키면 대부분 해결됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onde duas fotos se unem, a imagem fica deslocada — procure linhas duplicadas ou quebradas nas emendas. Girar o telefone sobre um mesmo ponto, em vez de andar enquanto fotografa, costuma resolver."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "两张照片的拼接处画面错位——接缝上会出现重影或断裂的线条。拍摄时原地转动手机，而不是走动，通常就能解决。"
           }
         }
       }

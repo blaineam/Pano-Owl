@@ -2,7 +2,7 @@ import Testing
 import simd
 import Foundation
 import PanoCore
-@testable import PanoOwl
+@testable import Pano_Owl
 
 /// The capture-geometry conversion, pinned down by measurement rather than by reading.
 ///

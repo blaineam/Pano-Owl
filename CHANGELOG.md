@@ -23,6 +23,12 @@ Maintenance release: refreshed, fully localized App Store screenshots across all
   ships them as 文件 / ファイル / Dateien / Fichiers and 快捷指令 / Kurzbefehle /
   Raccourcis. The folder path *Pano Owl › Panoramas* is now left untranslated
   everywhere, because that is its name on disk.
+- **Stitch-quality warnings are translated.** The report that appears when a
+  stitch comes out rough — dropped shots, a shape Pano Owl had to fall back
+  from, seams that don't line up — was English in every language, at exactly
+  the moment someone most needs to understand it. Each message is now a whole
+  translated sentence (never an English frame with words slotted in), and the
+  advice quotes the real labels of the controls it points to.
 
 ## [2.5.3] — 2026-09-21
 

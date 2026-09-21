@@ -1,6 +1,6 @@
 import Testing
 import simd
-@testable import PanoOwl
+@testable import Pano_Owl
 
 /// Regression tests for the 2.1.1 field report: captures cancelled with
 /// "Moved too much" while the phone was held perfectly still. The old
