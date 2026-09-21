@@ -10,6 +10,8 @@ Maintenance release: refreshed, fully localized App Store screenshots across all
 
 ## [Unreleased]
 
+## [2.5.3] — 2026-09-21
+
 ### Fixed
 - **A flat subject no longer comes out doubled because the stitcher assumed you
   turned on the spot.** Two different questions had been collapsed into one:
