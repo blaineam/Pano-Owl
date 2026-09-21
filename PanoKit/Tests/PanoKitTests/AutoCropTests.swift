@@ -289,7 +289,7 @@ struct AutoCropTests {
         let g = AutoCrop.grid(canvasW: canvasW, canvasH: canvasH)
         #expect(g.cellsX * g.cellsY <= AutoCrop.gridLongSide * AutoCrop.gridLongSide)
 
-        try await withMemoryGate {
+        await withMemoryGate {
             // Eight frames scattered across that canvas, as pure translations.
             let hInv = (0..<8).map { i -> simd_float3x3 in
                 let ox = Float(i) * 3400, oy = Float(i % 2) * 900

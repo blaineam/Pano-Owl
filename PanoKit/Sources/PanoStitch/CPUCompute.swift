@@ -119,7 +119,12 @@ enum CPUCompute {
     @inline(__always)
     private static func parallelRows(_ height: Int, _ body: @escaping (Int) -> Void) {
         if height >= 16 {
-            DispatchQueue.concurrentPerform(iterations: height, execute: body)
+            // Every caller hands in a row kernel that writes only row `y` of its
+            // destination through raw pointers — disjoint by construction, so running
+            // them concurrently is sound. Making `body` @Sendable instead would push
+            // the same unprovable claim onto each pointer capture at every call site.
+            nonisolated(unsafe) let body = body
+            DispatchQueue.concurrentPerform(iterations: height) { body($0) }
         } else {
             for y in 0..<height { body(y) }
         }

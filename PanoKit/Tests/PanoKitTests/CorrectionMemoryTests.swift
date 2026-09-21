@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import CoreGraphics
 import Darwin
+import os
 @testable import PanoCore
 @testable import PanoStitch
 
@@ -35,23 +36,25 @@ struct CorrectionMemoryTests {
     /// render, so sampling only before and after cannot see it.
     private static func peakDelta(during body: () throws -> Void) rethrows -> Int {
         let baseline = footprint()
-        let peak = UnsafeMutablePointer<Int>.allocate(capacity: 1)
-        peak.pointee = baseline
-        let running = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
-        running.pointee = true
-        defer { peak.deallocate(); running.deallocate() }
+        // Shared with the sampler thread, so it goes through a lock rather than a
+        // pair of raw pointers read and written from two threads at once.
+        let state = OSAllocatedUnfairLock(initialState: (peak: baseline, running: true))
         let sampler = Thread {
-            while running.pointee { peak.pointee = max(peak.pointee, footprint()); usleep(400) }
+            while state.withLock({ $0.running }) {
+                let now = footprint()
+                state.withLock { $0.peak = max($0.peak, now) }
+                usleep(400)
+            }
         }
         sampler.start()
         defer {
-            running.pointee = false
+            state.withLock { $0.running = false }
             while !sampler.isFinished { usleep(500) }
         }
         try body()
-        running.pointee = false
+        state.withLock { $0.running = false }
         while !sampler.isFinished { usleep(500) }
-        return max(0, peak.pointee - baseline)
+        return max(0, state.withLock { $0.peak } - baseline)
     }
 
     /// 12 MP: large enough that a canvas-proportional allocation dominates the process

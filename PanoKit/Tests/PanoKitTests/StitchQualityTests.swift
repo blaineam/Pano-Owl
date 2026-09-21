@@ -189,9 +189,12 @@ struct StitchQualityTests {
                                            fScale: 1, projected: projected, fdStep: fd)
         let withHeldOut = MeshWarp.buildMeshes(frameCount: 2, sizes: sizes, matches: fitMatches,
                                                fScale: 1, projected: fitProjected, fdStep: fd)
-        let all = try? #require(withAll[0])
-        let fit = try? #require(withHeldOut[0])
-        guard let all, let fit else { return }
+        // A missing mesh is a failure, not a skip — the same outcome `try? #require`
+        // gave (it records the issue, then the guard returned), minus the warning.
+        guard let all = withAll[0], let fit = withHeldOut[0] else {
+            Issue.record("buildMeshes produced no mesh for frame 0")
+            return
+        }
 
         // At the isolated cluster the all-points fit absorbs ~half of the 40 px
         // residual; the held-out fit has no evidence there and must stay near rigid.

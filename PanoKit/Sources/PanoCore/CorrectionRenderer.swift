@@ -185,7 +185,10 @@ public enum CorrectionRenderer {
             let rows = min(bandRows, h - y0)
             try Task.checkCancellation()
             try band.withUnsafeMutableBytes { raw -> Void in
-                let dst = raw.baseAddress!
+                // Each iteration writes only its own row, so the rows never overlap and
+                // the pointer is safe to share across the concurrentPerform workers. The
+                // compiler can't see that; `nonisolated(unsafe)` records that we can.
+                nonisolated(unsafe) let dst = raw.baseAddress!
                 let base = y0
                 DispatchQueue.concurrentPerform(iterations: rows) { i in
                     renderRow(plane: plane, geo: geo, edge: edge, sampleBytes: sampleBytes,
@@ -248,7 +251,8 @@ public enum CorrectionRenderer {
         let bytes = rowBytes * h
         guard bytes > 0 else { return nil }
         let edge: MappedPlane.Edge = geo.wrapsHorizontally ? .wrapClampY : .transparent
-        let dst = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 64)
+        // Disjoint rows per iteration, as in the tiled path above.
+        nonisolated(unsafe) let dst = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 64)
         DispatchQueue.concurrentPerform(iterations: h) { r in
             renderRow(plane: plane, geo: geo, edge: edge, sampleBytes: 1,
                       outRow: r, into: dst.advanced(by: r * rowBytes), width: w)

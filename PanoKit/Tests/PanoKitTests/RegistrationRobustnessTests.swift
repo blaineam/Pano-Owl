@@ -452,7 +452,7 @@ enum Fixture {
             rots.append(R)
             focals.append(fl)
         }
-        var sorted = focals.sorted()
+        let sorted = focals.sorted()
         let median = sorted.isEmpty ? f(fovDegrees) : sorted[sorted.count / 2]
         return Set(images: images, rotations: rots, focal: median, focals: focals,
                    width: vW, height: vH, k1: k1)
