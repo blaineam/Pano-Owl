@@ -34,6 +34,29 @@ final class StitchModel {
     /// spherical/rotational/16-bit/auto-crop defaults.
     var options = StitchDefaults.initialOptions()
     var pickerItems: [PhotosPickerItem] = []
+
+    /// How the Stitch tab was told these frames were shot.
+    ///
+    /// Held apart from `options` deliberately. `options` is replaced wholesale by
+    /// a guided capture — which knows its own geometry and says so — and an answer
+    /// given on this screen must neither be carried off by that nor quietly
+    /// inherited from it. It is folded into the options at the start of each run
+    /// instead (`applyGeometryChoice`).
+    var geometryChoice: GeometryChoice = .automatic
+
+    /// Automatic, or the user overruling it.
+    enum GeometryChoice: String, CaseIterable, Identifiable {
+        case automatic, rotational, planar
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .automatic:  return String(localized: "Automatic")
+            case .rotational: return String(localized: "Pivot")
+            case .planar:     return String(localized: "Flat scan")
+            }
+        }
+    }
+
     var resultURL: URL?
     var resultImage: PlatformImage?
     var resultSize: CGSize = .zero
@@ -144,6 +167,7 @@ final class StitchModel {
     func stitch(using engine: PanoEngine) async {
         guard pickerItems.count >= 2 else { return }
         sourceDirections = nil; sourceCameras = nil; sourceLayers = nil
+        applyGeometryChoice(assuming: .rotational)
         phase = .preparing; didSave = false; resultImage = nil
         do {
             let urls = try await loadFrames()
@@ -182,10 +206,12 @@ final class StitchModel {
     func stitchFromVideo(_ url: URL, using engine: PanoEngine) async {
         sourceDirections = nil; sourceCameras = nil; sourceLayers = nil
         phase = .preparing; didSave = false; resultImage = nil
-        // A handheld video is a rotational pan — register with the homography camera
-        // model so any projection (incl. planar) uses the drift-free, bundle-adjusted
-        // geometry instead of an affine chain that spreads the frames apart.
-        options.geometry = .rotational
+        // A handheld video is almost always a rotational pan — register with the
+        // homography camera model so any projection (incl. planar) uses the
+        // drift-free, bundle-adjusted geometry instead of an affine chain that
+        // spreads the frames apart. "Almost always" is why it goes in as the
+        // assumption rather than the answer.
+        applyGeometryChoice(assuming: .rotational)
         do {
             let frameDir = workDir.appendingPathComponent("vframes-\(UUID().uuidString)", isDirectory: true)
             let urls = try await VideoFrameExtractor().extractFrames(from: url, into: frameDir)
@@ -213,6 +239,10 @@ final class StitchModel {
         // the result screen lets the user turn it back off. Planar capture → flat mosaic.
         options = planar ? StitchOptions(projection: .planar, geometry: .planar)
                          : StitchOptions(projection: .spherical, geometry: .rotational)
+        // The capture mode was chosen before a single frame was taken and the guide
+        // enforced it throughout, so this geometry is reported, not inferred. Nothing
+        // the registration turns up should talk the engine out of it.
+        options.autoGeometry = false
         options.deghost = true
         if sourceLayers != nil { options.bitDepth = .sixteen }   // HDR → preserve bit depth
         phase = .preparing; didSave = false; resultImage = nil
@@ -244,6 +274,7 @@ final class StitchModel {
         guard images.count >= 2 else {
             phase = .failed("Select at least two overlapping images (or one video)."); return
         }
+        applyGeometryChoice(assuming: .rotational)
         phase = .preparing; didSave = false; resultImage = nil
         var copies: [URL] = []
         for url in images {
@@ -253,6 +284,26 @@ final class StitchModel {
             copies.append(copy)
         }
         await runStitch(urls: copies, using: engine, fallback: true)
+    }
+
+    /// Fold the screen's answer into the options a run is about to use.
+    ///
+    /// `assumed` is where "automatic" starts from — a hint from the medium (a
+    /// handheld video is a pan) that the engine is free to overturn once it has
+    /// seen how the frames actually register. An explicit answer is not a hint,
+    /// and the engine is told to leave it alone.
+    private func applyGeometryChoice(assuming assumed: CaptureGeometry) {
+        switch geometryChoice {
+        case .automatic:
+            options.geometry = assumed
+            options.autoGeometry = true
+        case .rotational:
+            options.geometry = .rotational
+            options.autoGeometry = false
+        case .planar:
+            options.geometry = .planar
+            options.autoGeometry = false
+        }
     }
 
     /// Copy a (possibly security-scoped) file into the work directory.
@@ -283,10 +334,15 @@ final class StitchModel {
         }
         preReprojectResult = restore
         options.projection = projection
-        // The source was a pan/sweep, so always register rotationally — this keeps planar
-        // (and cylindrical) on the bundle-adjusted geometry that aligns cleanly rather
-        // than the affine homography chain that spreads frames apart.
-        options.geometry = .rotational
+        // Geometry is NOT reset here. It used to be forced back to `.rotational` on
+        // the reasoning that the source was a pan — true of most sources, and false
+        // of exactly the ones this mattered to: a flat scan that only registered at
+        // all because the planar model was reached for lost it again the moment the
+        // user tapped a projection chip, and got the doubled render back. What
+        // `options.geometry` holds by now is the model that actually placed these
+        // frames; changing which surface they are painted onto is no evidence about
+        // how the camera moved. The engine still revises it if the solve comes out
+        // weak (see `StitchOptions.autoGeometry`).
         phase = .preparing; didSave = false; resultImage = nil
         await runStitch(urls: sourceURLs, using: engine)
     }
@@ -376,7 +432,13 @@ final class StitchModel {
     /// Alternative projection/geometry pairs to try when the first attempt fails.
     private func fallbackOptions() -> [StitchOptions] {
         func variant(_ p: PanoProjection, _ g: CaptureGeometry) -> StitchOptions {
-            var o = options; o.projection = p; o.geometry = g; return o
+            var o = options
+            o.projection = p
+            // An explicit answer about how the set was shot is not a parameter to
+            // sweep: only the surface varies, and the engine has already been told
+            // not to second-guess the model either.
+            o.geometry = options.autoGeometry ? g : options.geometry
+            return o
         }
         // A planar (surface) capture must STAY planar — re-rendering a wall as a
         // cylinder is never what was shot. Only the registration model may vary.

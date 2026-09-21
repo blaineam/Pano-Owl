@@ -1087,7 +1087,7 @@ struct OutOfCoreCompositor {
         if useMemory {
             u16.withUnsafeBytes { src in
                 rawData.withUnsafeMutableBytes { dst in
-                    memcpy(dst.baseAddress!.advanced(by: off), src.baseAddress!, tw * 8)
+                    _ = memcpy(dst.baseAddress!.advanced(by: off), src.baseAddress!, tw * 8)
                 }
             }
         } else if let outFH {

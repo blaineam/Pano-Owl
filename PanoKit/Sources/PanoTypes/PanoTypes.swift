@@ -78,6 +78,21 @@ public struct StitchOptions: Sendable, Codable, Equatable {
     /// task was granted no GPU).
     public var compute: ComputeBackend = .metal
 
+    /// Whether `geometry` is a starting guess the engine may revise.
+    ///
+    /// Which registration model fits a set is a fact about how it was shot —
+    /// the camera pivoted, or it slid across a flat thing — and the frames are
+    /// better evidence of that than a menu most people have no way to answer.
+    /// With this on, a weak solve under the assumed model is re-registered
+    /// under the other one and the better of the two is kept (see `Stitcher`).
+    ///
+    /// Not persisted, for the same reason `compute` isn't: what a saved project
+    /// records in `geometry` is the model that actually worked, so reopening it
+    /// starts from a decided answer instead of re-deciding. Turned off by the
+    /// guided capture flow, which was told the geometry by the capture mode,
+    /// and by anyone who picks a model by hand and means it.
+    public var autoGeometry: Bool = true
+
     private enum CodingKeys: String, CodingKey {
         case projection, geometry, bitDepth, hdrMerge, deghost,
              exposureCompensation, autoCrop, matchConfidence, detectMultiplePanoramas

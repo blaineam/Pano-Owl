@@ -66,6 +66,57 @@ struct RealSampleHarness {
         #expect(true)
     }
 
+    /// A flat page shot in overlapping sections — the shape of the zh_CN bug
+    /// report against 2.5.2: sheet music on a tripod, ghosting every time.
+    ///
+    /// The camera TRANSLATES across a plane here; it does not pivot. Registering
+    /// that with a rotation-only camera model is a wrong-model error, and this
+    /// stitches it both ways so the difference is a picture rather than a claim.
+    @Test("Stitch a flat page scan (rotational vs planar)")
+    func sheetMusic() async throws {
+        let fm = FileManager.default
+        let dir = "/private/tmp/claude-501/-Users-blainemiller-Documents-mine-Personal-Apps/b7144902-1e53-445f-acc6-d79f5bc409f9/scratchpad/sheetmusic"
+        guard ProcessInfo.processInfo.environment["POPPY_HARNESS"] == "1",
+              fm.fileExists(atPath: dir), Stitcher.isOnline else {
+            print("SHEET: set POPPY_HARNESS=1 — skipping"); return
+        }
+        let urls = (try fm.contentsOfDirectory(atPath: dir))
+            .filter { $0.lowercased().hasSuffix(".jpg") }
+            .sorted()
+            .map { URL(fileURLWithPath: dir).appendingPathComponent($0) }
+        print("SHEET: \(urls.count) frames")
+
+        let engine = PanoEngine()
+        for (tag, geom) in [("rotational", CaptureGeometry.rotational),
+                            ("planar", CaptureGeometry.planar)] {
+            let out = fm.temporaryDirectory.appendingPathComponent("sheet-\(tag)-\(UUID().uuidString)")
+            var opts = StitchOptions(projection: .planar, geometry: geom, bitDepth: .eight)
+            opts.deghost = false          // ghosting here is misregistration, not motion
+            opts.autoCrop = true
+            let req = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
+                                    options: opts, outputDirectory: out)
+            let t0 = Date()
+            guard let r = (try? await engine.stitch(req) { _ in })?.first else {
+                print("  \(tag): FAILED"); continue
+            }
+            let dt = Date().timeIntervalSince(t0)
+            print("  \(tag): \(r.pixelWidth)×\(r.pixelHeight) from \(r.sourceImageIndices.count)/\(urls.count) frames in \(String(format: "%.1f", dt))s")
+            if let cg = downsample(r.outputURL, maxPixel: 2000) {
+                writeJPEG(cg, to: "/tmp/sheet-\(tag).jpg")
+                print("  -> /tmp/sheet-\(tag).jpg")
+            }
+            // The registration residual is the number that matters here: it says
+            // how well the chosen camera model actually explained the frames,
+            // which eyes cannot judge on a downscaled preview.
+            if let diag = Stitcher.diagURL, let text = try? String(contentsOf: diag, encoding: .utf8) {
+                for line in text.split(separator: "\n") where line.contains("register-detail") {
+                    print("  \(tag) \(line)")
+                }
+            }
+        }
+        #expect(true)
+    }
+
     private func downsample(_ url: URL, maxPixel: Int) -> CGImage? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,

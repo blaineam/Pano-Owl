@@ -1949,6 +1949,58 @@
         }
       }
     },
+    "Automatic" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatisch"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automático"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatique"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatico"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自動"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "자동"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automático"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动"
+          }
+        }
+      }
+    },
     "Backend" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3717,6 +3769,110 @@
         }
       }
     },
+    "Flat scan" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Flächenscan"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escaneo plano"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan à plat"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scansione piana"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "平面スキャン"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "평면 스캔"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Varredura plana"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "平面扫描"
+          }
+        }
+      }
+    },
+    "Flat scan = you slid the camera across a flat thing — a page, a wall, sheet music." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Flächenscan = du hast die Kamera über etwas Flaches geführt – eine Seite, eine Wand, Noten."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escaneo plano = deslizaste la cámara sobre algo plano: una página, una pared, una partitura."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan à plat = vous avez fait glisser l'appareil le long d'une surface plane — une page, un mur, une partition."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scansione piana = hai fatto scorrere la fotocamera su una superficie piana: una pagina, un muro, uno spartito."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "平面スキャン＝ページや壁、楽譜など平らな対象に沿ってカメラを移動した撮影。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "평면 스캔 = 페이지, 벽, 악보처럼 평평한 대상을 카메라로 훑은 경우."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Varredura plana = você deslizou a câmera sobre algo plano — uma página, uma parede, uma partitura."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "平面扫描 = 相机沿平面横向移动拍摄，如书页、墙面、乐谱。"
+          }
+        }
+      }
+    },
     "Focal length: %lld mm" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4337,6 +4493,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Non muoverti"
+          }
+        }
+      }
+    },
+    "How it was shot" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Art der Aufnahme"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cómo se capturó"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mode de prise de vue"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Come è stata ripresa"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "撮影方法"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "촬영 방식"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Como foi capturado"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拍摄方式"
           }
         }
       }
@@ -5533,6 +5741,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rotazione"
+          }
+        }
+      }
+    },
+    "Pivot = you turned on the spot. Most pans, and every handheld sweep." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drehung = du hast dich auf der Stelle gedreht. Die meisten Panoramen und jeder Schwenk aus der Hand."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pivote = giraste sobre el sitio. La mayoría de panorámicas y todo barrido a pulso."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pivot = vous avez tourné sur place. La plupart des panoramiques, et tous les balayages à main levée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rotazione = hai ruotato sul posto. La maggior parte delle panoramiche e ogni ripresa a mano libera."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回転＝その場で向きを変えた撮影。ほとんどのパンと手持ちのスイープ。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "회전 = 제자리에서 돌린 경우. 대부분의 파노라마와 모든 핸드헬드 촬영."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pivô = você girou no mesmo lugar. A maioria dos panorâmicos e todo giro na mão."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原地旋转 = 相机在原地转动。多数摇摄和所有手持扫拍都属此类。"
           }
         }
       }
@@ -10057,6 +10317,58 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ampia panoramica, verticali dritte"
+          }
+        }
+      }
+    },
+    "Worked out from the frames. Override it if a flat subject comes out doubled." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus den Einzelbildern ermittelt. Ändere es, falls ein flaches Motiv doppelt erscheint."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deducido de los fotogramas. Cámbialo si un motivo plano sale duplicado."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Déduit des images. Forcez-le si un sujet plat apparaît en double."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dedotto dai fotogrammi. Modificalo se un soggetto piano risulta sdoppiato."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フレームから自動判定。平らな被写体が二重になる場合は手動で変更。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "프레임에서 자동 판별됩니다. 평면 대상이 겹쳐 보이면 직접 지정하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deduzido pelos quadros. Altere se um motivo plano sair duplicado."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "根据画面自动判断。若平面主体出现重影，可手动覆盖。"
           }
         }
       }

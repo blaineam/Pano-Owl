@@ -245,14 +245,36 @@ struct StitchView: View {
                 Text("Planar = flat mosaic · Cylindrical = wide pan · Spherical = 360.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
-            // (Capture-type/geometry is chosen automatically — registration is rotational
-            // for pans, with an affine fallback — so "planar" only appears once, here.)
+            // Projection is the surface the result is painted onto. This is the
+            // other thing entirely: how the camera moved while the frames were
+            // taken. The engine works it out from the frames and is right often
+            // enough that "Automatic" is the answer nobody should have to leave —
+            // but it is inferred, and a flat subject shot as a scan is exactly
+            // where an inference can go wrong quietly, so the answer is sayable.
+            VStack(alignment: .leading) {
+                Text("How it was shot").font(.subheadline.bold())
+                Picker("How it was shot", selection: $model.geometryChoice) {
+                    ForEach(StitchModel.GeometryChoice.allCases) { Text($0.label).tag($0) }
+                }.pickerStyle(.segmented)
+                Text(geometryHint).font(.caption2).foregroundStyle(.secondary)
+            }
             Toggle("Auto-crop edges", isOn: $model.options.autoCrop)
             Toggle("Reduce ghosting (moving objects)", isOn: $model.options.deghost)
             Toggle("Detect multiple panoramas", isOn: $model.options.detectMultiplePanoramas)
         }
         .padding()
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var geometryHint: String {
+        switch model.geometryChoice {
+        case .automatic:
+            return String(localized: "Worked out from the frames. Override it if a flat subject comes out doubled.")
+        case .rotational:
+            return String(localized: "Pivot = you turned on the spot. Most pans, and every handheld sweep.")
+        case .planar:
+            return String(localized: "Flat scan = you slid the camera across a flat thing — a page, a wall, sheet music.")
+        }
     }
 
     /// Human-readable pixel count: megapixels, or gigapixels past 1000 MP.

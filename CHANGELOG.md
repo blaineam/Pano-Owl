@@ -10,6 +10,38 @@ Maintenance release: refreshed, fully localized App Store screenshots across all
 
 ## [Unreleased]
 
+### Fixed
+- **A flat subject no longer comes out doubled because the stitcher assumed you
+  turned on the spot.** Two different questions had been collapsed into one:
+  *projection* is the surface the panorama is painted onto, and *capture
+  geometry* is how the camera moved while the frames were taken — it pivoted, or
+  it slid across something flat. Only the first was ever asked. The second was
+  assumed to be a pivot, and when that assumption was wrong it did not fail
+  loudly: the solver keeps whichever correspondences fit the model it was handed
+  and quietly discards the rest, so a page, a wall, or sheet music photographed
+  by sliding the camera across it still produced *a* panorama — thin, or ghosted,
+  or a frame short — and nothing downstream could tell it apart from a scene that
+  simply looked that way. Registration now checks its own work: a solve that
+  placed every frame at a sane residual is taken at its word and costs nothing
+  extra, and one that did not is re-registered under the other model with the
+  better of the two kept.
+- **Changing the projection no longer throws away the capture geometry that made
+  the stitch work.** Tapping a different projection on the result screen forced
+  registration back to "pivot" every time, on the reasoning that the source was a
+  pan — true of most sources, and false of exactly the ones it mattered to. A
+  flat scan that only came together because the planar model was reached for lost
+  it again the moment you compared projections, and the doubled render came back.
+  Which surface the result is painted onto is not evidence about how the camera
+  moved, and is no longer treated as any.
+
+### Added
+- **"How it was shot" on the Stitch tab.** Automatic by default, and it is right
+  often enough that most people should never touch it — but an inference is still
+  an inference, so **Pivot** and **Flat scan** are there to say it outright. An
+  explicit answer is obeyed: the engine does not second-guess it, and the
+  projection fallback no longer sweeps through geometries behind it.
+
+
 ## [2.3.1] - 2026-08-05
 
 ### Added

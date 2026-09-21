@@ -275,20 +275,48 @@ public struct Stitcher: Sendable {
             homographies = [matrix_identity_float3x3]; validMask = [true]
         } else {
             guard CVBackend.isOnline else { throw PanoError.engineOffline }
-            var reg = try CVBackend.register(cgImages: regCGs,
-                                             model: CVBackend.cameraModel(for: request.options.geometry),
-                                             matchConf: request.options.matchConfidence,
-                                             directions: request.sourceDirections,
-                                             focalPriorPx: Self.exifFocalPriorPx(urls: urls, regCGs: regCGs),
-                                             // Capture-time camera state (rotations, focal, lens profile,
-                                             // gravity). Pixel-valued fields are expressed in the frame's
-                                             // `referenceSize` and rescaled to the registration image inside
-                                             // `register`; k1/k2 are normalised and deliberately are not.
-                                             sourceCameras: request.sourceCameras,
-                                             // Detector/wave strategy stay on `.auto` — the two-stage
-                                             // detector and the plausibility-based leveller pick better
-                                             // than a fixed choice here could.
-                                             estimateDistortion: estimateDistortion)
+            let focalPrior = Self.exifFocalPriorPx(urls: urls, regCGs: regCGs)
+            func solve(_ geometry: CaptureGeometry) throws -> CVBackend.Registration {
+                try CVBackend.register(cgImages: regCGs,
+                                       model: CVBackend.cameraModel(for: geometry),
+                                       matchConf: request.options.matchConfidence,
+                                       directions: request.sourceDirections,
+                                       focalPriorPx: focalPrior,
+                                       // Capture-time camera state (rotations, focal, lens profile,
+                                       // gravity). Pixel-valued fields are expressed in the frame's
+                                       // `referenceSize` and rescaled to the registration image inside
+                                       // `register`; k1/k2 are normalised and deliberately are not.
+                                       sourceCameras: request.sourceCameras,
+                                       // Detector/wave strategy stay on `.auto` — the two-stage
+                                       // detector and the plausibility-based leveller pick better
+                                       // than a fixed choice here could.
+                                       estimateDistortion: estimateDistortion)
+            }
+            var reg = try solve(request.options.geometry)
+
+            // The assumed model may simply be wrong about how the set was shot,
+            // and that failure does not arrive as an error. RANSAC keeps whatever
+            // correspondences fit the model it was handed and discards the rest,
+            // so a flat subject the camera slid across — sheet music on a stand,
+            // a wall, a page — registered as a pivot still *solves*: it comes out
+            // thin, or doubled, or missing a frame, and every stage downstream
+            // reads it as a panorama that simply looked like that. This is the
+            // last point where both answers can still be had, so it is where the
+            // question gets asked.
+            //
+            // Sets that are fine pay nothing: a solve that placed every frame at
+            // a sane residual is taken at its word and the other model is never
+            // tried. Only a solve already in trouble costs a second pass over the
+            // (small, bounded) registration images.
+            if request.options.autoGeometry, !Self.isDecisive(reg, frames: regCGs.count) {
+                let other: CaptureGeometry =
+                    request.options.geometry == .rotational ? .planar : .rotational
+                Self.diag("STAGE geometry-retry: \(request.options.geometry) placed=\(reg.valid.filter { $0 }.count)/\(regCGs.count) residualPx=\(String(format: "%.2f", reg.residualPx)) → re-registering as \(other)")
+                if let alternative = try? solve(other), Self.isBetter(alternative, than: reg) {
+                    Self.diag("STAGE geometry-adopted: \(other) placed=\(alternative.valid.filter { $0 }.count)/\(regCGs.count) residualPx=\(String(format: "%.2f", alternative.residualPx))")
+                    reg = alternative
+                }
+            }
             // Capture directions are corroboration only (see pano_cv_register): they
             // reinforce sparse feature edges during rescue but NEVER place a frame on
             // their own — a frame with no usable feature support stays out rather
@@ -2362,6 +2390,54 @@ public struct Stitcher: Sendable {
             guard usable.contains(i) else { return matrix_identity_float3x3 }
             return Kref * RrefT * Rm(cameras[i]) * K(cameras[i]).inverse
         }
+    }
+
+    /// A residual (mean symmetric reprojection error over the surviving
+    /// correspondences, in registration pixels) past which a solve is not taken
+    /// at its word, and the other camera model is tried for comparison.
+    ///
+    /// Deliberately loose, and honestly so: it is calibrated against sets that
+    /// register *cleanly* — a three-frame flat scan measures 0.24 px under the
+    /// rotational model and 0.26 px under the planar one, i.e. a set that agrees
+    /// with itself lands an order of magnitude below this — and not against a
+    /// known-bad set, which is the sample we do not have. Erring loose costs a
+    /// second pass over small images on a set that did not need it. Erring tight
+    /// would go on shipping the ghosted stitch this exists to catch.
+    static let decisiveResidualPx = 3.0
+
+    /// Whether a registration answers the question well enough to stop asking.
+    ///
+    /// Two ways to fall short, and they are different failures. Leaving frames
+    /// out is the loud one — those frames are simply missing from the panorama.
+    /// The quiet one is a solve that placed everything but had to stretch to do
+    /// it, which is what a wrong model looks like from the inside.
+    static func isDecisive(_ reg: CVBackend.Registration, frames: Int) -> Bool {
+        guard reg.valid.filter({ $0 }).count == frames, reg.hasAbsoluteTransforms else {
+            return false
+        }
+        // A residual of 0 means "not measured", not "perfect", and must not
+        // condemn a solve that placed every frame.
+        return reg.residualPx <= 0 || reg.residualPx <= decisiveResidualPx
+    }
+
+    /// Whether `candidate` is a better answer than `incumbent`.
+    ///
+    /// Placement first: a model that got every frame in beats one that got most
+    /// of them in at a prettier error, because the frames it dropped are gone
+    /// from the result. Only between solves that placed the same number does
+    /// residual decide, and then only by a margin — registration is not bit-wise
+    /// repeatable (the feature matcher carries per-thread RNG state), so
+    /// swapping models on a hair's difference would make one set stitch two
+    /// different ways on two consecutive runs.
+    static func isBetter(_ candidate: CVBackend.Registration,
+                         than incumbent: CVBackend.Registration) -> Bool {
+        let placed = candidate.valid.filter { $0 }.count
+        let wasPlaced = incumbent.valid.filter { $0 }.count
+        if placed != wasPlaced { return placed > wasPlaced }
+        guard candidate.hasAbsoluteTransforms else { return false }
+        guard incumbent.hasAbsoluteTransforms else { return true }
+        guard candidate.residualPx > 0, incumbent.residualPx > 0 else { return false }
+        return candidate.residualPx < incumbent.residualPx * 0.8
     }
 
     /// Largest angle (radians) between any two cameras' optical axes — how wide the
