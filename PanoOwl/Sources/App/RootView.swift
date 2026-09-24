@@ -82,7 +82,7 @@ struct RootView: View {
         #endif
         .panoCover(isPresented: $showDemo) {
             NavigationStack {
-                Pano360View(image: DemoPanorama.equirect(), title: "Demo Panorama")
+                Pano360View(image: DemoPanorama.equirect(), title: String(localized: "Demo Panorama"))
             }
         }
         .overlay {

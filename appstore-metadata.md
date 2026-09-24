@@ -50,9 +50,9 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-• Flat subjects stitch cleanly. Pages, walls and sheet music shot by sliding the camera across them no longer come out doubled or ghosted — Pano Owl now checks how each set was really shot and re-aligns it when the first guess was wrong.
-• New "How it was shot" option on the Stitch tab: Automatic, Pivot or Flat scan, for when you'd rather say so yourself.
-• Switching projection on a finished stitch no longer undoes the alignment that made it work.
+• Pano Owl now speaks your language everywhere. The report that explains a rough stitch, the Planar / Cylindrical / Spherical picker and the title in the 360° viewer were still partly in English in other languages — they are fully translated now.
+• Apple's Files and Shortcuts apps are called by the names your device uses.
+• Under-the-hood tidying for the latest version of iOS.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

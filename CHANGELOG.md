@@ -4,13 +4,12 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [2.5.1] — 2026-09-01
-
-Maintenance release: refreshed, fully localized App Store screenshots across all eight additional languages, and small under-the-hood refinements.
-
-## [Unreleased]
+## [2.5.4] — 2026-09-24
 
 ### Fixed
+- **The 360° viewer's title is translated.** The demo panorama's title was
+  handed to the viewer as a plain string, which SwiftUI shows verbatim, so it
+  read "Demo Panorama" in every language.
 - **The projection picker speaks your language.** Planar / Cylindrical /
   Spherical came from the stitching engine, which carries no translations, so
   they stayed English on every non-English iPhone — directly above a fully
@@ -29,6 +28,15 @@ Maintenance release: refreshed, fully localized App Store screenshots across all
   the moment someone most needs to understand it. Each message is now a whole
   translated sentence (never an English frame with words slotted in), and the
   advice quotes the real labels of the controls it points to.
+
+### Store
+- **Every language gets its own screenshots, all four of them.** The eight
+  translated listings had carried three screenshots each, one of them the
+  English viewer shot, and no Stitch screen at all. The capture rig now boots a
+  simulator of its own in each language (system language and region, not just
+  the app's), captures all four scenes per language on iPhone and iPad, and
+  keeps a frame only once two captures agree. The obsolete 5.5-inch set, still
+  showing the pre-2.0 app, is gone.
 
 ## [2.5.3] — 2026-09-21
 
@@ -63,6 +71,10 @@ Maintenance release: refreshed, fully localized App Store screenshots across all
   explicit answer is obeyed: the engine does not second-guess it, and the
   projection fallback no longer sweeps through geometries behind it.
 
+
+## [2.5.1] — 2026-09-01
+
+Maintenance release: refreshed, fully localized App Store screenshots across all eight additional languages, and small under-the-hood refinements.
 
 ## [2.3.1] - 2026-08-05
 
