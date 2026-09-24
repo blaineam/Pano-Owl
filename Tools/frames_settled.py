@@ -9,6 +9,7 @@ A frame pair counts as settled when fewer than --max-changed of the pixels
 differ by more than --delta in any channel (compared at quarter scale).
 
 Usage: frames_settled.py a.png b.png [--max-changed 0.03] [--delta 24]
+       frames_settled.py --island shot.png   (exit 0 = Dynamic Island drawn)
 """
 import argparse
 import sys
@@ -16,7 +17,21 @@ import sys
 from PIL import Image, ImageChops
 
 
+def island_visible(path: str) -> bool:
+    """True when the top-centre of an iPhone frame holds a solid black pill."""
+    im = Image.open(path).convert("RGB")
+    w = im.width
+    box = im.crop((int(w * 0.36), int(w * 0.02), int(w * 0.64), int(w * 0.11)))
+    colors = box.getcolors(box.width * box.height) or []
+    black = sum(n for n, c in colors if c == (0, 0, 0))
+    return black > box.width * box.height * 0.25
+
+
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--island":
+        seen = island_visible(sys.argv[2])
+        print("island visible" if seen else "no island")
+        return 0 if seen else 1
     p = argparse.ArgumentParser()
     p.add_argument("a")
     p.add_argument("b")

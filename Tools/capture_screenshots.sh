@@ -38,6 +38,7 @@ LOCALES="en-US ${CAP_LOCALES:-zh-Hans ja ko de-DE fr-FR es-ES pt-BR it}"
 [ "${CAP_LOCALES:-}" = "big8" ] && LOCALES="en-US $CAP_BIG8_LOCALES"
 APP=""
 BOOTED=()
+ISLAND_CHECK=0
 
 on_exit() {
   local rc=$?
@@ -125,11 +126,30 @@ settled_shot() {  # <udid> <out.png>
   done
   rm -f "$a" "$b"
   cap_screenshot "$udid" "$out" 0
+  # The Dynamic Island is normally absent from simulator screenshots; when a
+  # system activity is live it is drawn as a solid black pill. Wait it out.
+  local n=0
+  while [ "$ISLAND_CHECK" = 1 ] && python3 "${ROOT}/Tools/frames_settled.py" --island "$out" >/dev/null; do
+    n=$((n + 1))
+    [ "$n" -ge 8 ] && { echo "  ✗ $(basename "$out") Dynamic Island never cleared" >&2; return 1; }
+    sleep 4
+    cap_screenshot "$udid" "$out" 0
+  done
 }
 
 capture_device() {  # <udid> <rawKey>
   local sim="$1" key="$2" first=1
   BOOTED+=("$sim")
+  ISLAND_CHECK=0
+  if [ "$key" = "ipad-13" ]; then
+    # iPadOS draws the tab bar in the top strip ("Library", "Stitch"…), which
+    # the OCR status-bar guard reads as a leak on every frame. Frames from this
+    # leg are checked by eye on the contact sheet instead.
+    export CAP_STATUSBAR_GUARD=0
+  else
+    export CAP_STATUSBAR_GUARD=1
+    ISLAND_CHECK=1
+  fi
   for LOC in ${LOCALES}; do
     local out="${ROOT}/screenshots/${key}"
     [ "$LOC" != "en-US" ] && out="${out}/${LOC}"
@@ -164,7 +184,7 @@ capture_device() {  # <udid> <rawKey>
 }
 
 LEG="${1:-all}"
-build_app
+[ "${SKIP_BUILD:-0}" = 1 ] && APP="${DD}/Build/Products/Debug-iphonesimulator/${PRODUCT}" || build_app
 if [ "$LEG" = "all" ] || [ "$LEG" = "iphone" ]; then
   capture_device "$(own_sim "$IPHONE_NAME" "$IPHONE_TYPE")" "iphone-6.9"
 fi

@@ -79,6 +79,18 @@ cd PanoKit && swift test --no-parallel
 concurrently — so in parallel a neighbour's allocation lands inside another
 test's measurement window and fails it. See the note in `soren.config.mjs`.
 
+## App Store screenshots
+
+```bash
+./Tools/capture_screenshots.sh            # iPhone + iPad, English + the eight other languages
+zsh ../_shared/update-screenshots.sh --skip-capture --no-upload   # frame + review
+node ../_shared/rocket/rocket.mjs shots "Pano Owl" --upload          # capture, frame, upload
+```
+
+The rig runs on its own simulators, sets each one's system language, and uses
+the no-PII demo mode: `-PanoOwlDemo capture` shows the Capture screen over
+bundled imagery, so no camera is needed. Every language gets all four scenes.
+
 Bundle id `com.blainemiller.OwlPano` is preserved from v1 — this ships as the
 next major App Store version, not a new listing.
 
