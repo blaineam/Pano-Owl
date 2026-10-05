@@ -110,7 +110,13 @@ extension PlatformImage {
         #if os(iOS)
         return CGSize(width: size.width * scale, height: size.height * scale)
         #else
-        if let rep = representations.first { return CGSize(width: rep.pixelsWide, height: rep.pixelsHigh) }
+        // A bitmap rep knows its pixels. A CGImage-backed NSImage (every stitch result
+        // and edit) does NOT: its NSCGImageSnapshotRep reports pixelsWide at the
+        // SCREEN's backing scale — 2× on Retina — so a 320 px image claimed 640.
+        if let rep = representations.first as? NSBitmapImageRep {
+            return CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
+        }
+        if let cg = cgImageValue { return CGSize(width: cg.width, height: cg.height) }
         return size
         #endif
     }
