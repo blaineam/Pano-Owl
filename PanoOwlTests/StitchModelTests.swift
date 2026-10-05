@@ -53,6 +53,17 @@ struct StitchModelTests {
         return model
     }
 
+    // MARK: - Engine gate
+
+    /// Most tests below (and in StitchRuntimeTests / FuseSanityTests) start with
+    /// `guard engine.isEngineOnline else { return }`. In a stub build (no OpenCV
+    /// linked) every one of them would pass having asserted nothing — so the test
+    /// host must prove the engine is really there.
+    @Test("The test host links the real registration engine (no vacuous passes)")
+    func engineIsOnline() {
+        #expect(engine.isEngineOnline, "engine offline: \(engine.backendDescription)")
+    }
+
     // MARK: - Files import
 
     @Test("One image from Files fails gracefully with a clear message")

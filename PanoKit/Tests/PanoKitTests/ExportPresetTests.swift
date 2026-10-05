@@ -62,6 +62,14 @@ struct ExportPresetTests {
         SphericalStitchTests.readXMP(url).flatMap { GPanoParser.parse(xmp: $0) }
     }
 
+    /// Every test here (and in EnginePartialsTests) returns early when the engine is
+    /// offline; in a stub build they would all pass having checked nothing.
+    @Test("The package test build links the real registration engine (no vacuous passes)")
+    func engineIsOnline() {
+        let engine = PanoEngine()
+        #expect(engine.isEngineOnline, "engine offline: \(engine.backendDescription)")
+    }
+
     // MARK: - Container + depth per preset
 
     @Test("Standard (8-bit) writes an 8-bit HEIC carrying GPano")
