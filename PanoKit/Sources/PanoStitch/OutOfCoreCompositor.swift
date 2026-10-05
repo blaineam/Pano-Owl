@@ -1200,6 +1200,26 @@ struct OutOfCoreCompositor {
     }
 
     private func encodeRaw(data: [UInt8], width: Int, height: Int, to url: URL, bitDepth: BitDepth) throws {
+        // 8-bit output: narrow to RGBA8 first, exactly as the file-backed path does.
+        // Handed the RGBA16 canvas, ImageIO writes a 10-bit HEIC — so the Standard
+        // ("8-bit HEIC, smallest files") preset produced a 10-bit file for every canvas
+        // small enough to compose in memory (ExportPresetTests pins this).
+        if bitDepth == .eight {
+            let n = width * height * 4
+            var narrow = [UInt8](repeating: 0, count: n)
+            data.withUnsafeBytes { src in
+                let s16 = src.bindMemory(to: UInt16.self)
+                for i in 0..<n { narrow[i] = UInt8(truncatingIfNeeded: s16[i] >> 8) }
+            }
+            try narrow.withUnsafeBytes { raw in
+                let base = raw.bindMemory(to: UInt8.self).baseAddress
+                guard let cf = CFDataCreateWithBytesNoCopy(nil, base, raw.count, kCFAllocatorNull),
+                      let provider = CGDataProvider(data: cf) else { throw CompError.io("provider") }
+                try encode(provider: provider, width: width, height: height, to: url,
+                           bitDepth: bitDepth, sourceBits: 8)
+            }
+            return
+        }
         // Zero-copy: wrap the existing buffer (no second multi-hundred-MB allocation
         // at peak memory). The buffer outlives the synchronous encode.
         try data.withUnsafeBytes { raw in
