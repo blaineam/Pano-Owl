@@ -481,13 +481,23 @@ enum ContinuedStitchRunner {
         return String(localized: "Saved to Files › On My iPhone › Pano Owl › Panoramas. Allow Photos access in Settings to have panoramas land in your Photos library.")
     }
 
-    /// "Panorama <timestamp>.<ext>" inside `folder` — the Files-app copy's name.
+    /// "Panorama <timestamp>.<ext>" inside `folder` — the Files-app copy's name —
+    /// suffixed " 2", " 3", … when that name is taken. The stamp has one-second
+    /// resolution, and two jobs finishing in the same second used to collide:
+    /// `copyItem` threw, the job was reported failed and its directory deleted,
+    /// taking the finished panorama with it.
     static func deliveryDestination(for output: URL, in folder: URL, now: Date = .now) -> URL {
         let stamp = now.formatted(.iso8601.year().month().day()
             .time(includingFractionalSeconds: false).dateTimeSeparator(.space))
             .replacingOccurrences(of: ":", with: ".")
         let ext = output.pathExtension.isEmpty ? "img" : output.pathExtension
-        return folder.appendingPathComponent("Panorama \(stamp).\(ext)")
+        var dest = folder.appendingPathComponent("Panorama \(stamp).\(ext)")
+        var n = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            dest = folder.appendingPathComponent("Panorama \(stamp) \(n).\(ext)")
+            n += 1
+        }
+        return dest
     }
 
     // MARK: Notification
