@@ -112,7 +112,7 @@ struct LibraryView: View {
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            for file in imageFiles(in: url) {
+            for file in Self.imageFiles(in: url) {
                 if first == nil, let img = PlatformImage.downsampled(contentsOf: file, maxPixel: 6000) {
                     first = SendableImage(image: img, url: file)
                 }
@@ -122,7 +122,7 @@ struct LibraryView: View {
     }
 
     /// Expand a folder selection into its image files; pass a single image through.
-    private func imageFiles(in url: URL) -> [URL] {
+    nonisolated static func imageFiles(in url: URL) -> [URL] {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return [] }

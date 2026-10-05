@@ -67,12 +67,15 @@ enum PendingCaptureStore {
     }
 
     /// Durable folder holding the pending frames + manifest.
-    static let dir: URL = {
+    static var dir: URL { directoryOverride ?? defaultDir }
+    private static let defaultDir: URL = {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let d = base.appendingPathComponent("PendingCapture", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }()
+    /// Test seam: point the store at a scratch folder. Always nil in the app.
+    nonisolated(unsafe) static var directoryOverride: URL?
     private static var manifestURL: URL { dir.appendingPathComponent("manifest.json") }
 
     static func save(_ entries: [Entry]) {

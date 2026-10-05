@@ -63,10 +63,12 @@ enum ContinuedStitchRunner {
 
     /// Durable home for in-flight jobs — Application Support, not /tmp: a
     /// queued task may start after iOS purges temporary files.
-    private static var jobsRoot: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    static var jobsRoot: URL {
+        jobsRootOverride ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("IntentStitchJobs", isDirectory: true)
     }
+    /// Test seam: point job storage at a scratch folder. Always nil in the app.
+    nonisolated(unsafe) static var jobsRootOverride: URL?
 
     /// Create the directory for a new job (and sweep abandoned ones — e.g.
     /// queued tasks cancelled by the user swiping the app away).
@@ -77,7 +79,7 @@ enum ContinuedStitchRunner {
         return dir
     }
 
-    private static func sweepStaleJobs(olderThan age: TimeInterval = 24 * 3600) {
+    static func sweepStaleJobs(olderThan age: TimeInterval = 24 * 3600) {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: jobsRoot,
                                                         includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
@@ -113,7 +115,7 @@ enum ContinuedStitchRunner {
         try? JSONEncoder().encode(manifest).write(to: url)
     }
 
-    private static func loadJob(id: String) -> Job? {
+    static func loadJob(id: String) -> Job? {
         let dir = jobsRoot.appendingPathComponent(id, isDirectory: true)
         guard let data = try? Data(contentsOf: dir.appendingPathComponent("job.json")),
               let m = try? JSONDecoder().decode(JobManifest.self, from: data) else { return nil }
@@ -126,22 +128,26 @@ enum ContinuedStitchRunner {
     /// prompt. Skipped while a stitch is live — a running job's directory
     /// also exists. Called when the app becomes active.
     static func checkForPausedJob() {
-        Task { @MainActor in
-            guard case .idle = IntentStitchActivity.shared.phase else { return }
-            sweepStaleJobs()
-            let fm = FileManager.default
-            guard let entries = try? fm.contentsOfDirectory(at: jobsRoot, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
-            let candidates = entries
-                .filter { fm.fileExists(atPath: $0.appendingPathComponent("job.json").path) }
-                .sorted { a, b in
-                    let ma = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                    let mb = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                    return ma > mb
-                }
-            guard let dir = candidates.first, let job = loadJob(id: dir.lastPathComponent) else { return }
-            log.info("found paused job \(job.id, privacy: .public) (\(job.imageURLs.count) frames)")
-            IntentStitchActivity.shared.pausedJob = .init(id: job.id, photoCount: job.imageURLs.count)
-        }
+        Task { @MainActor in scanForPausedJob() }
+    }
+
+    /// The body of `checkForPausedJob`, synchronous on the main actor.
+    @MainActor
+    static func scanForPausedJob() {
+        guard case .idle = IntentStitchActivity.shared.phase else { return }
+        sweepStaleJobs()
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: jobsRoot, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let candidates = entries
+            .filter { fm.fileExists(atPath: $0.appendingPathComponent("job.json").path) }
+            .sorted { a, b in
+                let ma = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let mb = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return ma > mb
+            }
+        guard let dir = candidates.first, let job = loadJob(id: dir.lastPathComponent) else { return }
+        log.info("found paused job \(job.id, privacy: .public) (\(job.imageURLs.count) frames)")
+        IntentStitchActivity.shared.pausedJob = .init(id: job.id, photoCount: job.imageURLs.count)
     }
 
     /// Resume a paused job: the app is foregrounded (the prompt lives there),
@@ -460,11 +466,7 @@ enum ContinuedStitchRunner {
         let panoramas = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Panoramas", isDirectory: true)
         try fm.createDirectory(at: panoramas, withIntermediateDirectories: true)
-        let stamp = Date.now.formatted(.iso8601.year().month().day()
-            .time(includingFractionalSeconds: false).dateTimeSeparator(.space))
-            .replacingOccurrences(of: ":", with: ".")
-        let ext = output.pathExtension.isEmpty ? "img" : output.pathExtension
-        let dest = panoramas.appendingPathComponent("Panorama \(stamp).\(ext)")
+        let dest = deliveryDestination(for: output, in: panoramas)
         try fm.copyItem(at: output, to: dest)
 
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
@@ -477,6 +479,15 @@ enum ContinuedStitchRunner {
             }
         }
         return String(localized: "Saved to Files › On My iPhone › Pano Owl › Panoramas. Allow Photos access in Settings to have panoramas land in your Photos library.")
+    }
+
+    /// "Panorama <timestamp>.<ext>" inside `folder` — the Files-app copy's name.
+    static func deliveryDestination(for output: URL, in folder: URL, now: Date = .now) -> URL {
+        let stamp = now.formatted(.iso8601.year().month().day()
+            .time(includingFractionalSeconds: false).dateTimeSeparator(.space))
+            .replacingOccurrences(of: ":", with: ".")
+        let ext = output.pathExtension.isEmpty ? "img" : output.pathExtension
+        return folder.appendingPathComponent("Panorama \(stamp).\(ext)")
     }
 
     // MARK: Notification

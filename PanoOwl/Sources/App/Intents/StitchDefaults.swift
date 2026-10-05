@@ -14,33 +14,36 @@ enum StitchDefaults {
         case exportPreset = "stitch.exportPreset"           // ExportPresetOption rawValue
     }
 
+    /// Backing store. Test seam only — the app always uses `.standard`.
+    nonisolated(unsafe) static var store: UserDefaults = .standard
+
     static var projection: PanoProjection {
         get {
-            UserDefaults.standard.string(forKey: Key.defaultProjection.rawValue)
+            store.string(forKey: Key.defaultProjection.rawValue)
                 .flatMap(PanoProjection.init(rawValue:)) ?? .spherical
         }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.defaultProjection.rawValue) }
+        set { store.set(newValue.rawValue, forKey: Key.defaultProjection.rawValue) }
     }
 
     static var deghost: Bool {
-        get { UserDefaults.standard.bool(forKey: Key.deghostByDefault.rawValue) }   // default false
-        set { UserDefaults.standard.set(newValue, forKey: Key.deghostByDefault.rawValue) }
+        get { store.bool(forKey: Key.deghostByDefault.rawValue) }   // default false
+        set { store.set(newValue, forKey: Key.deghostByDefault.rawValue) }
     }
 
     static var autoCrop: Bool {
         get {
             // Default true — matches StitchOptions' own default.
-            UserDefaults.standard.object(forKey: Key.autoCropByDefault.rawValue) as? Bool ?? true
+            store.object(forKey: Key.autoCropByDefault.rawValue) as? Bool ?? true
         }
-        set { UserDefaults.standard.set(newValue, forKey: Key.autoCropByDefault.rawValue) }
+        set { store.set(newValue, forKey: Key.autoCropByDefault.rawValue) }
     }
 
     static var exportPreset: ExportPresetOption {
         get {
-            UserDefaults.standard.string(forKey: Key.exportPreset.rawValue)
+            store.string(forKey: Key.exportPreset.rawValue)
                 .flatMap(ExportPresetOption.init(rawValue:)) ?? .maximum
         }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: Key.exportPreset.rawValue) }
+        set { store.set(newValue.rawValue, forKey: Key.exportPreset.rawValue) }
     }
 
     /// The options a fresh stitch starts from (Stitch tab and the intent alike).

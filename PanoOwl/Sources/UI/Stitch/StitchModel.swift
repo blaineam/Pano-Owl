@@ -430,7 +430,7 @@ final class StitchModel {
     }
 
     /// Alternative projection/geometry pairs to try when the first attempt fails.
-    private func fallbackOptions() -> [StitchOptions] {
+    func fallbackOptions() -> [StitchOptions] {
         func variant(_ p: PanoProjection, _ g: CaptureGeometry) -> StitchOptions {
             var o = options
             o.projection = p
