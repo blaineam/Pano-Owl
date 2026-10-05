@@ -9,9 +9,10 @@
 //
 // SHAPE OF THIS REPO (verified, not assumed):
 //   • PanoOwl.xcodeproj targets: PanoOwl (iOS app), PanoOwlMac (macOS app),
-//     PanoOwlTests (bundle.unit-test, iOS, depends on PanoOwl).
-//     Schemes: PanoKit, PanoOwl, PanoOwlMac. PanoOwlTests has no scheme of its
-//     own — it rides the PanoOwl scheme's test action.
+//     PanoOwlTests (bundle.unit-test, iOS, hosted by PanoOwl) and PanoOwlMacTests
+//     (bundle.unit-test, macOS, hosted by PanoOwlMac — the same platform-agnostic
+//     test files). Schemes: PanoKit, PanoOwl, PanoOwlMac; each app scheme's test
+//     action carries its platform's bundle.
 //   • PanoKit/ is the local SPM engine package (PanoTypes, PanoMetal, PanoVision,
 //     PanoMetadata, PanoCapture, PanoViewer, PanoStitch, PanoCore + the CVBridge
 //     C++ shim over a vendored lean OpenCV xcframework), with PanoKitTests —
@@ -59,27 +60,66 @@ export default {
     //    target and not the package: the GPU/runtime tests need the app host on a
     //    simulator, and running them per-function with `-only-testing` has
     //    previously produced vacuously green runs — always run the whole bundle.
+    //
+    //    Also carries the app-level coverage: PendingCaptureStore crash recovery
+    //    (incl. pre-2.3 manifest decode), Shortcuts job durability
+    //    (ContinuedStitchRunner, iOS-only), App Intents + StitchDefaults, the
+    //    StitchModel workflow, 360° placement, the edit model, capture settings.
+    //
+    //    Destination pins the OS: two runtimes (26.5 and 27.0) are installed, and a
+    //    bare name matched both — ambiguous, and liable to boot a second simulator.
     ios: {
       type: 'xcodebuild-test',
       project: 'PanoOwl.xcodeproj',
       scheme: 'PanoOwl',
-      destination: 'platform=iOS Simulator,name=iPhone 17 Pro Max',
+      xcodegen: true,
+      destination: 'platform=iOS Simulator,name=iPhone 17 Pro,OS=27.0',
       description: 'iOS simulator tests (PanoOwl scheme → PanoOwlTests)',
+      tags: ['regression'],
     },
 
-    // ── macOS. PanoOwlMac shares PanoOwl/Sources minus the iOS-only capture
-    //    files and has NO XCTest target of its own (its logic is covered by
-    //    `core` + `ios`), so the meaningful gate is that it compiles cleanly on
-    //    the macOS destination — that is what catches a shared-source file that
-    //    forgot its `#if os(iOS)` guard or an App Intents API missing on macOS 15.
+    // ── macOS build. PanoOwlMac shares PanoOwl/Sources minus the iOS-only
+    //    capture files; this is the cheap compile gate that catches a shared-source
+    //    file that forgot its `#if os(iOS)` guard or an App Intents API missing on
+    //    macOS 15. `macos-unit` below runs the tests (and so builds too); this stays
+    //    for a fast build-only signal.
     macos: {
       type: 'xcodebuild-test',
       action: 'build',
       platform: 'macos',
       project: 'PanoOwl.xcodeproj',
+      xcodegen: true,
       scheme: 'PanoOwlMac',
       destination: 'platform=macOS',
-      description: 'macOS build (PanoOwlMac scheme) — no XCTest target exists',
+      description: 'macOS build (PanoOwlMac scheme)',
+    },
+
+    // ── macOS app tests: PanoOwlMacTests, hosted by the native Mac app. The same
+    //    platform-agnostic files as PanoOwlTests (capture recovery store, App
+    //    Intents + defaults incl. the macOS inline Stitch Panorama guard, the
+    //    StitchModel workflow on the Mac's Metal GPU, 360° placement, the edit
+    //    model, Files folder expansion, the quality gate). Excludes the iOS-only
+    //    capture/drift sources and the Simulator memory-budget suites.
+    'macos-unit': {
+      type: 'xcodebuild-test',
+      platform: 'macos',
+      project: 'PanoOwl.xcodeproj',
+      scheme: 'PanoOwlMac',
+      xcodegen: true,
+      destination: 'platform=macOS',
+      description: 'macOS app tests (PanoOwlMac scheme → PanoOwlMacTests)',
+      tags: ['regression'],
+    },
+
+    // ── String catalogs: every key translated in all nine languages, format
+    //    arguments matching the source by position AND type, Siri phrases keeping
+    //    ${applicationName}. Pure Node, ~50 ms.
+    l10n: {
+      type: 'cmd',
+      cmd: 'node',
+      args: ['--test', 'Scripts/l10n-check.test.mjs'],
+      description: 'xcstrings completeness + format-specifier consistency (Localizable, InfoPlist, AppShortcuts)',
+      tags: ['regression'],
     },
 
     // ── Stitch-quality regression corpus. Stitches every case under $PANO_CORPUS,
@@ -118,13 +158,15 @@ export default {
     },
   },
 
-  // No dedicated migration harness; `core` carries the engine regressions
-  // (backend parity, planar/spherical composition, adjuster retry).
-  migration: ['core'],
+  // `core` carries the engine regressions (backend parity, planar/spherical
+  // composition, adjuster retry); `ios` carries the on-disk formats a new build
+  // must still read — the pre-2.3 PendingCaptureStore manifest and the Shortcuts
+  // job.json.
+  migration: ['core', 'ios'],
 
   // `corpus` is deliberately absent: it self-skips without $PANO_CORPUS, so
   // requiring it green would be requiring a no-op. Add it once the corpus exists
   // on the release machine and a baseline has been frozen from output someone
   // actually looked at.
-  release: { requireGreen: ['core', 'ios', 'macos', 'panocheck'] },
+  release: { requireGreen: ['core', 'ios', 'macos', 'macos-unit', 'panocheck', 'l10n'] },
 };

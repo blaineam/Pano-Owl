@@ -50,6 +50,35 @@ packages:
   PanoKit:
     path: PanoKit
 
+# The macOS app's scheme, spelled out (rather than a target `scheme:` block like
+# PanoOwl's) so the TEST action alone can carry an environment variable:
+# `xcodebuild test` runs the host app unsigned and therefore UNSANDBOXED, so the
+# engine's crash-surviving diag log (Documents/stitch-diag.log) would resolve to
+# the real ~/Documents — a TCC-protected (and iCloud-synced) folder, where the
+# open() blocks the test host on a permission prompt. CFFIXED_USER_HOME points the
+# test host's home at a scratch folder instead. Run, profile and archive are the
+# defaults Xcode would give the target.
+schemes:
+  PanoOwlMac:
+    build:
+      targets:
+        PanoOwlMac: all
+        PanoOwlMacTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PanoOwlMacTests
+      environmentVariables:
+        CFFIXED_USER_HOME: /tmp/PanoOwlMacTests-home
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
 targets:
 
   PanoOwl:
@@ -178,4 +207,32 @@ targets:
         # ("PanoOwl.app"), and since 2.5.2 the product is "Pano Owl.app" — the
         # derived path pointed at an app that no longer exists.
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pano Owl.app/Pano Owl"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+  # macOS-hosted app tests. The SAME platform-agnostic test files as PanoOwlTests
+  # (capture recovery, Shortcuts intents + defaults, 360 placement, the edit model,
+  # Files folder expansion, the Stitch tab model, the quality gate), compiled against
+  # the PanoOwlMac app. Excluded: tests of iOS-only sources (ARCaptureController,
+  # drift) and the Simulator memory-budget/runtime suites, whose budgets are
+  # device-shaped; files guarded `#if os(iOS)` compile to nothing here.
+  PanoOwlMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: PanoOwlTests
+        excludes:
+          - "Resources/**"
+          - "DriftIntegratorTests.swift"
+          - "MemoryBudgetTests.swift"
+          - "StitchRuntimeTests.swift"
+          - "CorrectionApplyBudgetTests.swift"
+    dependencies:
+      - target: PanoOwlMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPanoMacTests
+        GENERATE_INFOPLIST_FILE: YES
+        MACOSX_DEPLOYMENT_TARGET: "15.0"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pano Owl.app/Contents/MacOS/Pano Owl"
         BUNDLE_LOADER: "$(TEST_HOST)"
