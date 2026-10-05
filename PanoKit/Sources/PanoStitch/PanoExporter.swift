@@ -164,7 +164,17 @@ struct PanoExporter {
             } catch {
                 throw PanoError.io("Couldn't write 16-bit PNG: \(error.localizedDescription)")
             }
-        case .ten, .eight:
+        case .ten:
+            // 10-bit HEIF proper. `.ten` used to share the `.eight` branch below, so the
+            // "10-bit" preset wrote an 8-bit file from this exporter (the HDR exposure
+            // fuse is what reaches it — HDRFuseOutputTests pins the depth).
+            do {
+                try ciContext.writeHEIF10Representation(of: ci, to: url,
+                                                        colorSpace: colorSpace, options: [:])
+            } catch {
+                throw PanoError.io("Couldn't write 10-bit HEIF: \(error.localizedDescription)")
+            }
+        case .eight:
             do {
                 try ciContext.writeHEIFRepresentation(of: ci, to: url, format: .RGBA8,
                                                       colorSpace: colorSpace, options: [:])
