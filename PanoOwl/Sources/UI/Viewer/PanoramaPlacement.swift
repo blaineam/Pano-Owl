@@ -50,6 +50,23 @@ enum PanoramaPlacement {
         #endif
     }
 
+    /// Write `image` as PNG. When `spherical`, it's tagged as a full 360×180 equirect with
+    /// GPano XMP — a bare PNG (e.g. a Twinmotion render) carries no panorama signal, so
+    /// Photos and Vision Pro showed it as a flat photo even though the in-app viewer
+    /// wrapped it fine.
+    @discardableResult
+    static func writePNG(_ image: CGImage, spherical: Bool, to url: URL) -> Bool {
+        guard let dst = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)
+        else { return false }
+        let packet = GPanoMetadata.fullSphere(width: image.width, height: image.height).xmpPacket()
+        if spherical, let md = CGImageMetadataCreateFromXMPData(Data(packet.utf8) as CFData) {
+            CGImageDestinationAddImageAndMetadata(dst, image, md, nil)
+        } else {
+            CGImageDestinationAddImage(dst, image, nil)
+        }
+        return CGImageDestinationFinalize(dst)
+    }
+
     /// GPano metadata from the file's XMP (ImageIO surfaces XMP for PNG/HEIC/TIFF alike).
     private static func gpano(from src: CGImageSource) -> GPanoMetadata? {
         guard let meta = CGImageSourceCopyMetadataAtIndex(src, 0, nil),

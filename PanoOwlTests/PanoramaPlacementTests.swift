@@ -139,6 +139,35 @@ struct PanoramaPlacementTests {
         #expect(p.isRed(0, 0) && p.isRed(299, 99))
     }
 
+    /// GPano read back out of a written file, or nil when it carries none.
+    static func readGPano(_ url: URL) -> GPanoMetadata? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let md = CGImageSourceCopyMetadataAtIndex(src, 0, nil),
+              let xmp = CGImageMetadataCreateXMPData(md, nil) as Data? else { return nil }
+        return GPanoParser.parse(xmp: String(decoding: xmp, as: UTF8.self))
+    }
+
+    @Test("Library save tags a 2:1 PNG as a full-sphere equirect (Photos / Vision Pro see a 360)")
+    func librarySaveTagsSphere() throws {
+        let dir = try Self.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("render.png")
+        #expect(PanoramaPlacement.writePNG(Self.red(800, 400), spherical: true, to: url))
+        let meta = try #require(Self.readGPano(url), "saved 2:1 PNG carries no GPano XMP")
+        #expect(meta == .fullSphere(width: 800, height: 400))
+        let src = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        #expect(CGImageSourceGetType(src) as String? == UTType.png.identifier)
+    }
+
+    @Test("Library save leaves a non-spherical image untagged")
+    func librarySavePlainUntagged() throws {
+        let dir = try Self.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("plain.png")
+        #expect(PanoramaPlacement.writePNG(Self.red(300, 100), spherical: false, to: url))
+        #expect(Self.readGPano(url) == nil)
+    }
+
     @Test("An unreadable file gives nil")
     func unreadable() throws {
         let dir = try Self.tempDir()

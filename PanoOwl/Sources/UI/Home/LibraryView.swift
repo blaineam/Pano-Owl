@@ -301,12 +301,13 @@ private struct PanoWorkbench: View {
         .preferredColorScheme(.dark)
     }
 
-    /// Persist the current image to a temp PNG for Files export.
+    /// Persist the current image to a temp PNG for Files/Photos export — GPano-tagged
+    /// when it's 2:1, so Photos and Vision Pro open it as a 360.
     private func writableURL() -> URL? {
-        guard let data = current.pngRepresentation() else { return nil }
+        guard let cg = current.cgImageValue else { return nil }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("PanoOwl-\(UUID().uuidString).png")
-        try? data.write(to: url)
+        guard PanoramaPlacement.writePNG(cg, spherical: looksSpherical, to: url) else { return nil }
         return url
     }
 
