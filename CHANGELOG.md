@@ -4,6 +4,42 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [2.5.5] — 2026-10-08
+
+### Fixed
+- **Panoramas saved from the gallery now open as 360° in Photos and on Apple
+  Vision Pro.** The gallery's Save to Photos and Save to Files wrote a bare PNG
+  with no panorama metadata, so a 2:1 equirectangular image — a 4096×2048 render
+  from a 3D tool, say — showed up as a flat photo everywhere except Pano Owl's
+  own viewer. The export now embeds full-sphere GPano XMP (equirectangular,
+  full-pano and cropped-area size, UsePanoramaViewer) when the image is 2:1 to
+  within ±0.05 (4096×2048, 8000×4096). Any other shape is saved untagged —
+  deliberately not the looser ±0.25 test behind the in-app 360 button, which
+  would have saved ordinary 16:9 photos as spheres. The PNG is also encoded once per image instead of on
+  every redraw of the workbench, which stalled the sheet on large images and
+  left a temp file behind each time.
+- **The Standard export preset writes an 8-bit HEIC.** A canvas small enough to
+  compose in memory was encoded from the 16-bit buffer, so "8-bit HEIC, smallest
+  files" quietly produced a 10-bit one.
+- **A 10-bit exposure fuse writes a 10-bit HEIF.** The 10-bit preset was routed
+  through the 8-bit writer for HDR fuses.
+- **Shortcuts never loses a panorama that finishes in the same second as
+  another.** Both targeted the same file name; the second copy failed, the run
+  reported "Stitch failed" and its job folder — finished panorama included — was
+  deleted. The name now gets a suffix.
+- **macOS: images report their real pixel size.** A CGImage-backed image
+  claimed twice its width and height on a Retina display.
+
+### Tests
+- `LibraryExportTests` (iOS and macOS app bundles): every GPano field read back
+  through ImageIO for a 2:1 export, a full 4096×2048 render, the ±0.05 aspect
+  boundary on both sides (16:9 never tagged), non-2:1 images left untagged, bit-exact pixel round
+  trips tagged and untagged, the tagged file opening in the viewer as a full
+  sphere, unique export names, and write failures reported as failures.
+- App test bundles for iOS and macOS, a string-catalog gate, export-preset and
+  engine-partials tests in PanoKit, and an engine-online gate so a stub build
+  can't pass the engine tests vacuously.
+
 ## [2.5.4] — 2026-09-24
 
 ### Fixed

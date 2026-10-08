@@ -244,6 +244,7 @@ private struct PanoWorkbench: View {
     @State private var showEdit = false
     @State private var show360 = false
     @State private var saved = false
+    @State private var exportURL: URL?
 
     init(initial: SendableImage) {
         _current = State(initialValue: initial.image)
@@ -273,7 +274,7 @@ private struct PanoWorkbench: View {
                         Label(saved ? "Saved" : "Save to Photos", systemImage: saved ? "checkmark.circle.fill" : "square.and.arrow.down")
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }.buttonStyle(.borderedProminent).disabled(saved)
-                    if let url = writableURL() {
+                    if let url = exportURL {
                         ShareLink(item: url) {
                             Label("Save to Files", systemImage: "folder.badge.plus").frame(maxWidth: .infinity).padding(.vertical, 6)
                         }.buttonStyle(.bordered)
@@ -281,6 +282,10 @@ private struct PanoWorkbench: View {
                 }.padding([.horizontal, .bottom])
             }
             .background(Color.black)
+            // Encode the export once per image, not on every body pass — a 4096×2048
+            // PNG encode per redraw stalled the sheet and left a temp file each time.
+            // (Re-runs on reappear too, e.g. back from Edit; the old file is replaced.)
+            .task(id: ObjectIdentifier(current)) { refreshExport() }
             .navigationTitle("Panorama")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -302,18 +307,17 @@ private struct PanoWorkbench: View {
     }
 
     /// Persist the current image to a temp PNG for Files/Photos export — GPano-tagged
-    /// when it's 2:1, so Photos and Vision Pro open it as a 360.
-    private func writableURL() -> URL? {
-        guard let cg = current.cgImageValue else { return nil }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PanoOwl-\(UUID().uuidString).png")
-        guard PanoramaPlacement.writePNG(cg, spherical: looksSpherical, to: url) else { return nil }
-        return url
+    /// when it's 2:1 (see `PanoramaPlacement.isFullSphereAspect`), so Photos and Vision
+    /// Pro open it as a 360.
+    private func refreshExport() {
+        if let old = exportURL { try? FileManager.default.removeItem(at: old) }
+        exportURL = PanoramaPlacement.libraryExportPNG(current)
     }
 
     private func saveToPhotos() async {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited, let url = writableURL() else { return }
+        if exportURL == nil { refreshExport() }
+        guard status == .authorized || status == .limited, let url = exportURL else { return }
         try? await addToPhotoLibrary([url])   // nonisolated — avoids the main-actor trap
         saved = true
     }

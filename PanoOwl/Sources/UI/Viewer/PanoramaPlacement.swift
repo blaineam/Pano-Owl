@@ -50,6 +50,31 @@ enum PanoramaPlacement {
         #endif
     }
 
+    /// How far a width:height ratio may stray from 2:1 and still be TAGGED as a full
+    /// 360×180 sphere on export. Real equirectangular renders are 2:1 to within a few
+    /// pixels (4096×2048, 4096×2050, 8000×4096 = 1.95:1). This is deliberately much
+    /// tighter than the workbench's ±0.25 "offer the 360 button" test: that one only
+    /// changes how Pano Owl previews the image, while the tag is written into the file
+    /// and makes Photos and Vision Pro wrap it around you — at ±0.25 an ordinary 16:9
+    /// photo (1.78:1) would have been saved as a 360.
+    static let fullSphereAspectTolerance = 0.05
+
+    /// True when an image of `width`×`height` is shaped like a full equirectangular sphere.
+    static func isFullSphereAspect(width: Double, height: Double) -> Bool {
+        height > 0 && width > 0 && abs(width / height - 2) < fullSphereAspectTolerance
+    }
+
+    /// The gallery's Save to Photos / Save to Files export: `image` as a PNG in `directory`,
+    /// GPano-tagged as a full sphere when it is ~2:1. Returns the file, or nil when the
+    /// image has no bitmap or the write fails.
+    static func libraryExportPNG(_ image: PlatformImage,
+                                 in directory: URL = FileManager.default.temporaryDirectory) -> URL? {
+        guard let cg = image.cgImageValue else { return nil }
+        let url = directory.appendingPathComponent("PanoOwl-\(UUID().uuidString).png")
+        let spherical = isFullSphereAspect(width: Double(cg.width), height: Double(cg.height))
+        return writePNG(cg, spherical: spherical, to: url) ? url : nil
+    }
+
     /// Write `image` as PNG. When `spherical`, it's tagged as a full 360×180 equirect with
     /// GPano XMP — a bare PNG (e.g. a Twinmotion render) carries no panorama signal, so
     /// Photos and Vision Pro showed it as a flat photo even though the in-app viewer
@@ -58,8 +83,9 @@ enum PanoramaPlacement {
     static func writePNG(_ image: CGImage, spherical: Bool, to url: URL) -> Bool {
         guard let dst = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)
         else { return false }
-        let packet = GPanoMetadata.fullSphere(width: image.width, height: image.height).xmpPacket()
-        if spherical, let md = CGImageMetadataCreateFromXMPData(Data(packet.utf8) as CFData) {
+        if spherical {
+            let packet = GPanoMetadata.fullSphere(width: image.width, height: image.height).xmpPacket()
+            guard let md = CGImageMetadataCreateFromXMPData(Data(packet.utf8) as CFData) else { return false }
             CGImageDestinationAddImageAndMetadata(dst, image, md, nil)
         } else {
             CGImageDestinationAddImage(dst, image, nil)
