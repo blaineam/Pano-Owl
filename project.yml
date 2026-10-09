@@ -111,7 +111,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         MARKETING_VERSION: "2.5.5"
-        CURRENT_PROJECT_VERSION: "144"
+        CURRENT_PROJECT_VERSION: "145"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES
@@ -156,7 +156,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         MARKETING_VERSION: "2.5.5"
-        CURRENT_PROJECT_VERSION: "144"
+        CURRENT_PROJECT_VERSION: "145"
         MACOSX_DEPLOYMENT_TARGET: "15.0"
         # APPLE SILICON ONLY, declared rather than discovered. Xcode Cloud builds
         # macOS with the standard architectures, which includes x86_64, and the

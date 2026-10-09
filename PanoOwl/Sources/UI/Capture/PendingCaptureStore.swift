@@ -82,6 +82,36 @@ enum PendingCaptureStore {
         if let data = try? JSONEncoder().encode(entries) { try? data.write(to: manifestURL) }
     }
 
+    /// Write one captured cell into `dir`: the registration frame plus, for HDR, every raw
+    /// bracket frame alongside (dark→bright) for layer stitching. Bracket URLs are nil
+    /// unless every bracket landed.
+    ///
+    /// When the registration frame IS one of the brackets (the HDR path hands over the
+    /// middle exposure), it's never written twice: its URL is that bracket's file. With
+    /// ~75 MB ProRAW frames the copy was a third of every bracketed cell's disk writes.
+    static func writeFrame(_ data: Data, brackets: [Data]?, cellID: Int,
+                           ext: String) throws -> (url: URL, brackets: [URL]?) {
+        if let brackets, brackets.count >= 2 {
+            var urls: [URL] = []
+            for (i, d) in brackets.enumerated() {
+                let u = dir.appendingPathComponent("ar-\(cellID)-e\(i)-\(UUID().uuidString).\(ext)")
+                if (try? d.write(to: u)) != nil { urls.append(u) }
+            }
+            if urls.count == brackets.count {
+                if let i = brackets.firstIndex(of: data) { return (urls[i], urls) }
+            } else {
+                urls.forEach { try? FileManager.default.removeItem(at: $0) }
+                urls = []
+            }
+            let url = dir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).\(ext)")
+            do { try data.write(to: url) } catch { urls.forEach { try? FileManager.default.removeItem(at: $0) }; throw error }
+            return (url, urls.isEmpty ? nil : urls)
+        }
+        let url = dir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).\(ext)")
+        try data.write(to: url)
+        return (url, nil)
+    }
+
     /// Manifest entries whose frame file still exists.
     static func entries() -> [Entry] {
         guard let data = try? Data(contentsOf: manifestURL),

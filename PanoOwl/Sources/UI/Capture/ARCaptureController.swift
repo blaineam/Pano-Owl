@@ -319,8 +319,6 @@ final class ARCaptureController: NSObject {
     private let toleranceRad = Float(8 * Double.pi / 180)   // ~8° on-target window
 
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-    /// Durable folder so captured frames survive a crash/relaunch (resume → re-stitch).
-    private let captureDir = PendingCaptureStore.dir
     static func captureDiag(_ msg: String) {
         guard let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
             .appendingPathComponent("capture-diag.log") else { return }
@@ -1374,19 +1372,9 @@ final class ARCaptureController: NSObject {
             if t == "com.adobe.raw-image" || t.hasSuffix(".dng") { return "dng" }
             return UTType(t)?.preferredFilenameExtension ?? "heic"
         }()
-        let url = captureDir.appendingPathComponent("ar-\(cellID)-\(UUID().uuidString).\(ext)")
-        do { try data.write(to: url) } catch { statusText = "Couldn't save the frame."; return }
-        // HDR: keep every raw bracket frame alongside (dark→bright) for layer stitching.
-        var bracketURLs: [URL]?
-        if let brackets, brackets.count >= 2 {
-            var urls: [URL] = []
-            for (i, d) in brackets.enumerated() {
-                let u = captureDir.appendingPathComponent("ar-\(cellID)-e\(i)-\(UUID().uuidString).\(ext)")
-                if (try? d.write(to: u)) != nil { urls.append(u) }
-            }
-            if urls.count == brackets.count { bracketURLs = urls }
-            else { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
-        }
+        let url: URL, bracketURLs: [URL]?
+        do { (url, bracketURLs) = try PendingCaptureStore.writeFrame(data, brackets: brackets, cellID: cellID, ext: ext) }
+        catch { statusText = "Couldn't save the frame."; return }
         let thumb = PlatformImage.downsampled(contentsOf: url, maxPixel: 240)
         captures.append(ARCapturedFrame(cellID: cellID, url: url, yaw: yaw, pitch: pitch,
                                         thumbnail: thumb, brackets: bracketURLs,

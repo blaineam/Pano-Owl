@@ -199,6 +199,56 @@ struct PendingCaptureStoreTests {
         }
     }
 
+    // MARK: - Frame writes
+
+    /// Total bytes of every file in `dir` (what the capture actually cost the disk).
+    private func bytesOnDisk(_ dir: URL) throws -> Int {
+        try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])
+            .reduce(0) { $0 + (try $1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+    }
+
+    @Test("A single frame is written once, byte for byte")
+    func writeSingleFrame() throws {
+        try withStore { dir in
+            let frame = Data(repeating: 7, count: 4096)
+            let (url, brackets) = try PendingCaptureStore.writeFrame(frame, brackets: nil, cellID: 3, ext: "heic")
+            #expect(brackets == nil)
+            #expect(try Data(contentsOf: url) == frame)
+            #expect(try bytesOnDisk(dir) == frame.count)
+        }
+    }
+
+    /// App Store disk-write diagnostic (2.5.4): the HDR path wrote the 0 EV frame AND the
+    /// same bytes again as the middle bracket — with 75 MB ProRAW frames, a third of every
+    /// bracketed cell's writes were a duplicate.
+    @Test("An HDR cell writes each bracket once — the 0 EV frame is the middle bracket's file, not a copy")
+    func writeBracketsWithoutDuplicate() throws {
+        try withStore { dir in
+            let brackets = (0..<3).map { Data(repeating: UInt8($0), count: 4096 * ($0 + 1)) }
+            let frame = brackets[brackets.count / 2]
+            let (url, urls) = try PendingCaptureStore.writeFrame(frame, brackets: brackets, cellID: 5, ext: "dng")
+            let bracketURLs = try #require(urls)
+            #expect(bracketURLs.count == 3)
+            #expect(try bracketURLs.map { try Data(contentsOf: $0) } == brackets, "dark→bright, intact")
+            #expect(try Data(contentsOf: url) == frame)
+            #expect(url == bracketURLs[1], "the registration frame reuses the middle bracket file")
+            #expect(try bytesOnDisk(dir) == brackets.reduce(0) { $0 + $1.count },
+                    "no byte is written twice")
+        }
+    }
+
+    @Test("A registration frame that isn't one of the brackets is still written")
+    func writeBracketsDistinctFrame() throws {
+        try withStore { dir in
+            let brackets = [Data(repeating: 1, count: 100), Data(repeating: 2, count: 100)]
+            let frame = Data(repeating: 9, count: 100)
+            let (url, urls) = try PendingCaptureStore.writeFrame(frame, brackets: brackets, cellID: 1, ext: "heic")
+            #expect(try Data(contentsOf: url) == frame)
+            #expect(try #require(urls).contains(url) == false)
+            #expect(try bytesOnDisk(dir) == 300)
+        }
+    }
+
     // MARK: - Cameras
 
     @Test("cameras() is nil with no measured camera, and parallel to urls() otherwise")

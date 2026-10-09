@@ -27,10 +27,18 @@ semantic versioning.
   another.** Both targeted the same file name; the second copy failed, the run
   reported "Stitch failed" and its job folder — finished panorama included — was
   deleted. The name now gets a suffix.
+- **HDR capture writes each bracket once.** Every bracketed cell saved its 0 EV
+  frame twice — once as the registration frame and again as the middle
+  bracket — so with ProRAW (~75 MB a frame) a third of an HDR session's disk
+  writes were a duplicate, enough for iOS to flag 2.5.4 for excessive writes.
+  The registration frame now is the middle bracket's file.
 - **macOS: images report their real pixel size.** A CGImage-backed image
   claimed twice its width and height on a Retina display.
 
 ### Tests
+- `PendingCaptureStoreTests`: an HDR cell's bytes on disk equal its brackets'
+  (no byte written twice), with the 0 EV frame resolving to the middle
+  bracket; single frames and a non-bracket registration frame still write.
 - `LibraryExportTests` (iOS and macOS app bundles): every GPano field read back
   through ImageIO for a 2:1 export, a full 4096×2048 render, the ±0.05 aspect
   boundary on both sides (16:9 never tagged), non-2:1 images left untagged, bit-exact pixel round
