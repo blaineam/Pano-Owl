@@ -65,6 +65,9 @@ final class StitchModel {
     /// The un-edited stitch, kept so edits can be reverted (even after applying) and
     /// projection changes can restore instantly.
     private(set) var originalResultURL: URL?
+    /// Pixel size of `originalResultURL` — an edit (a quarter turn, a crop) changes the
+    /// on-screen size, and Revert must put the original's back with its pixels.
+    private var originalResultSize: CGSize = .zero
     var canRevert: Bool { originalResultURL != nil && originalResultURL != resultURL }
     /// Cache of each projection's rendered result (kept in tmp this session) so
     /// switching projection and back is instant instead of re-stitching. The measured
@@ -463,7 +466,10 @@ final class StitchModel {
         resultURL = url
         resultSize = size
         didSave = false   // a newly-shown result (stitch/reproject/edit/revert) is unsaved
-        if markOriginal { originalResultURL = url }   // pre-edit stitch, for Revert
+        if markOriginal {
+            originalResultURL = url; originalResultSize = size   // pre-edit stitch, for Revert
+            editResolutionNotice = nil   // an unedited render carries no edit's notice
+        }
         #if os(iOS)
         resultImage = UIImage(cgImage: cg)
         #else
@@ -538,7 +544,8 @@ final class StitchModel {
     /// Discard edits and go back to the original stitch — works even after applying.
     func revertToOriginal() {
         guard let url = originalResultURL else { return }
-        _ = presentResult(url: url, size: resultSize)
+        _ = presentResult(url: url, size: originalResultSize)
+        editResolutionNotice = nil   // the original is full resolution
         didSave = false
     }
 

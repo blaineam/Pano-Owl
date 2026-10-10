@@ -219,7 +219,28 @@ struct StitchModelTests {
 
         model.revertToOriginal()
         #expect(model.resultURL == original)
+        #expect(model.resultSize == originalSize, "Revert must restore the original's dimensions, not keep the edit's")
         #expect(!model.canRevert)
+    }
+
+    @Test("Reverting a reduced-resolution edit, or stitching afresh, drops the edit's notice")
+    func editNoticeDoesNotOutliveTheEdit() async throws {
+        let dir = try Self.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        guard let model = try await stitchedModel(dir) else { return }
+        let image = try #require(model.resultImage)
+        let applied = CorrectionModel.Applied(url: nil, image: image, size: image.pixelSize,
+                                              reducedResolutionNotice: "smaller copy")
+        model.applyCorrected(applied)
+        #expect(model.editResolutionNotice == "smaller copy")
+        model.revertToOriginal()
+        #expect(model.editResolutionNotice == nil, "the original is full resolution — the notice no longer applies")
+
+        model.applyCorrected(applied)
+        #expect(model.editResolutionNotice != nil)
+        await model.stitchFromFiles(try Self.halves(in: dir), using: engine)
+        try #require(model.phase == .done)
+        #expect(model.editResolutionNotice == nil, "a fresh stitch is unedited")
     }
 
     @Test("An in-memory edit (reduced-resolution path) is written to disk and carries its notice")
