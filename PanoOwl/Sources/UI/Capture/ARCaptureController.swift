@@ -75,8 +75,8 @@ final class ARCaptureController: NSObject {
     /// (up to 48MP) frame on the chosen lens with locked focus/exposure, then ARKit
     /// resumes — all under the flash so the swap is invisible. ARKit only tracks/guides.
     private let avcam = CameraSession()
-    var currentLens: CameraController.Lens = .wide
-    var availableLenses: [CameraController.Lens] = [.wide]
+    var currentLens: CameraLens = .wide
+    var availableLenses: [CameraLens] = [.wide]
     var settingsLocked = true
     private var avConfigured = false
     private var arConfig: ARWorldTrackingConfiguration?
@@ -1106,7 +1106,7 @@ final class ARCaptureController: NSObject {
 
     // MARK: - Capture
 
-    func selectLens(_ lens: CameraController.Lens) {
+    func selectLens(_ lens: CameraLens) {
         guard lens != currentLens else { return }
         currentLens = lens
         avConfigured = false   // reconfigure AVCapture with the new lens on the next still
@@ -1251,11 +1251,11 @@ final class ARCaptureController: NSObject {
             }
         } else {
             avcam.configure(preferred: currentLens.deviceType,
-                            candidates: CameraController.Lens.allCases.map(\.deviceType)) { [weak self] present, _ in
+                            candidates: CameraLens.allCases.map(\.deviceType)) { [weak self] present, _ in
                 Task { @MainActor in
                     guard let self else { return }
                     self.avConfigured = true
-                    let lenses = CameraController.Lens.allCases.filter { present.contains($0.deviceType) }
+                    let lenses = CameraLens.allCases.filter { present.contains($0.deviceType) }
                     self.availableLenses = lenses.isEmpty ? [.wide] : lenses
                     self.hybridGrab(cellID: cellID, yaw: yaw, pitch: pitch, settle: settle)
                 }

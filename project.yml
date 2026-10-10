@@ -131,10 +131,8 @@ targets:
           # it is plain Foundation and the shared StitchView reads it.
           - "UI/Capture/ARCaptureController.swift"
           - "UI/Capture/ARCaptureView.swift"
-          - "UI/Capture/CameraController.swift"
-          - "UI/Capture/CameraPreview.swift"
+          - "UI/Capture/CameraSession.swift"
           - "UI/Capture/CaptureConfig.swift"
-          - "UI/Capture/CaptureView.swift"
           - "UI/Capture/DemoCaptureView.swift"
       - path: PanoOwl/Resources/Assets.xcassets
       - path: PanoOwl/Resources/AppIcon.icns
