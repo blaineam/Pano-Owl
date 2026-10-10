@@ -59,6 +59,29 @@ packages:
 # test host's home at a scratch folder instead. Run, profile and archive are the
 # defaults Xcode would give the target.
 schemes:
+  # macOS UI tests run against PanoOwlMacUITestHost, never the shipping PanoOwlMac: the
+  # XCUITest runner launches the host app for real, and the shipping Debug app shares the
+  # App Store bundle id — and so the owner's sandbox container — with the installed Pano Owl.
+  PanoOwlMacUITests:
+    build:
+      targets:
+        PanoOwlMacUITestHost: all
+        PanoOwlMacUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PanoOwlMacUITests
+      environmentVariables:
+        CFFIXED_USER_HOME: /tmp/PanoOwlMacUITests-home
+    profile:
+      config: Debug
+    analyze:
+      config: Debug
+    archive:
+      config: Debug
+
   PanoOwlMac:
     build:
       targets:
@@ -91,6 +114,10 @@ targets:
     scheme:
       testTargets:
         - PanoOwlTests
+        # XCUITest (iPhone + iPad). Soren's `ios` suite pins `-only-testing:PanoOwlTests`
+        # and `ui`/`ui-ipad` pin `-only-testing:PanoOwlUITests`; `all-iphone` runs both
+        # for the merged coverage figure.
+        - PanoOwlUITests
     sources:
       - path: PanoOwl/Sources
       - path: PanoOwl/Resources/Assets.xcassets
@@ -234,3 +261,85 @@ targets:
         MACOSX_DEPLOYMENT_TARGET: "15.0"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pano Owl.app/Contents/MacOS/Pano Owl"
         BUNDLE_LOADER: "$(TEST_HOST)"
+
+  # ---------- UI tests (XCUITest). The app runs with the DEBUG-only `-UITestMode` launch
+  # argument (PanoOwl/Sources/App/UITestMode.swift): scratch storage per launch, volatile
+  # defaults, a generated fake photo library, Photos writes recorded instead of made, and
+  # "From Files" fed generated fixture frames that the real engine stitches.
+  PanoOwlUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: PanoOwlUITests
+    dependencies:
+      - target: PanoOwl
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPanoUITests
+        # XCUIElement APIs are main-actor annotated; Swift 5 / minimal checking, as the
+        # other apps' UI-test bundles do.
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: PanoOwl
+
+  # The Mac app's sources under their OWN bundle id and product name, so a UI-test launch
+  # gets its own sandbox container and preferences and can never read or write the owner's
+  # installed Pano Owl (com.blainemiller.OwlPano). Debug-only: never archived or shipped.
+  PanoOwlMacUITestHost:
+    type: application
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: PanoOwl/Sources
+        excludes:
+          - "UI/Capture/ARCaptureController.swift"
+          - "UI/Capture/ARCaptureView.swift"
+          - "UI/Capture/CameraSession.swift"
+          - "UI/Capture/CaptureConfig.swift"
+          - "UI/Capture/DemoCaptureView.swift"
+      - path: PanoOwl/Resources/Assets.xcassets
+      - path: PanoOwl/Resources/AppIcon.icns
+      - path: PanoOwl/Resources/Localizable.xcstrings
+      - path: PanoOwl/Resources/InfoPlist.xcstrings
+      - path: PanoOwl/Resources/AppShortcuts.xcstrings
+    resources:
+      - path: PanoOwl/Resources/Assets.xcassets
+      - path: PanoOwl/Resources/AppIcon.icns
+    dependencies:
+      - package: MillerKit
+      - package: PanoKit
+        product: PanoKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPano.uitesthost
+        PRODUCT_NAME: Pano Owl UITest
+        INFOPLIST_FILE: PanoOwl/Resources/Info-macOS.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Pano Owl UITest
+        MARKETING_VERSION: "2.5.5"
+        CURRENT_PROJECT_VERSION: "145"
+        MACOSX_DEPLOYMENT_TARGET: "15.0"
+        ARCHS: arm64
+        EXCLUDED_ARCHS[sdk=macosx*]: x86_64
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl-macOS.entitlements
+
+  PanoOwlMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: PanoOwlUITests
+    dependencies:
+      - target: PanoOwlMacUITestHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPanoMacUITests
+        # XCUIElement APIs are main-actor annotated; Swift 5 / minimal checking, as the
+        # other apps' UI-test bundles do.
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        GENERATE_INFOPLIST_FILE: YES
+        MACOSX_DEPLOYMENT_TARGET: "15.0"
+        TEST_TARGET_NAME: PanoOwlMacUITestHost

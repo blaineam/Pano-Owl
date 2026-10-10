@@ -44,10 +44,14 @@ struct StitchView: View {
             // land while the Stitch tab is offscreen (so its onChange never fires).
             .onChange(of: handoff.pendingURLs) { _, _ in consumeHandoff() }
             .onAppear { consumeHandoff() }
+            #if DEBUG
+            .task { model.seedForUITest() }
+            #endif
             .toolbar {
                 if model.resultImage != nil || !model.pickerItems.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
                         Button("New") { model.reset() }
+                            .accessibilityIdentifier("stitch.new")
                     }
                 }
             }
@@ -103,8 +107,10 @@ struct StitchView: View {
                 Button { model.retry(using: engine) } label: {
                     Label("Retry Stitch", systemImage: "arrow.clockwise")
                 }.buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("stitch.retry")
             }
             Button("Start Over") { model.reset() }.buttonStyle(.bordered)
+                .accessibilityIdentifier("stitch.startOver")
         }
     }
 
@@ -136,6 +142,7 @@ struct StitchView: View {
                         .padding()
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
                 }
+                .accessibilityIdentifier("stitch.selectPhotos")
 
                 PhotosPicker(selection: $videoItem, matching: .videos) {
                     Label("From Video", systemImage: "video.badge.plus")
@@ -143,6 +150,7 @@ struct StitchView: View {
                         .padding()
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
                 }
+                .accessibilityIdentifier("stitch.fromVideo")
                 .onChange(of: videoItem) { _, item in
                     guard let item else { return }
                     model.beginVideoImport()   // show the loader NOW — the copy below can take seconds
@@ -158,12 +166,13 @@ struct StitchView: View {
 
                 // Import photos OR a video from the Files app (iCloud Drive, etc.) —
                 // not everything lives in the Photos library.
-                Button { showFiles = true } label: {
+                Button { presentFiles() } label: {
                     Label("From Files", systemImage: "folder")
                         .frame(maxWidth: .infinity)
                         .padding()
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
                 }
+                .accessibilityIdentifier("stitch.fromFiles")
                 .fileImporter(isPresented: $showFiles,
                               allowedContentTypes: [.image, .movie],
                               allowsMultipleSelection: true) { result in
@@ -180,6 +189,7 @@ struct StitchView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.canStitch)
+                .accessibilityIdentifier("stitch.go")
 
                 Button {
                     model.stitchTask = Task { await model.fuseExposures(using: engine) }
@@ -189,6 +199,7 @@ struct StitchView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(!model.canStitch)
+                .accessibilityIdentifier("stitch.fuse")
 
                 if model.pickerItems.count == 1 {
                     Text("Select at least two overlapping photos.")
@@ -205,6 +216,19 @@ struct StitchView: View {
         .onAppear { pendingCount = PendingCaptureStore.count }
     }
 
+    /// From Files. UI-test launches skip the out-of-process document picker and hand
+    /// generated, overlapping fixture frames to the same import path.
+    private func presentFiles() {
+        #if DEBUG
+        if UITestMode.isActive {
+            let urls = UITestMode.frameURLs()
+            model.stitchTask = Task { await model.stitchFromFiles(urls, using: engine) }
+            return
+        }
+        #endif
+        showFiles = true
+    }
+
     /// Recovery for an interrupted capture — its frames are saved durably.
     private var resumeCard: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -212,6 +236,7 @@ struct StitchView: View {
                 .font(.headline)
             Text("\(pendingCount) captured frames from an interrupted session were saved.")
                 .font(.footnote).foregroundStyle(.secondary)
+                .accessibilityIdentifier("stitch.resume.count")
             HStack {
                 Button {
                     let urls = PendingCaptureStore.urls(), dirs = PendingCaptureStore.directions()
@@ -225,10 +250,12 @@ struct StitchView: View {
                     Label("Stitch \(pendingCount) Frames", systemImage: "square.grid.3x3.square")
                         .frame(maxWidth: .infinity).padding(.vertical, 4)
                 }.buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("stitch.resume.go")
                 Button(role: .destructive) {
                     PendingCaptureStore.clear(); pendingCount = 0
                 } label: { Label("Discard", systemImage: "trash").padding(.vertical, 4) }
                 .buttonStyle(.bordered)
+                .accessibilityIdentifier("stitch.resume.discard")
             }
         }
         .padding()
@@ -242,6 +269,7 @@ struct StitchView: View {
                 Picker("Projection", selection: $model.options.projection) {
                     ForEach(PanoProjection.allCases, id: \.self) { Text($0.localizedName).tag($0) }
                 }.pickerStyle(.segmented)
+                .accessibilityIdentifier("stitch.projection")
                 Text("Planar = flat mosaic · Cylindrical = wide pan · Spherical = 360.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
@@ -256,11 +284,16 @@ struct StitchView: View {
                 Picker("How it was shot", selection: $model.geometryChoice) {
                     ForEach(StitchModel.GeometryChoice.allCases) { Text($0.label).tag($0) }
                 }.pickerStyle(.segmented)
+                .accessibilityIdentifier("stitch.geometry")
                 Text(geometryHint).font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("stitch.geometryHint")
             }
             Toggle("Auto-crop edges", isOn: $model.options.autoCrop)
+                .accessibilityIdentifier("stitch.autoCrop")
             Toggle("Reduce ghosting (moving objects)", isOn: $model.options.deghost)
+                .accessibilityIdentifier("stitch.deghost")
             Toggle("Detect multiple panoramas", isOn: $model.options.detectMultiplePanoramas)
+                .accessibilityIdentifier("stitch.multi")
         }
         .padding()
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
@@ -302,6 +335,7 @@ struct StitchView: View {
                     .padding(.vertical, 8).padding(.horizontal, 14)
             }
             .buttonStyle(.borderedProminent).tint(.red)
+            .accessibilityIdentifier("stitch.abort")
             .padding(.top, 8).padding(.trailing, 16)
         }
     }
@@ -315,6 +349,7 @@ struct StitchView: View {
                 Text("\(Int(model.resultSize.width)) × \(Int(model.resultSize.height)) px · \(Self.megapixels(model.resultSize))"
                      + (model.extraResultURLs.isEmpty ? "" : " · +\(model.extraResultURLs.count) more panoramas"))
                     .font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("stitch.result.size")
 
                 // Measured quality. `.excellent`/`.good` show NOTHING — the whole point of
                 // the gate is that a warning still means something when it appears.
@@ -325,9 +360,11 @@ struct StitchView: View {
                     Text(StitchQualityCopy.unknownQualityNote)
                         .font(.caption).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("stitch.unknownQuality")
                 case .warn:
                     if let q = model.quality {
                         StitchQualityBanner(quality: q) { model.showQualityReport = true }
+                            .accessibilityIdentifier("stitch.qualityBanner")
                     }
                 }
 
@@ -340,10 +377,12 @@ struct StitchView: View {
                             set: { proj in model.stitchTask = Task { await model.reproject(to: proj, using: engine) } })) {
                             ForEach(PanoProjection.allCases, id: \.self) { Text($0.localizedName).tag($0) }
                         }.pickerStyle(.segmented)
+                        .accessibilityIdentifier("stitch.result.projection")
                         Toggle("Reduce ghosting (moving objects)", isOn: Binding(
                             get: { model.options.deghost },
                             set: { on in model.stitchTask = Task { await model.setDeghost(on, using: engine) } }))
                             .font(.caption)
+                            .accessibilityIdentifier("stitch.result.deghost")
                     }
                 }
 
@@ -369,6 +408,7 @@ struct StitchView: View {
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("Edited at reduced resolution. \(notice)")
+                    .accessibilityIdentifier("stitch.editNotice")
                 }
 
                 // (Rotation lives in Adjust — the result screen stays decluttered.)
@@ -376,10 +416,12 @@ struct StitchView: View {
                     Button { showAdjust = true } label: {
                         Label("Adjust", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity).padding(.vertical, 6)
                     }.buttonStyle(.bordered)
+                    .accessibilityIdentifier("stitch.adjust")
                     if model.canRevert {
                         Button { model.revertToOriginal() } label: {
                             Label("Revert", systemImage: "arrow.uturn.backward").frame(maxWidth: .infinity).padding(.vertical, 6)
                         }.buttonStyle(.bordered).tint(.orange)
+                        .accessibilityIdentifier("stitch.revert")
                     }
                 }
                 HStack {
@@ -395,6 +437,7 @@ struct StitchView: View {
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
                     .buttonStyle(.borderedProminent)   // re-saveable: not disabled after a save
+                    .accessibilityIdentifier("stitch.savePhotos")
 
                     if let url = model.resultURL {
                         // ShareLink can't intercept its own tap, so an unacknowledged
@@ -405,12 +448,14 @@ struct StitchView: View {
                                     .frame(maxWidth: .infinity).padding(.vertical, 6)
                             }
                             .buttonStyle(.bordered)
+                            .accessibilityIdentifier("stitch.saveFiles.gated")
                         } else {
                             ShareLink(item: url) {
                                 Label("Save to Files", systemImage: "folder.badge.plus")
                                     .frame(maxWidth: .infinity).padding(.vertical, 6)
                             }
                             .buttonStyle(.bordered)
+                            .accessibilityIdentifier("stitch.saveFiles")
                         }
                     }
                 }
@@ -424,6 +469,7 @@ struct StitchView: View {
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
                     .buttonStyle(.bordered)
+                    .accessibilityIdentifier("stitch.view360")
                 }
             }
             .padding()
@@ -467,9 +513,10 @@ struct StitchView: View {
         ContentUnavailableView {
             Label("Couldn't Stitch", systemImage: "exclamationmark.triangle")
         } description: {
-            Text(message)
+            Text(message).accessibilityIdentifier("stitch.failed.message")
         } actions: {
             Button("Try Again") { model.reset() }.buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("stitch.tryAgain")
         }
     }
 }

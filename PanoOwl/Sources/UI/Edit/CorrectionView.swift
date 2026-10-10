@@ -48,7 +48,9 @@ struct CorrectionView: View {
             #endif
             .overlay { if applying { applyOverlay } }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(applying) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(applying).accessibilityIdentifier("adjust.cancel")
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     if applying {
                         ProgressView()
@@ -63,6 +65,7 @@ struct CorrectionView: View {
                                 dismiss()
                             }
                         }.bold()
+                        .accessibilityIdentifier("adjust.done")
                     }
                 }
             }
@@ -119,6 +122,7 @@ struct CorrectionView: View {
         .padding()
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Applying at full resolution")
+        .accessibilityIdentifier("adjust.applying")
         .accessibilityValue("\(Int((model.applyProgress ?? 0) * 100)) percent")
     }
 
@@ -138,6 +142,7 @@ struct CorrectionView: View {
             ZStack {
                 if let img = model.rendered {
                     Image(platformImage: img).resizable().scaledToFit()
+                        .accessibilityIdentifier("adjust.preview")
                         .scaleEffect(canZoom ? zoom * pinch : 1)
                         .offset(canZoom
                                 ? CGSize(width: pan.width + dragPan.width, height: pan.height + dragPan.height)
@@ -192,6 +197,7 @@ struct CorrectionView: View {
                 .fill(PanoTheme.accent.opacity(0.9))
                 .frame(width: 26, height: 26)
                 .overlay(Circle().stroke(.white, lineWidth: 2))
+                .accessibilityIdentifier("adjust.corner.\(i)")
                 .position(x: positions[i].x + model.correction.cornerOffsets[i].x * rect.width,
                           y: positions[i].y - model.correction.cornerOffsets[i].y * rect.height)
                 .gesture(DragGesture()
@@ -211,13 +217,17 @@ struct CorrectionView: View {
             // Always-available whole-image rotation (fixes upside-down / sideways).
             HStack(spacing: 18) {
                 Button { model.correction.rotationQuarters -= 1 } label: { Image(systemName: "rotate.left") }
+                    .accessibilityIdentifier("adjust.rotateLeft")
                 Button { model.correction.rotationQuarters += 2 } label: { Text("180°").font(.callout.bold()) }
+                    .accessibilityIdentifier("adjust.rotate180")
                 Button { model.correction.rotationQuarters += 1 } label: { Image(systemName: "rotate.right") }
+                    .accessibilityIdentifier("adjust.rotateRight")
             }.buttonStyle(.bordered).tint(.white)
 
             Picker("Mode", selection: $mode) {
                 ForEach(modes) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
+            .accessibilityIdentifier("adjust.mode")
 
             switch mode {
             case .reorient:
@@ -238,11 +248,13 @@ struct CorrectionView: View {
                 Button("Reset reorientation") {
                     model.correction.reorientYaw = 0; model.correction.reorientPitch = 0; model.correction.reorientRoll = 0
                 }.buttonStyle(.bordered)
+                .accessibilityIdentifier("adjust.reset")
             case .straighten:
                 labeledSlider("Angle", value: Binding(
                     get: { Double(model.correction.straightenRadians) },
                     set: { model.correction.straightenRadians = Float($0) }), range: -0.26...0.26)
                 Button("Reset") { model.correction.straightenRadians = 0 }.buttonStyle(.bordered)
+                    .accessibilityIdentifier("adjust.reset")
             case .distort:
                 Text("Bend the horizon up or down along a curve.")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -256,21 +268,25 @@ struct CorrectionView: View {
                     model.correction.horizonBend = 0
                     model.correction.horizonBendCenter = 0.5
                 }.buttonStyle(.bordered)
+                .accessibilityIdentifier("adjust.reset")
             case .perspective:
                 Text("Drag the corners to correct distortion.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button("Reset corners") {
                     model.correction.cornerOffsets = [.zero, .zero, .zero, .zero]
                 }.buttonStyle(.bordered)
+                .accessibilityIdentifier("adjust.reset")
             case .crop:
                 HStack {
                     Button { model.autoInscribe() } label: {
                         Label("Auto-inscribe largest area", systemImage: "rectangle.dashed")
                     }.buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("adjust.autoInscribe")
                     Button("Reset") {
                         model.correction.cropLeft = 0; model.correction.cropRight = 0
                         model.correction.cropTop = 0; model.correction.cropBottom = 0
                     }.buttonStyle(.bordered)
+                    .accessibilityIdentifier("adjust.reset")
                 }
                 cropSlider("Left", \.cropLeft)
                 cropSlider("Right", \.cropRight)
@@ -287,6 +303,7 @@ struct CorrectionView: View {
         HStack {
             Text(label).frame(width: 70, alignment: .leading)
             Slider(value: value, in: range, onEditingChanged: { onEditing?($0) })
+                .accessibilityIdentifier("adjust.slider.\(label)")
         }
     }
 

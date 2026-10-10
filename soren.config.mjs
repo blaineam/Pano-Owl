@@ -68,14 +68,74 @@ export default {
     //
     //    Destination pins the OS: two runtimes (26.5 and 27.0) are installed, and a
     //    bare name matched both — ambiguous, and liable to boot a second simulator.
+    //
+    //    The PanoOwl scheme's test action also carries PanoOwlUITests (below), so this
+    //    suite pins the unit bundle. A BUNDLE-level `-only-testing` is safe — it is the
+    //    per-FUNCTION form that silently runs nothing under Swift Testing.
     ios: {
       type: 'xcodebuild-test',
       project: 'PanoOwl.xcodeproj',
       scheme: 'PanoOwl',
       xcodegen: true,
       destination: 'platform=iOS Simulator,name=iPhone 17 Pro,OS=27.0',
+      extraArgs: ['-only-testing:PanoOwlTests'],
       description: 'iOS simulator tests (PanoOwl scheme → PanoOwlTests)',
       tags: ['regression'],
+    },
+
+    // ── UI tests (XCUITest), iPhone and iPad: PanoOwlUITests, same bundle on both idioms.
+    //    The app runs with the DEBUG-only `-UITestMode` launch argument
+    //    (PanoOwl/Sources/App/UITestMode.swift): scratch storage per launch, volatile
+    //    defaults, a generated fake photo library, Photos writes recorded instead of made,
+    //    and "From Files" fed generated overlapping frames that the REAL engine stitches
+    //    (so the result/re-project/deghost/adjust/revert tests are end-to-end). Scenarios
+    //    seed the quality gate, the interrupted-capture and Shortcuts-job recoveries, the
+    //    Shortcuts overlay, and the Capture tab's live overlay + settings on a simulator
+    //    that has no ARKit (`capture-controls`; the AR session itself never starts).
+    //
+    //    Serial (`-parallel-testing-enabled NO`): one simulator, one app at a time.
+    //    DEDICATED simulators, booted by the suite and shut down after: on the shared
+    //    "iPhone 17 Pro" other projects' UI suites launch their apps mid-run and steal the
+    //    foreground. Create them once with
+    //      xcrun simctl create "Pano Owl UI iPhone 17 Pro" "iPhone 17 Pro" com.apple.CoreSimulator.SimRuntime.iOS-27-0
+    //      xcrun simctl create "Pano Owl UI iPad Pro 13-inch (M5)" "iPad Pro 13-inch (M5)" com.apple.CoreSimulator.SimRuntime.iOS-27-0
+    ui: {
+      type: 'xcodebuild-test',
+      project: 'PanoOwl.xcodeproj',
+      scheme: 'PanoOwl',
+      xcodegen: true,
+      destination: 'platform=iOS Simulator,name=Pano Owl UI iPhone 17 Pro,OS=27.0',
+      shutdownSimulator: true,
+      extraArgs: ['-only-testing:PanoOwlUITests', '-parallel-testing-enabled', 'NO'],
+      description: 'iPhone UI tests (XCUITest, -UITestMode): every tab, the workbench, Adjust, 360 viewer, real stitches, quality gate, capture overlay + settings',
+      tags: ['regression', 'ui'],
+    },
+    'ui-ipad': {
+      type: 'xcodebuild-test',
+      project: 'PanoOwl.xcodeproj',
+      scheme: 'PanoOwl',
+      xcodegen: true,
+      destination: 'platform=iOS Simulator,name=Pano Owl UI iPad Pro 13-inch (M5),OS=27.0',
+      shutdownSimulator: true,
+      extraArgs: ['-only-testing:PanoOwlUITests', '-parallel-testing-enabled', 'NO'],
+      description: 'iPad UI tests (the same XCUITest bundle on iPadOS)',
+      tags: ['regression', 'ui'],
+    },
+
+    // ── Merged coverage: unit + UI bundles in ONE xcresult, so the lines figure is the
+    //    app's real reach (the UI suites cover the views and flows the unit bundle can't,
+    //    and the unit bundle covers the logic the UI can't reach). Slow — the sum of `ios`
+    //    and `ui` — so it is a measurement, not a release gate.
+    'all-iphone': {
+      type: 'xcodebuild-test',
+      project: 'PanoOwl.xcodeproj',
+      scheme: 'PanoOwl',
+      xcodegen: true,
+      destination: 'platform=iOS Simulator,name=Pano Owl UI iPhone 17 Pro,OS=27.0',
+      shutdownSimulator: true,
+      extraArgs: ['-parallel-testing-enabled', 'NO'],
+      description: 'Coverage: PanoOwlTests + PanoOwlUITests together on iPhone (merged lines figure)',
+      tags: ['coverage'],
     },
 
     // ── macOS build. PanoOwlMac shares PanoOwl/Sources minus the iOS-only
@@ -109,6 +169,24 @@ export default {
       destination: 'platform=macOS',
       description: 'macOS app tests (PanoOwlMac scheme → PanoOwlMacTests)',
       tags: ['regression'],
+    },
+
+    // ── macOS UI tests: PanoOwlMacUITests against PanoOwlMacUITestHost — the Mac app's
+    //    sources under their OWN bundle id (com.blainemiller.OwlPano.uitesthost), so a test
+    //    launch gets its own sandbox container and can never touch the installed Pano Owl's
+    //    data (the shipping Debug app shares the App Store bundle id). The XCUITest runner
+    //    must be signed to launch (ad-hoc is enough) and drives the real mouse/keyboard, so
+    //    don't use the Mac while it runs.
+    'ui-macos': {
+      type: 'xcodebuild-test',
+      platform: 'macos',
+      project: 'PanoOwl.xcodeproj',
+      scheme: 'PanoOwlMacUITests',
+      xcodegen: true,
+      destination: 'platform=macOS',
+      extraArgs: ['CODE_SIGNING_ALLOWED=YES', 'CODE_SIGN_IDENTITY=-', '-parallel-testing-enabled', 'NO'],
+      description: 'macOS UI tests (XCUITest, -UITestMode, isolated bundle id)',
+      tags: ['regression', 'ui'],
     },
 
     // ── String catalogs: every key translated in all nine languages, format
@@ -168,5 +246,5 @@ export default {
   // requiring it green would be requiring a no-op. Add it once the corpus exists
   // on the release machine and a baseline has been frozen from output someone
   // actually looked at.
-  release: { requireGreen: ['core', 'ios', 'macos', 'macos-unit', 'panocheck', 'l10n'] },
+  release: { requireGreen: ['core', 'ios', 'macos', 'macos-unit', 'ui', 'ui-ipad', 'ui-macos', 'panocheck', 'l10n'] },
 };

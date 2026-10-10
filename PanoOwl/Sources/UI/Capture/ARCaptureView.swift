@@ -37,8 +37,8 @@ struct ARCaptureView: View {
     private var liveBody: some View {
         NavigationStack {
             ZStack {
-                if ARCaptureController.isSupported {
-                    ARSceneContainer(controller: cam).ignoresSafeArea()
+                if showsLiveCapture {
+                    cameraFeed
                     overlay
                     // Capture transition — fade to black while ARKit pauses, AVCapture
                     // grabs the full-res still, and ARKit resumes; then fade back from
@@ -61,10 +61,12 @@ struct ARCaptureView: View {
                         ContentUnavailableView("Capture Isn’t Available on Mac",
                             systemImage: "camera.viewfinder",
                             description: Text("Macs don’t have the rear camera + ARKit tracking capture needs. Shoot on your iPhone or iPad, then stitch, view, and export here."))
+                            .accessibilityIdentifier("capture.unavailable")
                     } else {
                         ContentUnavailableView("AR Not Supported",
                             systemImage: "arkit",
                             description: Text("This device doesn’t support world-tracked capture."))
+                            .accessibilityIdentifier("capture.unavailable")
                     }
                 }
             }
@@ -79,6 +81,28 @@ struct ARCaptureView: View {
         }
     }
 
+    /// The live AR path. UI-test launches (`capture-controls`) render it on the simulator,
+    /// which has no ARKit: the overlay and settings run for real over a black backdrop,
+    /// and the session itself is never started (`start()` is gated on `isSupported`).
+    private var showsLiveCapture: Bool {
+        #if DEBUG
+        if UITestMode.has(.captureControls) { return true }
+        #endif
+        return ARCaptureController.isSupported
+    }
+
+    @ViewBuilder private var cameraFeed: some View {
+        #if DEBUG
+        if UITestMode.has(.captureControls) {
+            Color.black.ignoresSafeArea()
+        } else {
+            ARSceneContainer(controller: cam).ignoresSafeArea()
+        }
+        #else
+        ARSceneContainer(controller: cam).ignoresSafeArea()
+        #endif
+    }
+
     /// Offered on return/relaunch when a live session can be re-entered (world map + frames).
     private var resumePrompt: some View {
         VStack(spacing: 14) {
@@ -88,11 +112,14 @@ struct ARCaptureView: View {
             Text("\(PendingCaptureStore.count) frames saved. Stand roughly where you were and tap Resume so it lines up.")
                 .font(.footnote).foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center).padding(.horizontal, 36)
+                .accessibilityIdentifier("capture.resume.message")
             HStack(spacing: 14) {
                 Button("Start Fresh", role: .destructive) { cam.discardSession() }
                     .buttonStyle(.bordered).tint(.white)
+                    .accessibilityIdentifier("capture.resume.fresh")
                 Button("Resume") { cam.resumeSession() }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("capture.resume.go")
             }
         }
         .padding(26)
@@ -223,8 +250,10 @@ struct ARCaptureView: View {
         VStack(spacing: 6) {
             HStack {
                 Text(cam.statusText).font(.callout.bold())
+                    .accessibilityIdentifier("capture.status")
                 Spacer()
                 Text("\(cam.isGuide ? cam.guideCount : cam.captures.count)").font(.caption.monospacedDigit())
+                    .accessibilityIdentifier("capture.count")
             }.foregroundStyle(.white)
             if cam.lastWasBlurry {
                 Label("Soft focus — re-aim this spot", systemImage: "camera.metering.unknown")
@@ -296,15 +325,18 @@ struct ARCaptureView: View {
                 }
             }
             .accessibilityLabel(cam.started ? "Capture frame" : "Start capture")
+            .accessibilityIdentifier("capture.shutter")
 
             HStack {
                 Button(role: .destructive) { cam.reset() } label: {
                     Image(systemName: "arrow.counterclockwise").font(.title3).frame(width: 30)
                 }.buttonStyle(.bordered).tint(.white)
+                .accessibilityIdentifier("capture.reset")
 
                 Button { showSettings = true } label: {
                     Image(systemName: "slider.horizontal.3").font(.title3).frame(width: 30)
                 }.buttonStyle(.bordered).tint(.white)
+                .accessibilityIdentifier("capture.settings")
 
                 Spacer()
 
@@ -327,6 +359,7 @@ struct ARCaptureView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(cam.isGuide || cam.captures.count < 2)   // Guide takes no phone frames to stitch
+                .accessibilityIdentifier("capture.handoff")
             }
         }
         .padding(14)
@@ -339,8 +372,9 @@ struct ARCaptureView: View {
                                                           set: { cam.setCaptureMode($0) })) {
                             ForEach(ARCaptureController.Mode.allCases) { Text($0.rawValue).tag($0) }
                         }.pickerStyle(.segmented)
+                        .accessibilityIdentifier("captureSettings.mode")
                     } footer: {
-                        Text(modeFooter)
+                        Text(modeFooter).accessibilityIdentifier("captureSettings.modeFooter")
                     }
                     if cam.isGuide {
                         guideConfigSection
@@ -359,15 +393,20 @@ struct ARCaptureView: View {
                             }.pickerStyle(.segmented)
                         }
                         Toggle("Auto-capture on target", isOn: $cam.autoCapture)
+                            .accessibilityIdentifier("captureSettings.autoCapture")
                         Toggle("Lock focus & exposure", isOn: $cam.settingsLocked)
+                            .accessibilityIdentifier("captureSettings.lockFocus")
                         Picker("HDR", selection: $cam.hdrMode) {
                             ForEach(HDRBracket.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        .accessibilityIdentifier("captureSettings.hdr")
                         Toggle("ProRAW (DNG) frames", isOn: Binding(get: { cam.rawCapture },
                                                                     set: { cam.setRAWCapture($0) }))
+                            .accessibilityIdentifier("captureSettings.raw")
                         if cam.rawCapture {
                             Text("True sensor data — ≈75 MB per 48 MP frame (×3 with HDR). Falls back to HEIC on lenses without ProRAW.")
                                 .font(.caption2).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("captureSettings.rawNote")
                         }
                     }
                     if !cam.captures.isEmpty {
@@ -377,12 +416,17 @@ struct ARCaptureView: View {
                             ShareLink(items: cam.capturedURLs) {
                                 Label("Save", systemImage: "square.and.arrow.up")
                             }
+                            .accessibilityIdentifier("captureSettings.saveFrames")
                         }
                     }
                 }
                 .navigationTitle("Capture Settings")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSettings = false } } }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showSettings = false }.accessibilityIdentifier("captureSettings.done")
+                    }
+                }
             }
             .presentationDetents([.medium, .large])
             // Quiet the 60 Hz AR frame handler while the sheet is up so its controls
@@ -408,6 +452,7 @@ struct ARCaptureView: View {
                 Text("Pivot").tag(false)
                 Text("Planar").tag(true)
             }.pickerStyle(.segmented)
+            .accessibilityIdentifier("captureSettings.rigStyle")
         } footer: {
             Text(cam.guidePlanar
                  ? "Slide the rig along a flat surface (artwork, façade) — cells space to your lens at the anchored distance."
@@ -419,10 +464,12 @@ struct ARCaptureView: View {
                     in: 8...800, step: 1) {
                 Text("Focal length: \(Int(cam.guideFocalMM)) mm")
             }
+            .accessibilityIdentifier("captureSettings.focal")
             Picker("Sensor", selection: Binding(get: { cam.guideSensor },
                                                 set: { cam.guideSensor = $0; cam.rebuildGuidePlan() })) {
                 ForEach(SensorFormat.allCases) { Text($0.rawValue).tag($0) }
             }
+            .accessibilityIdentifier("captureSettings.sensor")
             if cam.guideSensor == .custom {
                 sensorField("Sensor width", value: Binding(get: { cam.guideSensorCustomW },
                                                            set: { cam.guideSensorCustomW = $0; cam.rebuildGuidePlan() }))
@@ -431,19 +478,23 @@ struct ARCaptureView: View {
             }
             Toggle("Shooting landscape", isOn: Binding(get: { cam.guideLandscape },
                                                        set: { cam.guideLandscape = $0; cam.rebuildGuidePlan() }))
+                .accessibilityIdentifier("captureSettings.landscape")
         }
         Section {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Frame overlap: \(Int(cam.guideOverlap * 100))%")
+                    .accessibilityIdentifier("captureSettings.overlapLabel")
                 Slider(value: Binding(get: { cam.guideOverlap },
                                       set: { cam.guideOverlap = $0; cam.rebuildGuidePlan() }),
                        in: 0.1...0.6, step: 0.05)
+                    .accessibilityIdentifier("captureSettings.overlap")
             }
         } footer: {
             let fov = cam.guideFOV
             let h = cam.guideLandscape ? fov.h : fov.v
             let v = cam.guideLandscape ? fov.v : fov.h
             Text(String(format: "Each shot covers ≈ %.0f° × %.0f°. Checked off: %d cells.", h, v, cam.guideCount))
+                .accessibilityIdentifier("captureSettings.coverage")
         }
     }
 
@@ -453,6 +504,7 @@ struct ARCaptureView: View {
             Spacer()
             TextField("mm", value: value, format: .number)
                 .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 70)
+                .accessibilityIdentifier("captureSettings.\(label)")
             Text("mm").foregroundStyle(.secondary)
         }
     }

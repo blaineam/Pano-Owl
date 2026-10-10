@@ -108,6 +108,7 @@ struct RootView: View {
                         .background(.regularMaterial, in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("intent.chip")
                 .padding(.trailing, 16)
                 .padding(.bottom, 64)   // clear of the tab bar
                 .transition(.opacity)
@@ -163,6 +164,7 @@ struct IntentStitchOverlay: View {
                 Text("Stitching \(photoCount) photos from Shortcuts — the finished panorama lands in your Photos library and Files.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("intent.message")
                     .padding(.horizontal, 24)
                     .padding(.bottom, 16)
             }
@@ -173,6 +175,7 @@ struct IntentStitchOverlay: View {
                     .padding(.vertical, 8).padding(.horizontal, 14)
             }
             .buttonStyle(.bordered)
+            .accessibilityIdentifier("intent.hide")
             .padding(.top, 8).padding(.trailing, 16)
         }
     }

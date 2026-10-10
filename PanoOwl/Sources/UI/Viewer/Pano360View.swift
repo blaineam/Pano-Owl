@@ -33,6 +33,7 @@ struct Pano360View: View {
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .gesture(lookGesture)
+                .accessibilityIdentifier("viewer360.scene")
 
             HStack(spacing: 12) {
                 #if os(iOS)
@@ -44,11 +45,13 @@ struct Pano360View: View {
                         Image(systemName: useGyro ? "gyroscope" : "hand.draw")
                             .padding(10).background(.ultraThinMaterial, in: Circle())
                     }
+                    .accessibilityIdentifier("viewer360.gyro")
                 }
                 #endif
                 Button { dismiss() } label: {
                     Image(systemName: "xmark").padding(10).background(.ultraThinMaterial, in: Circle())
                 }
+                .accessibilityIdentifier("viewer360.close")
             }
             .padding()
         }

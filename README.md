@@ -79,6 +79,17 @@ cd PanoKit && swift test --no-parallel
 concurrently — so in parallel a neighbour's allocation lands inside another
 test's measurement window and fails it. See the note in `soren.config.mjs`.
 
+App and UI tests run through Soren (`node ../_shared/soren/soren.mjs run "Pano Owl" <suite>`):
+`ios` / `macos-unit` are the app unit bundles, `ui` / `ui-ipad` / `ui-macos` the XCUITest
+suites, and `all-iphone` runs unit + UI together for the merged coverage figure. The UI
+tests launch the app with the DEBUG-only `-UITestMode` argument
+(`PanoOwl/Sources/App/UITestMode.swift`): scratch storage per launch, a generated photo
+library, Photos writes recorded instead of made, and "From Files" fed generated frames
+that the real engine stitches. `-UITestScenario` seeds the rest (the quality gate, the
+capture and Shortcuts recoveries, the Capture tab's overlay on a simulator without ARKit).
+The Mac UI tests drive `PanoOwlMacUITestHost`, the Mac app under its own bundle id, so a
+test run never touches an installed Pano Owl's data.
+
 ## App Store screenshots
 
 ```bash

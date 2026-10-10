@@ -17,8 +17,11 @@ struct AboutView: View {
                 List {
                     Section {
                         LabeledContent("Version", value: appVersion)
+                            .accessibilityIdentifier("about.version")
                         LabeledContent("Engine", value: engine.isEngineOnline ? "Online" : "Offline (foundation build)")
+                            .accessibilityIdentifier("about.engine")
                         LabeledContent("Backend", value: engine.backendDescription)
+                            .accessibilityIdentifier("about.backend")
                     } header: {
                         Text("Diagnostics")
                     } footer: {

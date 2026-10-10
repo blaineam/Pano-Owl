@@ -387,6 +387,13 @@ final class StitchModel {
                                         sourceCameras: sourceCameras,
                                         exposureLayers: sourceLayers)
             do {
+                #if DEBUG
+                // UI tests: hold at the first stage until aborted, so Abort is deterministic.
+                if UITestMode.has(.slowStitch) {
+                    phase = .stitching(stage: "UI test hold", fraction: 0.25)
+                    try await Task.sleep(for: .seconds(600))
+                }
+                #endif
                 let results = try await engine.stitch(request) { [weak self] progress in
                     Task { @MainActor in
                         self?.phase = .stitching(stage: progress.detail ?? progress.stage.rawValue,
@@ -571,6 +578,10 @@ final class StitchModel {
         // Backstop for the UI gate: a warned-about panorama is never written to the
         // library until the user has seen why and chosen to keep it.
         guard !needsQualityGate else { showQualityReport = true; return }
+        #if DEBUG
+        // UI tests never touch the real library — the save is recorded, not written.
+        if UITestMode.isActive { UITestMode.recordPhotosSave(); didSave = true; return }
+        #endif
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             phase = .failed("Photos access was denied. Enable it in Settings, or use “Save to Files” instead.")
@@ -585,3 +596,30 @@ final class StitchModel {
         }
     }
 }
+
+#if DEBUG
+extension StitchModel {
+    /// UI-test mode: open the Stitch tab on a finished 2:1 spherical panorama
+    /// (`-UITestScenario result` / `result-warn`). Seeds the model exactly as a real
+    /// stitch would leave it — source frames kept for re-projection, the measured quality
+    /// adopted (a fair verdict raises the report, as it does after a real stitch).
+    func seedForUITest() {
+        let warn = UITestMode.has(.resultWarn)
+        guard warn || UITestMode.has(.result), phase == .idle, !UITestMode.resultSeedConsumed,
+              let url = UITestMode.resultURL() else { return }
+        UITestMode.resultSeedConsumed = true
+        var opts = StitchOptions(projection: .spherical, geometry: .rotational, bitDepth: .eight)
+        opts.autoCrop = true
+        options = opts
+        // `result-warn` reports one of three frames as dropped — the third "frame" is the
+        // panorama itself, which shares nothing with the two overlapping halves.
+        sourceURLs = UITestMode.frameURLs() + (warn ? [url] : [])
+        projectionCache.removeAll()
+        guard presentResult(url: url, size: CGSize(width: 1024, height: 512), markOriginal: true) else { return }
+        adoptQuality(warn ? UITestMode.warnQuality : nil, placed: warn ? [0, 1] : [])
+        projectionCache[.spherical] = CachedRender(url: url, size: resultSize, quality: quality,
+                                                   placedIndices: placedFrameIndices)
+        phase = .done
+    }
+}
+#endif

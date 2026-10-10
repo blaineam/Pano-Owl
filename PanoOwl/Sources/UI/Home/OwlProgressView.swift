@@ -21,6 +21,7 @@ struct OwlProgressView: View {
             VStack(spacing: 10) {
                 ProgressView(value: max(0.02, fraction)).progressViewStyle(.linear).frame(maxWidth: 240)
                 Text(stage.capitalized).font(.subheadline).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("progress.stage")
             }
         }
         .padding()

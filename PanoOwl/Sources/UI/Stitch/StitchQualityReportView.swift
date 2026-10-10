@@ -114,6 +114,7 @@ struct StitchQualityReportView: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(StitchQualityCopy.accessibilityLabel(for: warning))
+        .accessibilityIdentifier("quality.warning")
     }
 
     @ViewBuilder
@@ -128,6 +129,7 @@ struct StitchQualityReportView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityHint("Rebuilds the panorama using only the shots that lined up.")
+                .accessibilityIdentifier("quality.restitch")
             }
 
             // Re-stitching, when offered, is the better first move — so it takes the
@@ -147,6 +149,7 @@ struct StitchQualityReportView: View {
             .buttonStyle(.bordered)
             .tint(.secondary)
             .accessibilityHint("Dismisses this warning so you can save or share the panorama as it is.")
+            .accessibilityIdentifier("quality.keep")
         }
     }
 
@@ -157,6 +160,7 @@ struct StitchQualityReportView: View {
             Label(Self.retakeTitle, systemImage: "camera")
                 .frame(maxWidth: .infinity).padding(.vertical, 6)
         }
+        .accessibilityIdentifier("quality.retake")
     }
 
     private static var retakeTitle: String {

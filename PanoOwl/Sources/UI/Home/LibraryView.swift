@@ -35,7 +35,8 @@ struct LibraryView: View {
             .navigationTitle("Pano Owl")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showFiles = true } label: { Label("Open from Files", systemImage: "folder") }
+                    Button { presentFiles() } label: { Label("Open from Files", systemImage: "folder") }
+                        .accessibilityIdentifier("library.openFiles")
                 }
             }
             .task { await model.refresh() }
@@ -68,20 +69,25 @@ struct LibraryView: View {
                             .frame(maxWidth: .infinity)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .hueRotation(.degrees(Double(i) * 47))
+                            .accessibilityIdentifier("library.demoTile.\(i)")
                     }
                 }
                 .padding(10)
             }
+            .accessibilityIdentifier("library.demoGrid")
         } else if model.authorized && !model.assetIDs.isEmpty {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(model.assetIDs, id: \.self) { id in
                         AssetThumb(id: id, model: model)
                             .onTapGesture { Task { await openAsset(id) } }
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityIdentifier("library.tile.\(id)")
                     }
                 }
                 .padding(10)
             }
+            .accessibilityIdentifier("library.grid")
         } else {
             ContentUnavailableView {
                 Label("Your Panoramas", systemImage: "photo.stack")
@@ -93,11 +99,25 @@ struct LibraryView: View {
                 if !model.authorized {
                     Button("Allow Photo Access") { Task { await model.refresh() } }
                         .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("library.allowPhotos")
                 }
-                Button { showFiles = true } label: { Label("Open from Files", systemImage: "folder") }
+                Button { presentFiles() } label: { Label("Open from Files", systemImage: "folder") }
                     .buttonStyle(.bordered)
+                    .accessibilityIdentifier("library.emptyOpenFiles")
             }
         }
+    }
+
+    /// Open from Files. UI-test launches skip the out-of-process document picker and
+    /// "pick" a fixture folder instead, through the same import path.
+    private func presentFiles() {
+        #if DEBUG
+        if UITestMode.isActive {
+            Task { await openFromFiles(.success([UITestMode.libraryFolder()])) }
+            return
+        }
+        #endif
+        showFiles = true
     }
 
     private func openAsset(_ id: String) async {
@@ -151,6 +171,14 @@ final class LibraryModel {
         if args.contains("-PanoOwlTab") || args.contains("-PanoOwlDemo") {
             authorized = true; assetIDs = []; return
         }
+        #if DEBUG
+        // UI tests: a fixed fake library, and never the system permission sheet.
+        if UITestMode.isActive {
+            authorized = !UITestMode.has(.photosDenied)
+            assetIDs = authorized && !UITestMode.has(.photosEmpty) ? UITestMode.libraryIDs : []
+            return
+        }
+        #endif
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         authorized = (status == .authorized || status == .limited)
         guard authorized else { assetIDs = []; return }
@@ -176,6 +204,9 @@ final class LibraryModel {
     }
 
     func thumbnail(_ id: String, side: CGFloat) async -> PlatformImage? {
+        #if DEBUG
+        if UITestMode.isActive { return UITestMode.libraryImage(id) }
+        #endif
         guard let asset = assets[id] else { return nil }
         let opts = PHImageRequestOptions()
         opts.isNetworkAccessAllowed = true
@@ -192,6 +223,9 @@ final class LibraryModel {
     /// Full (bounded) image for viewing/editing. Decodes the asset's data to ≤6000px
     /// so a large panorama doesn't exhaust memory.
     func fullImage(_ id: String) async -> PlatformImage? {
+        #if DEBUG
+        if UITestMode.isActive { return UITestMode.libraryImage(id) }
+        #endif
         guard let asset = assets[id] else { return nil }
         let opts = PHImageRequestOptions()
         opts.isNetworkAccessAllowed = true
@@ -259,14 +293,17 @@ private struct PanoWorkbench: View {
         NavigationStack {
             VStack(spacing: 0) {
                 ZoomableImageView(image: current)
+                    .accessibilityIdentifier("workbench.image")
                 HStack {
                     Button { showEdit = true } label: {
                         Label("Edit", systemImage: "slider.horizontal.3").frame(maxWidth: .infinity).padding(.vertical, 6)
                     }.buttonStyle(.bordered)
+                    .accessibilityIdentifier("workbench.edit")
                     if looksSpherical {
                         Button { show360 = true } label: {
                             Label("360", systemImage: "rotate.3d").frame(maxWidth: .infinity).padding(.vertical, 6)
                         }.buttonStyle(.bordered)
+                        .accessibilityIdentifier("workbench.360")
                     }
                 }.padding(.horizontal)
                 HStack {
@@ -274,10 +311,12 @@ private struct PanoWorkbench: View {
                         Label(saved ? "Saved" : "Save to Photos", systemImage: saved ? "checkmark.circle.fill" : "square.and.arrow.down")
                             .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }.buttonStyle(.borderedProminent).disabled(saved)
+                    .accessibilityIdentifier("workbench.savePhotos")
                     if let url = exportURL {
                         ShareLink(item: url) {
                             Label("Save to Files", systemImage: "folder.badge.plus").frame(maxWidth: .infinity).padding(.vertical, 6)
                         }.buttonStyle(.bordered)
+                        .accessibilityIdentifier("workbench.saveFiles")
                     }
                 }.padding([.horizontal, .bottom])
             }
@@ -290,7 +329,11 @@ private struct PanoWorkbench: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }.accessibilityIdentifier("workbench.done")
+                }
+            }
             .panoCover(isPresented: $showEdit) {
                 // No `fullResURL` here: the library edits the image it already holds, so
                 // `Applied.image` IS the whole result rather than a preview of a file.
@@ -315,6 +358,13 @@ private struct PanoWorkbench: View {
     }
 
     private func saveToPhotos() async {
+        #if DEBUG
+        // UI tests never touch the real library — the save is recorded, not written.
+        if UITestMode.isActive {
+            if exportURL == nil { refreshExport() }
+            UITestMode.recordPhotosSave(); saved = true; return
+        }
+        #endif
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         if exportURL == nil { refreshExport() }
         guard status == .authorized || status == .limited, let url = exportURL else { return }
