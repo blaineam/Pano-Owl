@@ -177,6 +177,11 @@ export default {
     //    data (the shipping Debug app shares the App Store bundle id). The XCUITest runner
     //    must be signed to launch (ad-hoc is enough) and drives the real mouse/keyboard, so
     //    don't use the Mac while it runs.
+    //
+    //    NOT in release.requireGreen yet: it needs an UNLOCKED console session (with the
+    //    screen locked every launch fails "Failed to activate application … Running
+    //    Background"), and it has not yet had a green run on an unlocked Mac. Run it once
+    //    at the desk, fix whatever it finds, then add it to requireGreen.
     'ui-macos': {
       type: 'xcodebuild-test',
       platform: 'macos',
@@ -246,5 +251,5 @@ export default {
   // requiring it green would be requiring a no-op. Add it once the corpus exists
   // on the release machine and a baseline has been frozen from output someone
   // actually looked at.
-  release: { requireGreen: ['core', 'ios', 'macos', 'macos-unit', 'ui', 'ui-ipad', 'ui-macos', 'panocheck', 'l10n'] },
+  release: { requireGreen: ['core', 'ios', 'macos', 'macos-unit', 'ui', 'ui-ipad', 'panocheck', 'l10n'] },
 };
