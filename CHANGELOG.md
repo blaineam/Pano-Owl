@@ -4,6 +4,33 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [Unreleased]
+
+## [2.5.6] — 2026-10-14
+
+Optimized for iPhone Duo.
+
+### Added
+- **Optimized for iPhone Duo.** iPhone Duo App Store screenshots in all nine
+  listing languages.
+
+### Fixed
+- **Revert in the stitch editor restores the original's size.** After a
+  quarter-turn edit of a 899×400 stitch, Revert put the original panorama back
+  on screen but kept the edit's pixel size, so it was captioned "400 × 899 px"
+  and the result line, the megapixel count and the 360° button's 2:1 check all
+  read the wrong size.
+- **A reduced-resolution edit's notice no longer outlives the edit.** Revert, a
+  re-projection or a fresh stitch showed "Edited at reduced resolution" over a
+  full-resolution panorama.
+
+### Internal
+- Removed the unreachable pre-ARKit capture screen (~1,250 lines).
+- XCUITest suites for iPhone, iPad and Mac, driven by a DEBUG-only UI-test
+  mode; unit tests for the capture controller, Shortcuts activity and Stitch
+  formatters; the Mac UI suite stays out of the release gate for now.
+- iPhone Duo screenshot capture rig and Monkr designs.
+
 ## [2.5.5] — 2026-10-08
 
 ### Fixed
