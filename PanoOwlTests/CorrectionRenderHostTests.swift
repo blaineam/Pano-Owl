@@ -16,6 +16,24 @@ import PanoTypes
 /// its samples, a fuse prefers the well-exposed layer.
 struct CorrectionRenderHostTests {
 
+    /// The memory-sensitive tests below assert which container the renderer picks and
+    /// whether a plan is feasible, both of which read the process-wide memory budget. On iOS
+    /// the memory-budget suites override that budget (`PANO_AVAIL_MB`) while they run, so
+    /// these hold the same gate the stitch suites do; macOS has no such suite.
+    private static func gated<T: Sendable>(_ body: @Sendable () async throws -> T) async rethrows -> T {
+        #if os(iOS)
+        // The Simulator reports no available memory at all, so give the budget a device-like
+        // figure for the duration (process-global, hence the gate).
+        return try await withStitchGate {
+            setenv("PANO_AVAIL_MB", "2000", 1)
+            defer { unsetenv("PANO_AVAIL_MB") }
+            return try await body()
+        }
+        #else
+        return try await body()
+        #endif
+    }
+
     // MARK: Fixtures
 
     private struct Scratch {
@@ -107,7 +125,7 @@ struct CorrectionRenderHostTests {
         let s = try Scratch(); defer { s.remove() }
         let src = s.dir.appendingPathComponent("q.png")
         try Self.writePNG(Self.quadrants(320, 160), to: src)
-        let out = try await Self.render(PanoCorrection(), source: src, in: s)
+        let out = try await Self.gated { try await Self.render(PanoCorrection(), source: src, in: s) }
         #expect(out.width == 320 && out.height == 160)
         #expect(!out.isSixteenBit && !out.isStreamingTIFF)
         #expect(out.url.pathExtension == "png")
@@ -228,12 +246,13 @@ struct CorrectionRenderHostTests {
     // MARK: Plan
 
     @Test("The plan reports geometry and strategy without decoding the panorama")
-    func planReport() throws {
+    func planReport() async throws {
         let s = try Scratch(); defer { s.remove() }
         let src = s.dir.appendingPathComponent("q.png")
         try Self.writePNG(Self.quadrants(320, 160), to: src)
         var c = PanoCorrection(); c.rotationQuarters = 1
-        let plan = try #require(CorrectionRenderer.plan(source: src, correction: c, workDirectory: s.dir))
+        let correction = c
+        let plan = try #require(await Self.gated { CorrectionRenderer.plan(source: src, correction: correction, workDirectory: s.dir) })
         #expect(plan.sourceWidth == 320 && plan.sourceHeight == 160)
         #expect(plan.outputWidth == 160 && plan.outputHeight == 320)
         #expect(plan.isFullResolution && plan.limitation == nil)
@@ -242,7 +261,8 @@ struct CorrectionRenderHostTests {
         #expect(plan.requiredDiskBytes >= 160 * 320 * 4)
         #expect(CorrectionRenderer.plan(source: s.dir.appendingPathComponent("missing.png"),
                                          correction: c, workDirectory: s.dir) == nil)
-        #expect(CorrectionRenderer.availableMemoryBytes() > 0)
+        let available = await Self.gated { CorrectionRenderer.availableMemoryBytes() }
+        #expect(available > 0)
     }
 
     // MARK: Streaming TIFF + mapped source
@@ -362,13 +382,15 @@ struct CorrectionRenderHostTests {
     }
 
     @Test("The edit encoder keeps a small canvas as PNG at the source depth")
-    func encoderPicksPNG() throws {
+    func encoderPicksPNG() async throws {
         let s = try Scratch(); defer { s.remove() }
         let w = 64, h = 32
         let raw = s.dir.appendingPathComponent("e.raw")
         try Self.writeRaw16(raw, w: w, h: h)
-        let written = try CorrectedExport.encode(rawURL: raw, width: w, height: h, sampleBytes: 2,
-                                                 destinationBase: s.dir.appendingPathComponent("enc"))
+        let written = try await Self.gated {
+            try CorrectedExport.encode(rawURL: raw, width: w, height: h, sampleBytes: 2,
+                                       destinationBase: s.dir.appendingPathComponent("enc"))
+        }
         #expect(!written.isTIFF && written.url.pathExtension == "png")
         let props = try #require(CGImageSourceCopyPropertiesAtIndex(CGImageSourceCreateWithURL(written.url as CFURL, nil)!, 0, nil) as? [CFString: Any])
         #expect(props[kCGImagePropertyDepth] as? Int == 16)

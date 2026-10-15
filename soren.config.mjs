@@ -79,6 +79,10 @@ export default {
       xcodegen: true,
       destination: 'platform=iOS Simulator,name=iPhone 17 Pro,OS=27.0',
       extraArgs: ['-only-testing:PanoOwlTests'],
+      // Measured 55.3% (unit bundle alone: the AR capture views and Stitch/Library SwiftUI
+      // screens are reached only by the XCUITest suites). The macOS app-hosted bundle
+      // below measures the same shared logic without those iOS-only files.
+      coverageFloor: 55,
       description: 'iOS simulator tests (PanoOwl scheme → PanoOwlTests)',
       tags: ['regression'],
     },
@@ -167,6 +171,10 @@ export default {
       scheme: 'PanoOwlMac',
       xcodegen: true,
       destination: 'platform=macOS',
+      // Measured 65.7% lines (app + PanoKit). StitchBackendVariantTests, CorrectionRenderHostTests and
+      // the capture/geometry host tests run the engine's CPU backend, deghost, 16-bit/TIFF,
+      // HDR layers, GPS tagging and the edit renderer through the app host.
+      coverageFloor: 65,
       description: 'macOS app tests (PanoOwlMac scheme → PanoOwlMacTests)',
       tags: ['regression'],
     },
