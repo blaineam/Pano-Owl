@@ -7,18 +7,23 @@ import Foundation
 /// values are sRGB-encoded throughout (no transfer-function changes → no double gamma).
 enum StreamingFuse {
 
-    /// Fuse `layerURLs` (each width×height RGBA16-LE, top-down) into `outURL` (same format).
-    static func fuseRaw16(layerURLs: [URL], width: Int, height: Int, to outURL: URL,
+    /// Fuse `layerURLs` (each width×height RGBA16-LE, top-down, rows `layerRowBytes`
+    /// apart — nil ⇒ tightly packed) into `outURL` (same format, always tightly packed).
+    static func fuseRaw16(layerURLs: [URL], width: Int, height: Int, layerRowBytes: Int? = nil,
+                          to outURL: URL,
                           progress: (Double) -> Void = { _ in }) throws {
         try FootprintProbe.measure("fuse \(layerURLs.count)x \(width)x\(height)") {
-            try fuseRaw16Impl(layerURLs: layerURLs, width: width, height: height, to: outURL, progress: progress)
+            try fuseRaw16Impl(layerURLs: layerURLs, width: width, height: height,
+                              layerRowBytes: layerRowBytes ?? width * 8, to: outURL, progress: progress)
         }
     }
 
-    private static func fuseRaw16Impl(layerURLs: [URL], width: Int, height: Int, to outURL: URL,
+    private static func fuseRaw16Impl(layerURLs: [URL], width: Int, height: Int, layerRowBytes: Int,
+                                      to outURL: URL,
                                       progress: (Double) -> Void) throws {
         precondition(layerURLs.count >= 2)
-        let rowBytes = width * 8
+        let rowBytes = layerRowBytes
+        let rowSamples = rowBytes / 2
         let stripRows = max(1, min(height, 8_000_000 / max(rowBytes, 1)))   // ~8 MB strips
         let handles = try layerURLs.map { try FileHandle(forReadingFrom: $0) }
         defer { handles.forEach { try? $0.close() } }
@@ -53,14 +58,17 @@ enum StreamingFuse {
                 data.withUnsafeBytes { raw in
                     let px = raw.bindMemory(to: UInt16.self)
                     acc.withUnsafeMutableBufferPointer { a in
-                        for p in 0..<n {
-                            let i = p * 4
-                            let alpha = px[i + 3]
-                            if alpha == 0 { continue }
-                            let r = Float(px[i]), g = Float(px[i + 1]), b = Float(px[i + 2])
-                            let luma8 = Int((0.299 * r + 0.587 * g + 0.114 * b) * (255.0 / 65535.0))
-                            let w = lut[min(255, max(0, luma8))]
-                            a[i] += r * w; a[i + 1] += g * w; a[i + 2] += b * w; a[i + 3] += w
+                        for y in 0..<rows {
+                            for x in 0..<width {
+                                let s = y * rowSamples + x * 4   // layer rows may be padded
+                                let i = (y * width + x) * 4      // the accumulator is tight
+                                let alpha = px[s + 3]
+                                if alpha == 0 { continue }
+                                let r = Float(px[s]), g = Float(px[s + 1]), b = Float(px[s + 2])
+                                let luma8 = Int((0.299 * r + 0.587 * g + 0.114 * b) * (255.0 / 65535.0))
+                                let w = lut[min(255, max(0, luma8))]
+                                a[i] += r * w; a[i + 1] += g * w; a[i + 2] += b * w; a[i + 3] += w
+                            }
                         }
                     }
                 }

@@ -2153,7 +2153,9 @@ public struct Stitcher: Sendable {
                 try Task.checkCancellation()
             }
             let fusedRaw = outURL.deletingPathExtension().appendingPathExtension("fused.raw16")
-            try StreamingFuse.fuseRaw16(layerURLs: layerRaws, width: canvasW, height: canvasH, to: fusedRaw) { f in
+            try StreamingFuse.fuseRaw16(layerURLs: layerRaws, width: canvasW, height: canvasH,
+                                        layerRowBytes: OutOfCoreCompositor.scratchRowBytes(width: canvasW),
+                                        to: fusedRaw) { f in
                 report(.compose, 0.95 + 0.04 * f, "Fusing HDR \(Int(f * 100))%")
             }
             layerRaws.forEach { try? FileManager.default.removeItem(at: $0) }

@@ -144,6 +144,40 @@ struct OutOfCoreCompositor {
 
     enum CompError: Error { case io(String) }
 
+    // MARK: - Out-of-core scratch geometry
+    //
+    // Tiles are composed column-major into a row-major canvas file, so a tile lands
+    // as one write per row. iOS charges disk writes by the blocks dirtied, not the
+    // bytes passed in: a block that two tiles share is billed again for the second
+    // tile if the kernel flushed it in between, which a seconds-per-tile compose on a
+    // phone gives it every chance to do. The old 1024 px tiles (≤ 8 KB per row, at
+    // arbitrary offsets) cost about twice the canvas that way — 10.6 GB in one
+    // disk-writes report. So every row segment starts and ends on a block boundary:
+    // scratch rows are padded to a whole number of blocks, and tiles are a whole
+    // number of blocks wide. Only the last column's segment ends early, into padding
+    // no other tile touches.
+
+    /// arm64 page size — the coarsest granularity the writes have to respect.
+    static let scratchBlockBytes = 16_384
+
+    /// Row stride of the `.raw16` scratch canvas this compositor writes: `width`
+    /// RGBA16 pixels, padded to a whole number of blocks. Every reader of that file
+    /// must stride by this, not by `width * 8`.
+    static func scratchRowBytes(width: Int) -> Int {
+        (width * 8 + scratchBlockBytes - 1) / scratchBlockBytes * scratchBlockBytes
+    }
+
+    /// The tile actually composed. Out of core, a production-sized tile is widened to
+    /// a whole number of blocks and shortened to keep its AREA, which is what the
+    /// per-tile working set scales with (1024² → 2048×512; 2048² is unchanged).
+    /// Smaller tiles are only ever chosen by tests, and keep their shape.
+    var tileShape: (width: Int, height: Int) {
+        guard !inMemory, tileSize >= 1024 else { return (tileSize, tileSize) }
+        let blockPixels = Self.scratchBlockBytes / 8
+        let width = (tileSize + blockPixels - 1) / blockPixels * blockPixels
+        return (width, max(1, tileSize * tileSize / width))
+    }
+
     // MARK: - Per-tile telemetry
 
     /// What one output tile cost. `peakBytes` is a POLLED maximum (see
@@ -310,7 +344,10 @@ struct OutOfCoreCompositor {
                             report: (Double) -> Void,
                             to outputURL: URL) throws -> (w: Int, h: Int) {
         precondition(encodeOutput || !inMemory, "encodeOutput:false requires the out-of-core path (raw file)")
-        let outRowBytes = canvasW * 8
+        // In RAM the canvas is tight (it is handed to the encoder as is); on disk its
+        // rows are padded so tile writes stay block-aligned.
+        let outRowBytes = inMemory ? canvasW * 8 : Self.scratchRowBytes(width: canvasW)
+        let (tileW, tileH) = tileShape
         var rawData = inMemory ? [UInt8](repeating: 0, count: outRowBytes * canvasH) : []
         let rawURL = outputURL.deletingPathExtension().appendingPathExtension("raw16")
         var outFH: FileHandle?
@@ -416,7 +453,7 @@ struct OutOfCoreCompositor {
         // tasks that look stalled, and a CPU compose can spend MINUTES per
         // tile column — so report per tile (and per source within a tile on
         // the CPU branches), never per column.
-        let totalTiles = max(1, ((canvasW + tileSize - 1) / tileSize) * ((canvasH + tileSize - 1) / tileSize))
+        let totalTiles = max(1, ((canvasW + tileW - 1) / tileW) * ((canvasH + tileH - 1) / tileH))
         var doneTiles = 0
 
         // One polling thread for the whole tile loop: the per-tile transient lives and
@@ -430,10 +467,10 @@ struct OutOfCoreCompositor {
         // whole height before it's evicted (good cache locality for wide panoramas).
         var tx = 0
         while tx < canvasW {
-            let tw = min(tileSize, canvasW - tx)
+            let tw = min(tileW, canvasW - tx)
             var ty = 0
             while ty < canvasH {
-                let th = min(tileSize, canvasH - ty)
+                let th = min(tileH, canvasH - ty)
                 try Task.checkCancellation()   // user aborted the stitch → stop promptly
                 let tileBase = Double(doneTiles) / Double(totalTiles)
                 try autoreleasepool {
@@ -925,8 +962,8 @@ struct OutOfCoreCompositor {
         } else {
             try? outFH?.close()
             if encodeOutput {
-                try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, to: outputURL,
-                              bitDepth: bitDepth, xmpPacket: xmpPacket)
+                try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, rowBytes: outRowBytes,
+                              to: outputURL, bitDepth: bitDepth, xmpPacket: xmpPacket)
                 try? FileManager.default.removeItem(at: rawURL)
             }
             // encodeOutput == false: the .raw16 stays for the HDR layer fuse.
@@ -1123,8 +1160,10 @@ struct OutOfCoreCompositor {
         }
     }
 
-    func encodeRaw(rawURL: URL, width: Int, height: Int, to url: URL, bitDepth: BitDepth,
-                   xmpPacket: Data? = nil) throws {
+    /// `rowBytes` is the raw file's row stride; nil means tightly packed.
+    func encodeRaw(rawURL: URL, width: Int, height: Int, rowBytes: Int? = nil, to url: URL,
+                   bitDepth: BitDepth, xmpPacket: Data? = nil) throws {
+        let rawRowBytes = rowBytes ?? width * 8
         // ImageIO has no strip-wise encoder, so a single-image PNG/HEIC realizes the WHOLE
         // canvas inside `CGImageDestinationFinalize` (see the measured constants above).
         // Above what memory can hold, stream a BigTIFF strip-by-strip instead (peak ≈ one
@@ -1135,7 +1174,7 @@ struct OutOfCoreCompositor {
             let tiffURL = url.deletingPathExtension().appendingPathExtension("tiff")
             try FootprintProbe.measure("encode-tiff \(width)x\(height) d\(bitDepth == .sixteen ? 16 : 8)") {
                 try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height, bitDepth: bitDepth,
-                                        to: tiffURL, xmpPacket: xmpPacket)
+                                        to: tiffURL, xmpPacket: xmpPacket, sourceRowBytes: rawRowBytes)
             }
             return
         }
@@ -1144,15 +1183,16 @@ struct OutOfCoreCompositor {
         // an 8 B/px one. Measured on the 100 MP kitchen canvas this is the difference
         // between a +1619 MB and a ~+900 MB encode: ImageIO copies whatever it is given
         // and then converts it, so every byte removed from the source is removed twice.
-        var sourceURL = rawURL, sourceBits = 16
+        var sourceURL = rawURL, sourceBits = 16, sourceRowBytes = rawRowBytes
         var scratch: URL?
         defer { if let s = scratch { try? FileManager.default.removeItem(at: s) } }
         if bitDepth == .eight {
             let raw8 = url.deletingPathExtension().appendingPathExtension("raw8")
             try FootprintProbe.measure("narrow8 \(width)x\(height)") {
-                try Self.narrowTo8(raw16URL: rawURL, width: width, height: height, to: raw8)
+                try Self.narrowTo8(raw16URL: rawURL, width: width, height: height,
+                                   sourceRowBytes: rawRowBytes, to: raw8)
             }
-            scratch = raw8; sourceURL = raw8; sourceBits = 8
+            scratch = raw8; sourceURL = raw8; sourceBits = 8; sourceRowBytes = width * 4
         }
         try FootprintProbe.measure("encode-imageio \(width)x\(height) d\(bitDepth == .sixteen ? 16 : 8) src\(sourceBits) cost=\(cost / 1_048_576)MB avail=\(Stitcher.availMB())MB") {
             // Map the source EXPLICITLY rather than letting CoreGraphics choose: mapped
@@ -1161,14 +1201,16 @@ struct OutOfCoreCompositor {
             guard let mapped = try? NSData(contentsOf: sourceURL, options: [.mappedIfSafe]),
                   let provider = CGDataProvider(data: mapped as CFData) else { throw CompError.io("provider") }
             try encode(provider: provider, width: width, height: height, to: url,
-                       bitDepth: bitDepth, sourceBits: sourceBits)
+                       bitDepth: bitDepth, sourceBits: sourceBits, rowBytes: sourceRowBytes)
         }
     }
 
     /// Strip-wise RGBA16-LE → RGBA8 narrowing (high byte of each channel — the exact
     /// reduction `StreamingTIFF` does for 8-bit output). Peak ≈ one strip.
-    static func narrowTo8(raw16URL: URL, width: Int, height: Int, to outURL: URL) throws {
-        let inRowBytes = width * 8, outRowBytes = width * 4
+    /// The output is always tightly packed; `sourceRowBytes` nil means the input is too.
+    static func narrowTo8(raw16URL: URL, width: Int, height: Int, sourceRowBytes: Int? = nil,
+                          to outURL: URL) throws {
+        let inRowBytes = sourceRowBytes ?? width * 8, outRowBytes = width * 4
         let stripRows = max(1, min(height, 4_000_000 / max(inRowBytes, 1)))
         FileManager.default.createFile(atPath: outURL.path, contents: nil)
         guard let out = try? FileHandle(forWritingTo: outURL),
@@ -1190,7 +1232,10 @@ struct OutOfCoreCompositor {
                     inData.withUnsafeBytes { src in
                         let s16 = src.bindMemory(to: UInt16.self)
                         let d8 = dst.bindMemory(to: UInt8.self)
-                        for i in 0..<(rows * width * 4) { d8[i] = UInt8(truncatingIfNeeded: s16[i] >> 8) }
+                        for y in 0..<rows {
+                            let from = y * (inRowBytes / 2), to = y * outRowBytes
+                            for i in 0..<(width * 4) { d8[to + i] = UInt8(truncatingIfNeeded: s16[from + i] >> 8) }
+                        }
                     }
                 }
                 out.write(outData)
@@ -1233,13 +1278,13 @@ struct OutOfCoreCompositor {
     /// `sourceBits` describes the PROVIDER's layout (16 = RGBA16-LE, 8 = RGBA8);
     /// `bitDepth` still selects the output container.
     private func encode(provider: CGDataProvider, width: Int, height: Int, to url: URL,
-                        bitDepth: BitDepth, sourceBits: Int = 16) throws {
+                        bitDepth: BitDepth, sourceBits: Int = 16, rowBytes: Int? = nil) throws {
         let info: CGBitmapInfo = sourceBits == 16
             ? [CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), CGBitmapInfo.byteOrder16Little]
             : [CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), CGBitmapInfo.byteOrder32Big]
         guard let cg = CGImage(width: width, height: height,
                                bitsPerComponent: sourceBits, bitsPerPixel: sourceBits * 4,
-                               bytesPerRow: width * sourceBits / 2, space: CGColorSpaceCreateDeviceRGB(),
+                               bytesPerRow: rowBytes ?? width * sourceBits / 2, space: CGColorSpaceCreateDeviceRGB(),
                                bitmapInfo: info, provider: provider, decode: nil,
                                shouldInterpolate: false, intent: .defaultIntent) else {
             throw CompError.io("cgimage")
