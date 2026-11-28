@@ -128,12 +128,13 @@ struct MultiBandBlendTests {
 
         let raw = out.deletingPathExtension().appendingPathExtension("raw16")
         let data = try Data(contentsOf: raw)
-        #expect(data.count == canvasW * canvasH * 8)
+        let rowBytes = OutOfCoreCompositor.scratchRowBytes(width: canvasW)
+        #expect(data.count == rowBytes * canvasH)
         var px = [Float](repeating: 0, count: canvasW * canvasH * 4)
         data.withUnsafeBytes { rawBuf in
             let u = rawBuf.bindMemory(to: UInt16.self)
             for y in 0..<canvasH {
-                let src = (canvasH - 1 - y) * canvasW * 4     // written bottom-up
+                let src = (canvasH - 1 - y) * rowBytes / 2    // written bottom-up
                 let dst = y * canvasW * 4
                 for i in 0..<(canvasW * 4) { px[dst + i] = Float(u[src + i]) / 65535 }
             }

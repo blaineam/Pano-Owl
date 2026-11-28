@@ -9,7 +9,8 @@ import PanoTypes
 enum StreamingTIFF {
 
     /// `raw16URL` is top-down RGBA, `sourceBits`-per-channel little-endian, width×height —
-    /// 16 bits (8 B/px) is exactly what `OutOfCoreCompositor` streams to disk. Output is
+    /// 16 bits (8 B/px) is exactly what `OutOfCoreCompositor` streams to disk, with rows
+    /// `sourceRowBytes` apart (nil ⇒ tightly packed). Output is
     /// RGBA BigTIFF, 16-bit when `bitDepth == .sixteen` else 8-bit (high byte of each
     /// channel).
     ///
@@ -19,7 +20,7 @@ enum StreamingTIFF {
     /// Widening 8 → 16 output replicates the byte (`v << 8 | v`) so full white stays full
     /// white rather than landing at 65280.
     static func write(raw16URL: URL, width: Int, height: Int, bitDepth: BitDepth, to outURL: URL,
-                      xmpPacket: Data? = nil, sourceBits: Int = 16) throws {
+                      xmpPacket: Data? = nil, sourceBits: Int = 16, sourceRowBytes: Int? = nil) throws {
         precondition(width > 0 && height > 0)
         precondition(sourceBits == 8 || sourceBits == 16)
         let sixteen = (bitDepth == .sixteen)
@@ -44,7 +45,8 @@ enum StreamingTIFF {
         out.write(header)
 
         // --- stream the strips right after the header ---
-        let inRowBytes = width * 4 * inSampleBytes
+        let inPackedRowBytes = width * 4 * inSampleBytes
+        let inRowBytes = sourceRowBytes ?? inPackedRowBytes
         var stripOffsets = [UInt64](), stripByteCounts = [UInt64]()
         var pos: UInt64 = 16
         for s in 0..<nStrips {
@@ -59,9 +61,13 @@ enum StreamingTIFF {
                 let inData = inH.readData(ofLength: rows * inRowBytes)
                 guard inData.count == rows * inRowBytes else { throw TIFFError.io }
                 var outData = Data(count: rows * outRowBytes)
-                outData.withUnsafeMutableBytes { dst in
-                    inData.withUnsafeBytes { src in
-                        let samples = rows * width * 4
+                outData.withUnsafeMutableBytes { dstRows in
+                    inData.withUnsafeBytes { srcRows in
+                      // Row by row: the source may be padded, the TIFF strip never is.
+                      for y in 0..<rows {
+                        let src = UnsafeRawBufferPointer(rebasing: srcRows[(y * inRowBytes)..<(y * inRowBytes + inPackedRowBytes)])
+                        let dst = UnsafeMutableRawBufferPointer(rebasing: dstRows[(y * outRowBytes)..<((y + 1) * outRowBytes)])
+                        let samples = width * 4
                         switch (inSampleBytes, sixteen) {
                         case (2, true), (1, false):
                             dst.copyMemory(from: src)                      // depths already agree
@@ -74,6 +80,7 @@ enum StreamingTIFF {
                             let d16 = dst.bindMemory(to: UInt16.self)
                             for i in 0..<samples { d16[i] = UInt16(s8[i]) << 8 | UInt16(s8[i]) }
                         }
+                      }
                     }
                 }
                 stripOffsets.append(pos)
