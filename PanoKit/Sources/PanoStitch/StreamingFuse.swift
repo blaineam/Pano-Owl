@@ -12,14 +12,24 @@ enum StreamingFuse {
     static func fuseRaw16(layerURLs: [URL], width: Int, height: Int, layerRowBytes: Int? = nil,
                           to outURL: URL,
                           progress: (Double) -> Void = { _ in }) throws {
+        FileManager.default.createFile(atPath: outURL.path, contents: nil)
+        guard let out = try? FileHandle(forWritingTo: outURL) else { throw OutOfCoreCompositor.CompError.io("fuse out") }
+        defer { try? out.close() }
+        try fuseRaw16(layerURLs: layerURLs, width: width, height: height, layerRowBytes: layerRowBytes,
+                      into: CanvasFile(handle: out), progress: progress)
+    }
+
+    /// As above, into an already-open canvas of either sample depth.
+    static func fuseRaw16(layerURLs: [URL], width: Int, height: Int, layerRowBytes: Int? = nil,
+                          into out: CanvasFile, progress: (Double) -> Void = { _ in }) throws {
         try FootprintProbe.measure("fuse \(layerURLs.count)x \(width)x\(height)") {
             try fuseRaw16Impl(layerURLs: layerURLs, width: width, height: height,
-                              layerRowBytes: layerRowBytes ?? width * 8, to: outURL, progress: progress)
+                              layerRowBytes: layerRowBytes ?? width * 8, into: out, progress: progress)
         }
     }
 
     private static func fuseRaw16Impl(layerURLs: [URL], width: Int, height: Int, layerRowBytes: Int,
-                                      to outURL: URL,
+                                      into out: CanvasFile,
                                       progress: (Double) -> Void) throws {
         precondition(layerURLs.count >= 2)
         let rowBytes = layerRowBytes
@@ -27,9 +37,6 @@ enum StreamingFuse {
         let stripRows = max(1, min(height, 8_000_000 / max(rowBytes, 1)))   // ~8 MB strips
         let handles = try layerURLs.map { try FileHandle(forReadingFrom: $0) }
         defer { handles.forEach { try? $0.close() } }
-        FileManager.default.createFile(atPath: outURL.path, contents: nil)
-        guard let out = try? FileHandle(forWritingTo: outURL) else { throw OutOfCoreCompositor.CompError.io("fuse out") }
-        defer { try? out.close() }
 
         // Well-exposedness weight LUT over 8-bit luma (gaussian around mid-grey) — the
         // inner loop runs width×height×layers times, so no transcendentals in it.
@@ -89,8 +96,8 @@ enum StreamingFuse {
                     }
                 }
             }
-            outBuf.withUnsafeBufferPointer { o in
-                out.write(Data(buffer: UnsafeBufferPointer(start: o.baseAddress, count: n * 4)))
+            try outBuf.withUnsafeBufferPointer { o in
+                try out.write(UnsafeBufferPointer(rebasing: o[0..<(n * 4)]), atPixel: row0 * width)
             }
             row0 += rows
             progress(Double(row0) / Double(height))

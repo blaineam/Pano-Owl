@@ -268,8 +268,9 @@ public enum CorrectionSource {
     }
 
     /// Parse enough of a classic TIFF **or BigTIFF** IFD to know whether the pixel data
-    /// is one contiguous, uncompressed, chunky block we can map and index directly.
-    /// Returns nil for anything else (compressed, planar, palette, tiled, out-of-order
+    /// is one uncompressed, chunky block we can map and index directly: rows either
+    /// back to back, or evenly spaced at one row per strip (the compositor's padded
+    /// canvas). Returns nil for anything else (compressed, planar, palette, tiled, out-of-order
     /// strips) — those take the decode path.
     static func tiffLayout(_ url: URL) -> TIFFLayout? {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
@@ -368,13 +369,20 @@ public enum CorrectionSource {
               w > 0, h > 0, rowsPerStrip > 0 else { return nil }
 
         let sampleBytes = Int(bits[0]) / 8
-        let rowStride = Int(w) * Int(spp) * sampleBytes
-        // Contiguity: the strips must sit back to back, in order, each exactly its rows.
+        let rowBytes = Int(w) * Int(spp) * sampleBytes
+        var rowStride = rowBytes
+        if rowsPerStrip == 1, offsets.count > 1, offsets[1] > offsets[0] {
+            let spacing = offsets[1] - offsets[0]
+            guard spacing >= UInt64(rowBytes), spacing <= UInt64(rowBytes + 65_536) else { return nil }
+            rowStride = Int(spacing)
+        }
+        // The strips must sit in order, each exactly its rows, with every row one
+        // `rowStride` after the last.
         var expected = offsets[0]
         for i in 0..<offsets.count {
             let rows = min(Int(rowsPerStrip), Int(h) - i * Int(rowsPerStrip))
-            guard rows > 0, offsets[i] == expected, Int(counts[i]) == rows * rowStride else { return nil }
-            expected += counts[i]
+            guard rows > 0, offsets[i] == expected, Int(counts[i]) == rows * rowBytes else { return nil }
+            expected += UInt64(rows * rowStride)
         }
         var l = TIFFLayout()
         l.width = Int(w); l.height = Int(h)
@@ -386,7 +394,8 @@ public enum CorrectionSource {
 
     private static func mapTIFFInPlace(_ url: URL) throws -> MappedPlane {
         guard let l = tiffLayout(url) else { throw PanoError.io("Not a mappable TIFF.") }
-        let need = l.dataOffset + l.rowStride * l.height
+        // The last row needs no padding after it.
+        let need = l.dataOffset + l.rowStride * (l.height - 1) + l.width * l.samplesPerPixel * l.sampleBytes
         #if canImport(Darwin)
         let fd = Darwin.open(url.path, O_RDONLY)
         guard fd >= 0 else { throw PanoError.io("Couldn't open the panorama.") }

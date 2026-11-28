@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import CoreGraphics
+import simd
 @testable import PanoStitch
 import PanoTypes
 
@@ -196,6 +197,94 @@ struct SourceScratchTests {
                                            cacheBytes: 512 * 384 * 6)
             #expect(on.decodes == urls.count)
         }
+    }
+
+    @Test("Frames the compose never reloads are never written to disk")
+    func neverReloadedFramesAreNotWritten() async throws {
+        try await withMemoryGate {
+            guard Stitcher.isOnline else { print("SCRATCH: engine offline — skipping"); return }
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+
+            // Every frame fits in the source cache at once, so each is decoded once and
+            // never asked for again: a scratch copy would be written and never read.
+            // The field report billed 740 MB of disk writes to `writeScratch`.
+            let urls = try Self.writeViews(to: dir, count: 4, viewW: 448, viewH: 336)
+            let on = try await Self.stitch(urls, mode: .forced, tile: 192,
+                                           cacheBytes: 448 * 336 * 4 * 16)
+
+            #expect(on.decodes == urls.count)
+            #expect(on.stats.scratchReuses == 0, "the fixture must not reload anything")
+            #expect(on.stats.scratchBytes == 0,
+                    "wrote \(on.stats.scratchBytes) bytes of scratch that nothing ever read")
+        }
+    }
+
+    @Test("Only sources the cache will evict and need again are planned for scratch")
+    func reloadPlan() {
+        var compositor = OutOfCoreCompositor(compute: .cpu)
+        compositor.tileSize = 100
+        func job(_ i: Int, x: Int, w: Int, h: Int) -> OutOfCoreCompositor.WarpJob {
+            .init(footprint: (x: x, y: 0, w: w, h: h), index: i, srcW: 10, srcH: 10,
+                  feather: 1, weightExponent: 1, hInv: nil, canvasRefOrigin: SIMD2(0, 0))
+        }
+        func plan(_ jobs: [OutOfCoreCompositor.WarpJob], w: Int, h: Int, frames: Int) -> Set<Int> {
+            compositor.reloadedSources(jobs: jobs, canvasW: w, canvasH: h,
+                                       bitDepth: .sixteen, encodeOutput: false,
+                                       textureBudget: frames * 400, multiBand: false)
+        }
+        // A one-row sweep: each frame is finished with before it is evicted.
+        let sweep = (0..<6).map { job($0, x: $0 * 100, w: 100, h: 100) }
+        #expect(plan(sweep, w: 600, h: 100, frames: 1) == [])
+        // Three frames under every tile: a cache one short misses on all of them…
+        let stack = (0..<3).map { job($0, x: 0, w: 100, h: 200) }
+        #expect(plan(stack, w: 100, h: 200, frames: 2) == [0, 1, 2])
+        // …and one that holds all three never reloads.
+        #expect(plan(stack, w: 100, h: 200, frames: 3) == [])
+        // Mixed: only the frame that comes back after eviction is planned.
+        let mixed = [job(0, x: 0, w: 300, h: 100)] + (1..<3).map { job($0, x: $0 * 100, w: 100, h: 100) }
+        #expect(plan(mixed, w: 300, h: 100, frames: 1) == [0])
+    }
+
+    /// The plan replays the compose's tile walk, so it must use the tiles the compose
+    /// actually cuts — out of core those are wider than `tileSize` (see `tileShape`).
+    @Test("The reload plan matches what an out-of-core compose really asks for twice")
+    func reloadPlanMatchesTheComposedTiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var compositor = OutOfCoreCompositor(compute: .cpu)
+        compositor.tileSize = 1024
+        // Frame 0 covers all of a 2048 × 1024 canvas; frame 1 is a patch near the right
+        // edge. With room for one frame, the composed 2048×512 tiles ask 0,1 then 0, so
+        // frame 0 comes back. Square 1024 tiles would ask 0 then 0,1: no reload at all.
+        let canvasW = 2048, canvasH = 1024, side = 8
+        func job(_ i: Int, _ f: (x: Int, y: Int, w: Int, h: Int)) -> OutOfCoreCompositor.WarpJob {
+            .init(footprint: f, index: i, srcW: side, srcH: side, feather: 1, weightExponent: 1,
+                  hInv: matrix_identity_float3x3, canvasRefOrigin: SIMD2(0, 0))
+        }
+        let jobs = [job(0, (0, 0, 2048, 1024)), job(1, (1500, 0, 100, 100))]
+        let budget = side * side * 4                       // exactly one frame
+        let plan = compositor.reloadedSources(jobs: jobs, canvasW: canvasW, canvasH: canvasH,
+                                              bitDepth: .sixteen, encodeOutput: false,
+                                              textureBudget: budget, multiBand: false)
+
+        var asked: [Int: Int] = [:]
+        let pixels = [UInt8](repeating: 128, count: side * side * 4)
+        _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH,
+                                              bitDepth: .sixteen, textureBudget: budget, mapBudget: 0,
+                                              encodeOutput: false,
+                                              loadSource: { i in
+                                                  asked[i, default: 0] += 1
+                                                  return (.cpu(CPUCompute.Image(pixels: pixels, width: side, height: side)), side, side)
+                                              },
+                                              loadMap: nil, report: { _ in },
+                                              to: dir.appendingPathComponent("p.png"))
+        let actual = Set(asked.filter { $0.value > 1 }.keys)
+        #expect(actual == [0], "the fixture must reload exactly frame 0, got \(asked)")
+        #expect(plan == actual)
     }
 
     // MARK: - The free-space gate and its fallback

@@ -34,6 +34,37 @@ public enum CorrectedExport {
         public let isTIFF: Bool
     }
 
+    /// Render and write in one step. `render` appends the canvas (top-down RGBA,
+    /// `sampleBytes` per channel) to the handle it is given, from the current offset.
+    ///
+    /// For a TIFF-bound canvas that handle is the TIFF's own pixel block, so the edit is
+    /// written to disk once. A PNG needs the whole canvas to encode from, so it is staged
+    /// in `rawURL` (which the caller removes).
+    public static func write(width: Int, height: Int, sampleBytes: Int,
+                             rawURL: URL, destinationBase: URL,
+                             render: (FileHandle) throws -> Void) throws -> Written {
+        precondition(sampleBytes == 1 || sampleBytes == 2)
+        let bitDepth: BitDepth = sampleBytes == 2 ? .sixteen : .eight
+        guard OutOfCoreCompositor.needsStreamingEncode(width: width, height: height, bitDepth: bitDepth) else {
+            FileManager.default.createFile(atPath: rawURL.path, contents: nil)
+            guard let fh = try? FileHandle(forWritingTo: rawURL) else {
+                throw PanoError.io("Couldn't open the edit scratch file.")
+            }
+            defer { try? fh.close() }
+            try render(fh)
+            return try encode(rawURL: rawURL, width: width, height: height,
+                              sampleBytes: sampleBytes, destinationBase: destinationBase)
+        }
+        let url = destinationBase.deletingPathExtension().appendingPathExtension("tiff")
+        let canvas = try StreamingTIFF.Canvas(url: url, width: width, height: height, bitDepth: bitDepth)
+        defer { canvas.discard() }
+        try canvas.pixels.handle.seek(toOffset: UInt64(canvas.pixels.dataOffset))
+        try render(canvas.pixels.handle)
+        try Task.checkCancellation()
+        try canvas.commit(xmpPacket: nil)
+        return Written(url: url, isTIFF: true)
+    }
+
     /// `rawURL` is top-down RGBA at `sampleBytes` per channel (1 or 2). The result is
     /// written as `destinationBase` with a `.png` or `.tiff` extension.
     ///

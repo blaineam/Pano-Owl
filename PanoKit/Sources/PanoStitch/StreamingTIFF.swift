@@ -27,7 +27,7 @@ enum StreamingTIFF {
         let sampleBytes = sixteen ? 2 : 1
         let inSampleBytes = sourceBits / 8
         let outRowBytes = width * 4 * sampleBytes
-        let stripRows = max(1, min(height, 4_000_000 / max(outRowBytes, 1)))
+        let stripRows = rowsPerStrip(height: height, rowBytes: outRowBytes)
         let nStrips = (height + stripRows - 1) / stripRows
 
         FileManager.default.createFile(atPath: outURL.path, contents: nil)
@@ -35,13 +35,6 @@ enum StreamingTIFF {
               let inH = try? FileHandle(forReadingFrom: raw16URL) else { throw TIFFError.io }
         defer { try? out.close(); try? inH.close() }
 
-        // --- BigTIFF header (16 bytes); first-IFD offset patched at the end ---
-        var header = Data()
-        header.appendLE(UInt16(0x4949))   // little-endian
-        header.appendLE(UInt16(43))       // BigTIFF magic
-        header.appendLE(UInt16(8))        // bytesize of offsets
-        header.appendLE(UInt16(0))        // reserved
-        header.appendLE(UInt64(0))        // first IFD offset (patched later)
         out.write(header)
 
         // --- stream the strips right after the header ---
@@ -90,10 +83,32 @@ enum StreamingTIFF {
             }
         }
 
+        try finish(out, ifdOffset: pos, width: width, height: height, sixteen: sixteen,
+                   rowsPerStrip: stripRows, stripOffsets: stripOffsets,
+                   stripByteCounts: stripByteCounts, xmpPacket: xmpPacket)
+    }
+
+    /// BigTIFF header (16 bytes); the first-IFD offset is patched in by `finish`.
+    static var header: Data {
+        var header = Data()
+        header.appendLE(UInt16(0x4949))   // little-endian
+        header.appendLE(UInt16(43))       // BigTIFF magic
+        header.appendLE(UInt16(8))        // bytesize of offsets
+        header.appendLE(UInt16(0))        // reserved
+        header.appendLE(UInt64(0))        // first IFD offset (patched later)
+        return header
+    }
+
+    /// Write the IFD for pixel strips already on disk at `ifdOffset` and point the
+    /// header at it. Strips may be spaced apart: the compositor, which writes its
+    /// canvas straight into a BigTIFF, pads every row (one row per strip).
+    static func finish(_ out: FileHandle, ifdOffset: UInt64, width: Int, height: Int, sixteen: Bool,
+                       rowsPerStrip: Int, stripOffsets: [UInt64], stripByteCounts: [UInt64],
+                       xmpPacket: Data?) throws {
+        let nStrips = stripOffsets.count
         // --- IFD (BigTIFF: 8-byte tag count, 20-byte entries, 8-byte next-IFD) ---
         // External arrays (strip offsets/counts, when >1 strip) are laid out right after the IFD.
         let bps = UInt16(sixteen ? 16 : 8)
-        let ifdOffset = pos
         // `externalBytes`: raw byte payloads (e.g. the XMP packet, tag 700) laid out after
         // the numeric external arrays.
         var entries: [(tag: UInt16, type: UInt16, count: UInt64, inline: UInt64?, external: [UInt64]?, externalBytes: Data?)] = [
@@ -105,7 +120,7 @@ enum StreamingTIFF {
             (273, 16, UInt64(nStrips), nStrips == 1 ? stripOffsets[0] : nil,   // StripOffsets (LONG8)
              nStrips == 1 ? nil : stripOffsets, nil),
             (277, 3, 1, 4, nil, nil),                                          // SamplesPerPixel
-            (278, 4, 1, UInt64(stripRows), nil, nil),                          // RowsPerStrip
+            (278, 4, 1, UInt64(rowsPerStrip), nil, nil),                          // RowsPerStrip
             (279, 16, UInt64(nStrips), nStrips == 1 ? stripByteCounts[0] : nil,// StripByteCounts (LONG8)
              nStrips == 1 ? nil : stripByteCounts, nil),
             (338, 3, 1, 2, nil, nil),                                          // ExtraSamples = unassociated alpha
@@ -137,6 +152,7 @@ enum StreamingTIFF {
         }
         ifd.appendLE(UInt64(0))   // next IFD = none
         ifd.append(externalBlob)
+        try out.seek(toOffset: ifdOffset)
         out.write(ifd)
 
         // --- patch the first-IFD offset in the header ---
@@ -145,11 +161,97 @@ enum StreamingTIFF {
         out.write(Data(bytes: &off, count: 8))
     }
 
+    /// A BigTIFF with tightly packed rows, filled in place by a producer that writes
+    /// **whole rows in order** (the HDR fuse, the edit renderer), so every output pixel
+    /// reaches the disk once. The compositor does not use this: its tiles need the
+    /// padded rows it lays out itself (see `OutOfCoreCompositor.scratchRowBytes`).
+    ///
+    /// The pixels build up in a `.partial` sibling that only takes the `.tiff` name in
+    /// `commit`: the Stitcher treats an existing `.tiff` as the finished panorama.
+    struct Canvas {
+        let url: URL
+        let pixels: CanvasFile
+        private let partialURL: URL
+        private let width: Int, height: Int
+        private let bitDepth: BitDepth
+
+        init(url: URL, width: Int, height: Int, bitDepth: BitDepth) throws {
+            precondition(width > 0 && height > 0)
+            self.url = url; self.width = width; self.height = height; self.bitDepth = bitDepth
+            partialURL = url.appendingPathExtension("partial")
+            let sampleBytes = bitDepth == .sixteen ? 2 : 1
+            FileManager.default.createFile(atPath: partialURL.path, contents: nil)
+            guard let h = try? FileHandle(forWritingTo: partialURL) else { throw TIFFError.io }
+            do {
+                try h.write(contentsOf: StreamingTIFF.header)
+                // Sized up front (sparsely): pixels never written stay zero.
+                try h.truncate(atOffset: UInt64(StreamingTIFF.pixelDataOffset + width * height * 4 * sampleBytes))
+            } catch {
+                try? h.close()
+                try? FileManager.default.removeItem(at: partialURL)
+                throw error
+            }
+            pixels = CanvasFile(handle: h, dataOffset: StreamingTIFF.pixelDataOffset, sampleBytes: sampleBytes)
+        }
+
+        func commit(xmpPacket: Data?) throws {
+            let rowBytes = width * 4 * pixels.sampleBytes
+            let stripRows = StreamingTIFF.rowsPerStrip(height: height, rowBytes: rowBytes)
+            let strips = 0..<((height + stripRows - 1) / stripRows)
+            try StreamingTIFF.finish(
+                pixels.handle, ifdOffset: UInt64(pixels.dataOffset + height * rowBytes),
+                width: width, height: height, sixteen: bitDepth == .sixteen, rowsPerStrip: stripRows,
+                stripOffsets: strips.map { UInt64(pixels.dataOffset + $0 * stripRows * rowBytes) },
+                stripByteCounts: strips.map { UInt64(min(stripRows, height - $0 * stripRows) * rowBytes) },
+                xmpPacket: xmpPacket)
+            try pixels.handle.close()
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: partialURL, to: url)
+        }
+
+        /// Close and remove an unfinished canvas. A no-op after `commit`.
+        func discard() {
+            try? pixels.handle.close()
+            try? FileManager.default.removeItem(at: partialURL)
+        }
+    }
+
+    /// Where the pixel data starts in a tightly packed file: right after the header.
+    static let pixelDataOffset = 16
+
+    static func rowsPerStrip(height: Int, rowBytes: Int) -> Int {
+        max(1, min(height, 4_000_000 / max(rowBytes, 1)))
+    }
+
     enum TIFFError: Error { case io }
 
     /// Pack four 16-bit values into one 8-byte little-endian field (BigTIFF inline value).
     private static func packShorts4(_ a: UInt16, _ b: UInt16, _ c: UInt16, _ d: UInt16) -> UInt64 {
         UInt64(a) | (UInt64(b) << 16) | (UInt64(c) << 32) | (UInt64(d) << 48)
+    }
+}
+
+/// An open on-disk canvas of top-down RGBA pixels, `sampleBytes` per channel, starting
+/// `dataOffset` bytes into the file. Producers hand it RGBA16 whatever it stores.
+struct CanvasFile {
+    let handle: FileHandle
+    var dataOffset = 0
+    var sampleBytes = 2
+
+    /// Write a run of RGBA16 samples starting at pixel index `pixel` (row-major). A
+    /// 1-byte canvas keeps each sample's high byte, as `StreamingTIFF.write` does.
+    func write(_ rgba16: UnsafeBufferPointer<UInt16>, atPixel pixel: Int) throws {
+        try handle.seek(toOffset: UInt64(dataOffset + pixel * 4 * sampleBytes))
+        if sampleBytes == 2 {
+            try handle.write(contentsOf: Data(buffer: rgba16))
+        } else {
+            var narrow = Data(count: rgba16.count)
+            narrow.withUnsafeMutableBytes { dst in
+                let d8 = dst.bindMemory(to: UInt8.self)
+                for i in 0..<rgba16.count { d8[i] = UInt8(truncatingIfNeeded: rgba16[i] >> 8) }
+            }
+            try handle.write(contentsOf: narrow)
+        }
     }
 }
 

@@ -868,8 +868,12 @@ public struct Stitcher: Sendable {
         Self.diag("STAGE quality-planar: agreementP10=\(String(format: "%.3f", quality.overlap.agreementP10)) ghost=\(String(format: "%.3f", quality.overlap.ghostEnergy)) pairs=\(quality.overlap.pairCount) coverage=\(String(format: "%.3f", quality.coverage)) in \(String(format: "%.1f", quality.elapsedMs))ms")
 
         let scratch = Self.enabledScratch(scratch, inMemory: compositor.inMemory)
+        let reloaded = compositor.reloadedSources(jobs: jobs, canvasW: canvasW, canvasH: canvasH,
+                                                  bitDepth: bitDepth, encodeOutput: true,
+                                                  textureBudget: texBudget, multiBand: multiBand)
         let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
-                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, scratch: scratch)
+                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
+                                          scratch: scratch, reloaded: reloaded)
         defer { reportSourceStats(ingest: ingest, scratch: scratch) }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
@@ -1391,9 +1395,17 @@ public struct Stitcher: Sendable {
     /// every failure inside the scratch falls back to it rather than failing a frame.
     private func makeSourceLoader(compute: OutOfCoreCompositor.Compute, ingest: ImageIngest, urls: [URL],
                                   gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
-                                  scratch: SourceScratch? = nil)
+                                  scratch: SourceScratch?, reloaded: Set<Int>)
         -> (Int) -> (source: OutOfCoreCompositor.Source, width: Int, height: Int)? {
         let cap = fullFrameCap
+        // A scratch copy costs a whole frame of disk writes, so only frames that will be
+        // read back get one. `reloaded` is the plan; a frame asked for twice despite it
+        // is stored then, so a wrong plan costs one extra decode, not one per tile.
+        var requested: Set<Int> = []
+        func keep(_ idx: Int) -> SourceScratch? {
+            let again = !requested.insert(idx).inserted
+            return again || reloaded.contains(idx) ? scratch : nil
+        }
         switch compute {
         case .metal(let ctx):
             return { idx in
@@ -1410,7 +1422,7 @@ public struct Stitcher: Sendable {
                 // Store AFTER the gain pass, so the scratch holds precisely the texture
                 // the kernels are about to read — the gains are solved before the first
                 // tile and nothing mutates a source between loads.
-                scratch?.store(source: url, width: f.width, height: f.height) { dest in
+                keep(idx)?.store(source: url, width: f.width, height: f.height) { dest in
                     try ImageIngest.writeScratch(texture: f.texture, to: dest)
                 }
                 return (.metal(f.texture), f.width, f.height)
@@ -1427,7 +1439,7 @@ public struct Stitcher: Sendable {
                 }
                 guard var img = try? ingest.loadFullCPU(url: url, cap: cap) else { return nil }
                 self.applyExposureCPU(&img, idx: idx, gains: gains, gainMaps: gainMaps, gainGrid: gainGrid)
-                scratch?.store(source: url, width: img.width, height: img.height) { dest in
+                keep(idx)?.store(source: url, width: img.width, height: img.height) { dest in
                     try ImageIngest.writeScratch(image: img, to: dest)
                 }
                 return (.cpu(img), img.width, img.height)
@@ -1652,8 +1664,6 @@ public struct Stitcher: Sendable {
         // is still whatever the single-layer decision said.
         let scratch = Self.enabledScratch(scratch, inMemory: compositor.inMemory && exposureLayers == nil)
         defer { reportSourceStats(ingest: ingest, scratch: scratch) }
-        let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
-                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid, scratch: scratch)
         // CPU runs build SUBSAMPLED warp maps: at scale/step, grid point
         // (i, j) is the pano direction of full-scale pixel ((corner+i)·step,
         // (corner+j)·step) EXACTLY (same angle), and the stored values are
@@ -2118,6 +2128,15 @@ public struct Stitcher: Sendable {
             return (m.xmap, m.ymap, m.mapW, m.mapH,
                     m.cornerX * mapStep - minX, m.cornerY * mapStep - minY, mapStep)
         }
+        // HDR layers compose out of core (the fuse needs each layer's raw file). Settle
+        // that before the reload plan, whose tile walk depends on it.
+        if (exposureLayers?.count ?? 0) >= 2 { compositor.inMemory = false }
+        let reloaded = compositor.reloadedSources(jobs: jobs, canvasW: canvasW, canvasH: canvasH,
+                                                  bitDepth: bitDepth, encodeOutput: (exposureLayers?.count ?? 0) < 2,
+                                                  textureBudget: texBudget, multiBand: multiBand)
+        let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
+                                          gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
+                                          scratch: scratch, reloaded: reloaded)
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         // The streaming BigTIFF can't be metadata-rewritten afterwards (that would realize
         // the whole canvas), so the GPano XMP rides along as a TIFF tag at write time.
@@ -2131,7 +2150,6 @@ public struct Stitcher: Sendable {
             // then exposure-fuse the layer canvases strip-by-strip into the final output —
             // full bit depth preserved, no per-frame pre-fusing.
             Self.diag("STAGE compose-hdr: \(layers.count) exposure layers, canvas=\(canvasW)x\(canvasH)")
-            compositor.inMemory = false   // the fuse needs each layer's raw file
             var layerRaws: [URL] = []
             for (li, layerURLs) in layers.enumerated() {
                 let layerOut = outURL.deletingPathExtension().appendingPathExtension("layer\(li).heic")
@@ -2140,7 +2158,7 @@ public struct Stitcher: Sendable {
                 scratch?.reset()
                 let loadLayerSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: layerURLs,
                                                        gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
-                                                       scratch: scratch)
+                                                       scratch: scratch, reloaded: reloaded)
                 _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                                       textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost,
                                                       encodeOutput: false, loadSource: loadLayerSource, loadMap: loadMap,
@@ -2152,16 +2170,11 @@ public struct Stitcher: Sendable {
                 layerRaws.append(layerOut.deletingPathExtension().appendingPathExtension("raw16"))
                 try Task.checkCancellation()
             }
-            let fusedRaw = outURL.deletingPathExtension().appendingPathExtension("fused.raw16")
-            try StreamingFuse.fuseRaw16(layerURLs: layerRaws, width: canvasW, height: canvasH,
-                                        layerRowBytes: OutOfCoreCompositor.scratchRowBytes(width: canvasW),
-                                        to: fusedRaw) { f in
+            try compositor.fuseAndEncode(layerURLs: layerRaws, width: canvasW, height: canvasH,
+                                         layerRowBytes: OutOfCoreCompositor.scratchRowBytes(width: canvasW),
+                                         to: outURL, bitDepth: bitDepth, xmpPacket: tiffXMP) { f in
                 report(.compose, 0.95 + 0.04 * f, "Fusing HDR \(Int(f * 100))%")
             }
-            layerRaws.forEach { try? FileManager.default.removeItem(at: $0) }
-            try compositor.encodeRaw(rawURL: fusedRaw, width: canvasW, height: canvasH, to: outURL,
-                                     bitDepth: bitDepth, xmpPacket: tiffXMP)
-            try? FileManager.default.removeItem(at: fusedRaw)
         } else {
             _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                                   textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost,

@@ -18,7 +18,8 @@ import PanoMetal
 ///  • **Out-of-core** (`inMemory == false`, for jobs too large for RAM): footprints
 ///    and the raw canvas stream through temp files so peak RAM stays ≈ one tile,
 ///    letting panoramas exceed device memory. Heavier on disk; used only when the
-///    in-memory budget would be blown.
+///    in-memory budget would be blown. The canvas is written to disk ONCE: at 8 bit
+///    for an 8-bit HEIC, and straight into the final file when that is a BigTIFF.
 ///
 /// Either way peak RAM is governed by tile/chunk size (out-of-core) or the budget
 /// gate (in-memory), never the unbounded panorama resolution.
@@ -160,20 +161,31 @@ struct OutOfCoreCompositor {
     /// arm64 page size — the coarsest granularity the writes have to respect.
     static let scratchBlockBytes = 16_384
 
-    /// Row stride of the `.raw16` scratch canvas this compositor writes: `width`
-    /// RGBA16 pixels, padded to a whole number of blocks. Every reader of that file
-    /// must stride by this, not by `width * 8`.
-    static func scratchRowBytes(width: Int) -> Int {
-        (width * 8 + scratchBlockBytes - 1) / scratchBlockBytes * scratchBlockBytes
+    /// Row stride of the canvas this compositor writes to disk: `width` RGBA pixels
+    /// of `bytesPerPixel` (8 for the `.raw16` scratch), padded to a whole number of
+    /// blocks. Every reader of that file must stride by this, not by
+    /// `width * bytesPerPixel`.
+    static func scratchRowBytes(width: Int, bytesPerPixel: Int = 8) -> Int {
+        (width * bytesPerPixel + scratchBlockBytes - 1) / scratchBlockBytes * scratchBlockBytes
+    }
+
+    /// Where composed rows land: the tight RGBA16 canvas in RAM, or a padded canvas on
+    /// disk at 16 or 8 bits, optionally after a file header.
+    struct CanvasLayout {
+        var rowBytes: Int
+        var bytesPerPixel = 8
+        /// File offset of row 0 (a whole block, so rows stay aligned).
+        var dataOffset = 0
     }
 
     /// The tile actually composed. Out of core, a production-sized tile is widened to
     /// a whole number of blocks and shortened to keep its AREA, which is what the
     /// per-tile working set scales with (1024² → 2048×512; 2048² is unchanged).
     /// Smaller tiles are only ever chosen by tests, and keep their shape.
-    var tileShape: (width: Int, height: Int) {
+    /// An 8-bit canvas fits twice the pixels in a block, so its tiles are twice as wide.
+    func tileShape(bytesPerPixel: Int) -> (width: Int, height: Int) {
         guard !inMemory, tileSize >= 1024 else { return (tileSize, tileSize) }
-        let blockPixels = Self.scratchBlockBytes / 8
+        let blockPixels = Self.scratchBlockBytes / bytesPerPixel
         let width = (tileSize + blockPixels - 1) / blockPixels * blockPixels
         return (width, max(1, tileSize * tileSize / width))
     }
@@ -336,6 +348,97 @@ struct OutOfCoreCompositor {
     /// map thrashing the cache on every tile.
     typealias WarpMap = (x: [Float], y: [Float], w: Int, h: Int, cx: Int, cy: Int, step: Int)
 
+    /// What the canvas on disk has to be. A canvas too big for ImageIO goes out as a
+    /// BigTIFF, and is composed straight into that file — writing a scratch first and
+    /// converting it would put the whole canvas on disk twice. An 8-bit HEIC reads an
+    /// 8-bit canvas, so it is composed at 8 bit. Everything else (16-bit PNG, 10-bit
+    /// HEIC, HDR layers) needs the 16-bit scratch. The depth also decides the tile
+    /// shape, which is why the compose and `reloadedSources` both ask here.
+    func diskCanvas(width: Int, height: Int, bitDepth: BitDepth,
+                    encodeOutput: Bool) -> (directTIFF: Bool, bytesPerPixel: Int) {
+        let directTIFF = !inMemory && encodeOutput
+            && Self.needsStreamingEncode(width: width, height: height, bitDepth: bitDepth)
+        let narrow = !inMemory && encodeOutput
+            && (bitDepth == .eight || (directTIFF && bitDepth != .sixteen))
+        return (directTIFF, narrow ? 4 : 8)
+    }
+
+    /// Which sources `compositeStreaming` will ask `loadSource` for MORE THAN ONCE —
+    /// the only ones worth keeping a decoded copy of on disk (see `SourceScratch`).
+    ///
+    /// Knowable before the first tile because nothing about the visit order depends on
+    /// pixels: tiles run column-major, each asks for every job in `tileHits`, and the
+    /// source cache is a `SourceLRU`. This replays that walk through the same three
+    /// pieces the compose uses, without loading anything.
+    func reloadedSources(jobs: [WarpJob], canvasW: Int, canvasH: Int,
+                         bitDepth: BitDepth, encodeOutput: Bool,
+                         textureBudget: Int, multiBand: Bool) -> Set<Int> {
+        var lru = SourceLRU(budget: textureBudget)
+        var loaded: Set<Int> = [], reloaded: Set<Int> = []
+        let bytesPerPixel = diskCanvas(width: canvasW, height: canvasH, bitDepth: bitDepth,
+                                       encodeOutput: encodeOutput).bytesPerPixel
+        let (tileW, tileH) = tileShape(bytesPerPixel: bytesPerPixel)
+        for tx in Swift.stride(from: 0, to: canvasW, by: tileW) {
+            for ty in Swift.stride(from: 0, to: canvasH, by: tileH) {
+                let hits = tileHits(jobs, tx: tx, ty: ty,
+                                    tw: min(tileW, canvasW - tx), th: min(tileH, canvasH - ty),
+                                    canvasW: canvasW, canvasH: canvasH, multiBand: multiBand)
+                for job in hits {
+                    if lru.contains(job.index) { lru.touch(job.index); continue }
+                    if !loaded.insert(job.index).inserted { reloaded.insert(job.index) }
+                    _ = lru.insert(job.index, bytes: job.srcW * job.srcH * 4)
+                }
+            }
+        }
+        return reloaded
+    }
+
+    /// The tile plus its blend halo, as canvas-clipped edges.
+    private func paddedTile(tx: Int, ty: Int, tw: Int, th: Int, canvasW: Int, canvasH: Int,
+                            multiBand: Bool) -> (x0: Int, y0: Int, x1: Int, y1: Int) {
+        let halo = legacyTwoBand ? 96 : Self.pyramidHalo
+        var x0 = max(0, tx - halo), y0 = max(0, ty - halo)
+        if multiBand && !legacyTwoBand {
+            x0 -= x0 % Self.pyramidAlign; y0 -= y0 % Self.pyramidAlign
+        }
+        return (x0, y0, min(canvasW, tx + tw + halo), min(canvasH, ty + th + halo))
+    }
+
+    /// The jobs one tile samples, in the order it asks for their sources.
+    private func tileHits(_ jobs: [WarpJob], tx: Int, ty: Int, tw: Int, th: Int,
+                          canvasW: Int, canvasH: Int, multiBand: Bool) -> [WarpJob] {
+        let p = paddedTile(tx: tx, ty: ty, tw: tw, th: th, canvasW: canvasW, canvasH: canvasH, multiBand: multiBand)
+        let region = multiBand ? (p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0) : (tx, ty, tw, th)
+        return jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), region) }
+    }
+
+    /// Least-recently-used bookkeeping for the source cache. The newest entry is never
+    /// evicted, so one source larger than the whole budget still loads.
+    struct SourceLRU {
+        let budget: Int
+        private(set) var bytes = 0
+        private var order: [Int] = []
+        private var sizes: [Int: Int] = [:]
+
+        init(budget: Int) { self.budget = budget }
+
+        func contains(_ i: Int) -> Bool { sizes[i] != nil }
+
+        mutating func touch(_ i: Int) { order.removeAll { $0 == i }; order.append(i) }
+
+        /// Add a source; returns the ones evicted to make room.
+        mutating func insert(_ i: Int, bytes n: Int) -> [Int] {
+            sizes[i] = n; order.append(i); bytes += n
+            var evicted: [Int] = []
+            while bytes > budget, order.count > 1 {
+                let old = order.removeFirst()
+                bytes -= sizes.removeValue(forKey: old) ?? 0
+                evicted.append(old)
+            }
+            return evicted
+        }
+    }
+
     func compositeStreaming(jobs: [WarpJob], canvasW: Int, canvasH: Int, bitDepth: BitDepth,
                             textureBudget: Int, mapBudget: Int, multiBand: Bool = false, deghost: Bool = false,
                             encodeOutput: Bool = true, xmpPacket: Data? = nil,
@@ -344,17 +447,35 @@ struct OutOfCoreCompositor {
                             report: (Double) -> Void,
                             to outputURL: URL) throws -> (w: Int, h: Int) {
         precondition(encodeOutput || !inMemory, "encodeOutput:false requires the out-of-core path (raw file)")
+        let (directTIFF, bytesPerPixel) = diskCanvas(width: canvasW, height: canvasH,
+                                                     bitDepth: bitDepth, encodeOutput: encodeOutput)
         // In RAM the canvas is tight (it is handed to the encoder as is); on disk its
         // rows are padded so tile writes stay block-aligned.
-        let outRowBytes = inMemory ? canvasW * 8 : Self.scratchRowBytes(width: canvasW)
-        let (tileW, tileH) = tileShape
-        var rawData = inMemory ? [UInt8](repeating: 0, count: outRowBytes * canvasH) : []
-        let rawURL = outputURL.deletingPathExtension().appendingPathExtension("raw16")
+        let layout = CanvasLayout(
+            rowBytes: inMemory ? canvasW * 8 : Self.scratchRowBytes(width: canvasW, bytesPerPixel: bytesPerPixel),
+            bytesPerPixel: bytesPerPixel,
+            dataOffset: directTIFF ? Self.scratchBlockBytes : 0)
+        let (tileW, tileH) = tileShape(bytesPerPixel: bytesPerPixel)
+        var rawData = inMemory ? [UInt8](repeating: 0, count: layout.rowBytes * canvasH) : []
+        let base = outputURL.deletingPathExtension()
+        let tiffURL = base.appendingPathExtension("tiff")
+        // The BigTIFF takes its final name only once complete: the caller treats a
+        // `.tiff` sibling as the finished panorama.
+        let canvasURL = base.appendingPathExtension(
+            directTIFF ? "tiff.partial" : bytesPerPixel == 4 ? "raw8" : "raw16")
+        let pixelBytes = layout.rowBytes * canvasH
         var outFH: FileHandle?
+        // The HDR layer raw outlives this call; every other file here is scratch (a
+        // finished BigTIFF has been renamed away by then).
+        defer { if !inMemory && encodeOutput { try? FileManager.default.removeItem(at: canvasURL) } }
         if !inMemory {
-            FileManager.default.createFile(atPath: rawURL.path, contents: nil)
-            guard let h = try? FileHandle(forWritingTo: rawURL) else { throw CompError.io("out open") }
-            try h.truncate(atOffset: UInt64(outRowBytes * canvasH)); outFH = h
+            FileManager.default.createFile(atPath: canvasURL.path, contents: nil)
+            guard let h = try? FileHandle(forWritingTo: canvasURL) else { throw CompError.io("out open") }
+            try h.truncate(atOffset: UInt64(layout.dataOffset + pixelBytes)); outFH = h
+            if directTIFF {
+                try h.seek(toOffset: 0)          // truncate leaves the position at the end
+                h.write(StreamingTIFF.header)
+            }
         }
 
         // Metal pipelines, created once when that backend drives the tiles.
@@ -416,24 +537,20 @@ struct OutOfCoreCompositor {
         }
         let bandFactor = 8
         let levels = Self.pyramidLevels
-        let halo = legacyTwoBand ? 96 : Self.pyramidHalo
 
         // LRU caches keyed by source index.
-        var texCache: [Int: (source: Source, w: Int, h: Int, bytes: Int)] = [:]
-        var texOrder: [Int] = [], texBytes = 0
+        var texCache: [Int: (source: Source, w: Int, h: Int)] = [:]
+        var texLRU = SourceLRU(budget: textureBudget)
         // Decode counter. A tile whose `sourceLoads` equals its `hits` re-decoded EVERY
         // overlapping frame — which is both the wall-clock and the thermal cost of a
         // cache too small to hold a tile's working set (see the tiles-done diag).
         var sourceLoads = 0
         func source(_ i: Int) -> (Source, Int, Int)? {
-            if let e = texCache[i] { texOrder.removeAll { $0 == i }; texOrder.append(i); return (e.source, e.w, e.h) }
+            if let e = texCache[i] { texLRU.touch(i); return (e.source, e.w, e.h) }
             guard let l = loadSource(i) else { return nil }
             sourceLoads += 1
-            let bytes = l.width * l.height * 4
-            texCache[i] = (l.source, l.width, l.height, bytes); texOrder.append(i); texBytes += bytes
-            while texBytes > textureBudget, texOrder.count > 1, let old = texOrder.first {
-                texOrder.removeFirst(); if let e = texCache.removeValue(forKey: old) { texBytes -= e.bytes }
-            }
+            texCache[i] = (l.source, l.width, l.height)
+            for old in texLRU.insert(i, bytes: l.width * l.height * 4) { texCache[old] = nil }
             return (l.source, l.width, l.height)
         }
         var mapCache: [Int: (map: WarpMap, bytes: Int)] = [:]
@@ -481,13 +598,10 @@ struct OutOfCoreCompositor {
                     // but overlapped its halo, so the bands near that edge were built
                     // from different content than next door: a seam at the tile edge
                     // that no amount of halo could fix.)
-                    var px0 = max(0, tx - halo), py0 = max(0, ty - halo)
-                    if multiBand && !legacyTwoBand {
-                        px0 -= px0 % Self.pyramidAlign; py0 -= py0 % Self.pyramidAlign
-                    }
-                    let px1 = min(canvasW, tx + tw + halo), py1 = min(canvasH, ty + th + halo)
-                    let region = multiBand ? (px0, py0, px1 - px0, py1 - py0) : (tx, ty, tw, th)
-                    let hits = jobs.filter { rectsIntersect(($0.footprint.x, $0.footprint.y, $0.footprint.w, $0.footprint.h), region) }
+                    let (px0, py0, px1, py1) = paddedTile(tx: tx, ty: ty, tw: tw, th: th,
+                                                          canvasW: canvasW, canvasH: canvasH, multiBand: multiBand)
+                    let hits = tileHits(jobs, tx: tx, ty: ty, tw: tw, th: th,
+                                        canvasW: canvasW, canvasH: canvasH, multiBand: multiBand)
                     if hits.isEmpty { return }
                     let loads0 = sourceLoads
                     let fp0 = Stitcher.footprintBytes()
@@ -503,7 +617,7 @@ struct OutOfCoreCompositor {
                                                      startBytes: fp0, peakBytes: peak, endBytes: end,
                                                      sourceLoads: sourceLoads - loads0,
                                                      batchFlushes: batchFlushes, tag: statsTag))
-                        Stitcher.diag("  tile \(tx),\(ty) \(tw)x\(th) hits=\(hits.count) inMem=\(inMemory) cpu=\(pipes == nil) peak=\(mb(peak))MB (+\(mb(peak - fp0))MB) fp=\(mb(end))MB avail=\(Stitcher.availMB())MB texCacheMB=\(mb(texBytes)) mapCacheMB=\(mb(mapBytes)) loads=\(sourceLoads - loads0) batches=\(batchFlushes + 1)")
+                        Stitcher.diag("  tile \(tx),\(ty) \(tw)x\(th) hits=\(hits.count) inMem=\(inMemory) cpu=\(pipes == nil) peak=\(mb(peak))MB (+\(mb(peak - fp0))MB) fp=\(mb(end))MB avail=\(Stitcher.availMB())MB texCacheMB=\(mb(texLRU.bytes)) mapCacheMB=\(mb(mapBytes)) loads=\(sourceLoads - loads0) batches=\(batchFlushes + 1)")
                     }
 
                     if multiBand {
@@ -648,7 +762,7 @@ struct OutOfCoreCompositor {
                                 }
                                 try batch.complete()
                                 try writeTile(apyr[0], srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
-                                              canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                              canvasH: canvasH, layout: layout, rawData: &rawData, useMemory: inMemory, file: outFH)
                             } else {
                                 // CPU twin of the Metal pyramid tile above — same passes,
                                 // same order, CPUCompute mirrors of the same kernels.
@@ -714,7 +828,7 @@ struct OutOfCoreCompositor {
                                 CPUCompute.pyrFinish(&apyr[0], width: pw, height: ph,
                                                      gate: deghost ? 0.01 : Self.pyramidGate)
                                 try writeTileCPU(apyr[0], stride: pw, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
-                                                 canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                                 canvasH: canvasH, layout: layout, rawData: &rawData, useMemory: inMemory, file: outFH)
                             }
                             return
                         }
@@ -802,7 +916,7 @@ struct OutOfCoreCompositor {
                             }
                             try batch.complete()
                             try writeTile(outTex, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
-                                          canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                          canvasH: canvasH, layout: layout, rawData: &rawData, useMemory: inMemory, file: outFH)
                         } else {
                             // CPU twin of the Metal two-band tile above — same passes,
                             // same order, CPUCompute mirrors of the same kernels.
@@ -849,7 +963,7 @@ struct OutOfCoreCompositor {
                                 CPUCompute.bandResolve(lowAcc: lowAcc, highAcc: highAcc, dst: &out, width: pw, height: ph)
                             }
                             try writeTileCPU(out, stride: pw, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
-                                             canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                             canvasH: canvasH, layout: layout, rawData: &rawData, useMemory: inMemory, file: outFH)
                         }
                         return
                     }
@@ -905,7 +1019,7 @@ struct OutOfCoreCompositor {
                             ctx.dispatch2D(enc, pipeline: pipes.normalize, width: tw, height: th); enc.endEncoding()
                         }
                         try batch.complete()
-                        try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th, canvasH: canvasH, outRowBytes: outRowBytes,
+                        try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th, canvasH: canvasH, layout: layout,
                                       rawData: &rawData, useMemory: inMemory, file: outFH)
                     } else {
                         // CPU twin of the Metal feather tile above.
@@ -931,7 +1045,7 @@ struct OutOfCoreCompositor {
                         }
                         CPUCompute.normalizeAccum(&accum, width: tw, height: th)
                         try writeTileCPU(accum, stride: tw, tx: tx, ty: ty, tw: tw, th: th,
-                                         canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                         canvasH: canvasH, layout: layout, rawData: &rawData, useMemory: inMemory, file: outFH)
                     }
                 }
                 doneTiles += 1
@@ -943,7 +1057,7 @@ struct OutOfCoreCompositor {
 
         // Release the source + warp-map caches (can be ~GB) BEFORE the encode, which
         // itself realizes the full canvas — otherwise the two peak together and OOM.
-        texCache.removeAll(); texOrder.removeAll(); texBytes = 0
+        texCache.removeAll(); texLRU = SourceLRU(budget: textureBudget)
         mapCache.removeAll(); mapOrder.removeAll(); mapBytes = 0
         tilePeak.stop()
         // `loads` far above the source count means the LRU is smaller than a tile's
@@ -959,12 +1073,23 @@ struct OutOfCoreCompositor {
             try FootprintProbe.measure("encode-inmemory \(canvasW)x\(canvasH)") {
                 try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
             }
+        } else if directTIFF, let outFH {
+            // The pixels are already in place; only the directory is missing.
+            try StreamingTIFF.finish(outFH, ifdOffset: UInt64(layout.dataOffset + pixelBytes),
+                                     width: canvasW, height: canvasH, sixteen: bitDepth == .sixteen,
+                                     rowsPerStrip: 1,
+                                     stripOffsets: (0..<canvasH).map { UInt64(layout.dataOffset + $0 * layout.rowBytes) },
+                                     stripByteCounts: Array(repeating: UInt64(canvasW * bytesPerPixel), count: canvasH),
+                                     xmpPacket: xmpPacket)
+            try outFH.close()
+            try? FileManager.default.removeItem(at: tiffURL)
+            try FileManager.default.moveItem(at: canvasURL, to: tiffURL)
         } else {
             try? outFH?.close()
             if encodeOutput {
-                try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, rowBytes: outRowBytes,
-                              to: outputURL, bitDepth: bitDepth, xmpPacket: xmpPacket)
-                try? FileManager.default.removeItem(at: rawURL)
+                try encodeRaw(rawURL: canvasURL, width: canvasW, height: canvasH, rowBytes: layout.rowBytes,
+                              sourceBits: bytesPerPixel * 2, to: outputURL, bitDepth: bitDepth,
+                              xmpPacket: xmpPacket)
             }
             // encodeOutput == false: the .raw16 stays for the HDR layer fuse.
         }
@@ -1065,7 +1190,7 @@ struct OutOfCoreCompositor {
     /// explicitly), so re-encoding here keeps every downstream consumer correct
     /// while everything upstream gets the linear arithmetic it needs.
     private func writeTile(_ tex: MTLTexture, srcX: Int = 0, srcY: Int = 0, tx: Int, ty: Int, tw: Int, th: Int,
-                           canvasH: Int, outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
+                           canvasH: Int, layout: CanvasLayout, rawData: inout [UInt8], useMemory: Bool,
                            file outFH: FileHandle?) throws {
         var halfBytes = [UInt16](repeating: 0, count: tw * th * 4)
         halfBytes.withUnsafeMutableBytes { raw in
@@ -1085,7 +1210,7 @@ struct OutOfCoreCompositor {
                 u16[rx + 3] = UInt16(max(0, min(1, a)) * 65535 + 0.5)
             }
             try writeTileRow(u16, ry: ry, tx: tx, ty: ty, tw: tw, canvasH: canvasH,
-                             outRowBytes: outRowBytes, rawData: &rawData, useMemory: useMemory, file: outFH)
+                             layout: layout, rawData: &rawData, useMemory: useMemory, file: outFH)
         }
     }
 
@@ -1094,7 +1219,7 @@ struct OutOfCoreCompositor {
     /// backends walk the identical sRGB table and emit bit-identical rows.
     private func writeTileCPU(_ tile: CPUCompute.Tile, stride: Int, srcX: Int = 0, srcY: Int = 0,
                               tx: Int, ty: Int, tw: Int, th: Int,
-                              canvasH: Int, outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
+                              canvasH: Int, layout: CanvasLayout, rawData: inout [UInt8], useMemory: Bool,
                               file outFH: FileHandle?) throws {
         let lut = CPUCompute.linearHalfToSrgb16
         var u16 = [UInt16](repeating: 0, count: tw * 4)
@@ -1109,7 +1234,7 @@ struct OutOfCoreCompositor {
                     u16[rx + 3] = UInt16(max(0, min(1, t[row + rx + 3])) * 65535 + 0.5)
                 }
                 try writeTileRow(u16, ry: ry, tx: tx, ty: ty, tw: tw, canvasH: canvasH,
-                                 outRowBytes: outRowBytes, rawData: &rawData, useMemory: useMemory, file: outFH)
+                                 layout: layout, rawData: &rawData, useMemory: useMemory, file: outFH)
             }
         }
     }
@@ -1118,9 +1243,9 @@ struct OutOfCoreCompositor {
     /// pipeline nets one vertical inversion, so flipping the destination row
     /// here makes the file upright.
     private func writeTileRow(_ u16: [UInt16], ry: Int, tx: Int, ty: Int, tw: Int, canvasH: Int,
-                              outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
+                              layout: CanvasLayout, rawData: inout [UInt8], useMemory: Bool,
                               file outFH: FileHandle?) throws {
-        let off = (canvasH - 1 - (ty + ry)) * outRowBytes + tx * 8
+        let off = layout.dataOffset + (canvasH - 1 - (ty + ry)) * layout.rowBytes + tx * layout.bytesPerPixel
         if useMemory {
             u16.withUnsafeBytes { src in
                 rawData.withUnsafeMutableBytes { dst in
@@ -1129,7 +1254,12 @@ struct OutOfCoreCompositor {
             }
         } else if let outFH {
             try outFH.seek(toOffset: UInt64(off))
-            u16.withUnsafeBytes { outFH.write(Data($0)) }
+            if layout.bytesPerPixel == 4 {
+                // The high byte of each channel — the same reduction `narrowTo8` makes.
+                outFH.write(Data(u16.lazy.map { UInt8(truncatingIfNeeded: $0 >> 8) }))
+            } else {
+                u16.withUnsafeBytes { outFH.write(Data($0)) }
+            }
         }
     }
 
@@ -1160,21 +1290,55 @@ struct OutOfCoreCompositor {
         }
     }
 
-    /// `rowBytes` is the raw file's row stride; nil means tightly packed.
-    func encodeRaw(rawURL: URL, width: Int, height: Int, rowBytes: Int? = nil, to url: URL,
-                   bitDepth: BitDepth, xmpPacket: Data? = nil) throws {
-        let rawRowBytes = rowBytes ?? width * 8
-        // ImageIO has no strip-wise encoder, so a single-image PNG/HEIC realizes the WHOLE
-        // canvas inside `CGImageDestinationFinalize` (see the measured constants above).
+    /// ImageIO has no strip-wise encoder, so a single-image PNG/HEIC realizes the WHOLE
+    /// canvas inside `CGImageDestinationFinalize` (see the measured constants above).
+    /// True when that is more than memory can hold, so the canvas goes out as a BigTIFF.
+    static func needsStreamingEncode(width: Int, height: Int, bitDepth: BitDepth) -> Bool {
+        width * height * imageIOBytesPerPixel(bitDepth) > Stitcher.availBytes() / 2
+    }
+
+    /// Exposure-fuse the HDR layer canvases into the final output. As in
+    /// `compositeStreaming`, a TIFF-bound fuse writes straight into the TIFF.
+    func fuseAndEncode(layerURLs: [URL], width: Int, height: Int, layerRowBytes: Int? = nil, to url: URL,
+                       bitDepth: BitDepth, xmpPacket: Data? = nil,
+                       progress: (Double) -> Void = { _ in }) throws {
+        if Self.needsStreamingEncode(width: width, height: height, bitDepth: bitDepth) {
+            let tiff = try StreamingTIFF.Canvas(url: url.deletingPathExtension().appendingPathExtension("tiff"),
+                                                width: width, height: height, bitDepth: bitDepth)
+            defer { tiff.discard() }
+            try StreamingFuse.fuseRaw16(layerURLs: layerURLs, width: width, height: height,
+                                        layerRowBytes: layerRowBytes, into: tiff.pixels, progress: progress)
+            layerURLs.forEach { try? FileManager.default.removeItem(at: $0) }
+            try Task.checkCancellation()
+            try tiff.commit(xmpPacket: xmpPacket)
+            return
+        }
+        let fusedRaw = url.deletingPathExtension().appendingPathExtension("fused.raw16")
+        defer { try? FileManager.default.removeItem(at: fusedRaw) }
+        try StreamingFuse.fuseRaw16(layerURLs: layerURLs, width: width, height: height,
+                                    layerRowBytes: layerRowBytes, to: fusedRaw, progress: progress)
+        layerURLs.forEach { try? FileManager.default.removeItem(at: $0) }
+        try encodeRaw(rawURL: fusedRaw, width: width, height: height, to: url,
+                      bitDepth: bitDepth, xmpPacket: xmpPacket)
+    }
+
+    /// `rowBytes` is the raw file's row stride; nil means tightly packed. `sourceBits`
+    /// is its depth: 8 only for the canvas composed for an 8-bit output.
+    func encodeRaw(rawURL: URL, width: Int, height: Int, rowBytes: Int? = nil, sourceBits rawBits: Int = 16,
+                   to url: URL, bitDepth: BitDepth, xmpPacket: Data? = nil) throws {
+        let rawRowBytes = rowBytes ?? width * rawBits / 2
         // Above what memory can hold, stream a BigTIFF strip-by-strip instead (peak ≈ one
         // strip) — this is what lets a gigapixel pano export on a phone without an OOM. The
-        // TIFF goes to the .tiff sibling; the caller uses whichever file exists.
+        // TIFF goes to the .tiff sibling; the caller uses whichever file exists. A compose
+        // normally decides this up front and never gets here; this is the HDR fuse, and a
+        // compose that has less memory left than it started with.
         let cost = width * height * Self.imageIOBytesPerPixel(bitDepth)
-        if cost > Stitcher.availBytes() / 2 {
+        if Self.needsStreamingEncode(width: width, height: height, bitDepth: bitDepth) {
             let tiffURL = url.deletingPathExtension().appendingPathExtension("tiff")
             try FootprintProbe.measure("encode-tiff \(width)x\(height) d\(bitDepth == .sixteen ? 16 : 8)") {
                 try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height, bitDepth: bitDepth,
-                                        to: tiffURL, xmpPacket: xmpPacket, sourceRowBytes: rawRowBytes)
+                                        to: tiffURL, xmpPacket: xmpPacket, sourceBits: rawBits,
+                                        sourceRowBytes: rawRowBytes)
             }
             return
         }
@@ -1183,10 +1347,10 @@ struct OutOfCoreCompositor {
         // an 8 B/px one. Measured on the 100 MP kitchen canvas this is the difference
         // between a +1619 MB and a ~+900 MB encode: ImageIO copies whatever it is given
         // and then converts it, so every byte removed from the source is removed twice.
-        var sourceURL = rawURL, sourceBits = 16, sourceRowBytes = rawRowBytes
+        var sourceURL = rawURL, sourceBits = rawBits, sourceRowBytes = rawRowBytes
         var scratch: URL?
         defer { if let s = scratch { try? FileManager.default.removeItem(at: s) } }
-        if bitDepth == .eight {
+        if bitDepth == .eight && rawBits == 16 {
             let raw8 = url.deletingPathExtension().appendingPathExtension("raw8")
             try FootprintProbe.measure("narrow8 \(width)x\(height)") {
                 try Self.narrowTo8(raw16URL: rawURL, width: width, height: height,

@@ -7,6 +7,7 @@ import ImageIO
 @testable import PanoStitch
 import PanoMetal
 import PanoTypes
+@testable import PanoCore
 
 /// Pins what the out-of-core canvas scratch **costs the disk**.
 ///
@@ -113,12 +114,84 @@ struct ScratchDiskWriteTests {
         }
     }
 
+    // MARK: - The whole encode, not just the compose
+
+    /// One out-of-core stitch from compose to the finished file, per output route.
+    /// `streamsTIFF` forces the memory budget under what a single-image encode needs.
+    ///
+    /// `allowance` is what the route legitimately has to write besides the finished
+    /// file, in bytes per canvas pixel: the HEIC encode needs one 8-bit canvas to read
+    /// from; the BigTIFF needs nothing, because the canvas can be composed into it.
+    @Test("An out-of-core stitch writes only what its output route needs",
+          arguments: [Route(bitDepth: .eight, streamsTIFF: false, allowance: 4),
+                      Route(bitDepth: .eight, streamsTIFF: true, allowance: 0),
+                      Route(bitDepth: .sixteen, streamsTIFF: true, allowance: 0),
+                      Route(bitDepth: .sixteen, streamsTIFF: false, allowance: 8),
+                      Route(bitDepth: .ten, streamsTIFF: false, allowance: 8)])
+    func encodeWritesAreBounded(route: Route) async throws {
+        try await withMemoryGate {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let saved = Stitcher.availMemoryOverrideMB
+            defer { Stitcher.availMemoryOverrideMB = saved }
+            Stitcher.availMemoryOverrideMB = route.streamsTIFF ? 64 : 8192
+
+            let tag = 0x0D15D0
+            OutOfCoreCompositor.tileStatsSink = { if $0.tag == tag { Self.flushAll(in: dir) } }
+            defer { OutOfCoreCompositor.tileStatsSink = nil }
+
+            // Wide, like the canvases that reach the BigTIFF route.
+            let canvasW = 12007, canvasH = 1501
+            let out = dir.appendingPathComponent(route.bitDepth == .sixteen ? "pano.png" : "pano.heic")
+            let before = Self.logicalBytesWritten()
+            try Self.compose(inMemory: false, bitDepth: route.bitDepth, canvasW: canvasW,
+                             canvasH: canvasH, statsTag: tag, to: out)
+            Self.flushAll(in: dir)
+            let billed = Self.logicalBytesWritten() - before
+
+            let tiff = out.deletingPathExtension().appendingPathExtension("tiff")
+            let final = route.streamsTIFF ? tiff : out
+            let finalBytes = try #require(try final.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            #expect(leftovers == [final.lastPathComponent], "scratch left behind: \(leftovers)")
+
+            let pixels = canvasW * canvasH
+            print("DISKWRITES-ENCODE: \(route) billed \(billed / 1_000_000) MB = "
+                  + "\(String(format: "%.2f", Double(billed) / Double(pixels))) B/px, "
+                  + "file \(finalBytes / 1_000_000) MB")
+            let bound = Int(Double(pixels * route.allowance + finalBytes) * 1.15)
+            #expect(billed <= bound, "billed \(billed / 1_000_000) MB, bound \(bound / 1_000_000) MB")
+            // The BigTIFF may pad rows, but only by a little at these widths.
+            if route.streamsTIFF {
+                let tight = pixels * (route.bitDepth == .sixteen ? 8 : 4)
+                #expect(Double(finalBytes) <= Double(tight) * 1.4)
+            }
+        }
+    }
+
+    struct Route: Sendable, CustomStringConvertible {
+        let bitDepth: BitDepth
+        let streamsTIFF: Bool
+        let allowance: Int
+        var description: String {
+            "\(bitDepth) \(streamsTIFF ? "BigTIFF" : "ImageIO")"
+        }
+    }
+
+    static func flushAll(in dir: URL) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            flush(dir.appendingPathComponent(name))
+        }
+    }
+
     // MARK: - Padded rows must not change a single pixel
 
     /// Compose one structured frame over an odd-sized canvas that spans several
     /// block-aligned tiles. Structured, so a wrong stride or offset cannot pass.
-    static func compose(inMemory: Bool, bitDepth: BitDepth, to out: URL) throws {
-        let side = 256, canvasW = 2501, canvasH = 1103
+    static func compose(inMemory: Bool, bitDepth: BitDepth, canvasW: Int = 4501, canvasH: Int = 1103,
+                        statsTag: Int = 0, encodeOutput: Bool = true, to out: URL) throws {
+        let side = 256
         var pixels = [UInt8](repeating: 255, count: side * side * 4)
         for y in 0..<side {
             for x in 0..<side {
@@ -129,6 +202,7 @@ struct ScratchDiskWriteTests {
         var compositor = OutOfCoreCompositor(compute: .cpu)
         compositor.tileSize = 1024
         compositor.inMemory = inMemory
+        compositor.statsTag = statsTag
         let hInv = simd_float3x3(diagonal: SIMD3(Float(side - 1) / Float(canvasW),
                                                  Float(side - 1) / Float(canvasH), 1))
         let job = OutOfCoreCompositor.WarpJob(footprint: (0, 0, canvasW, canvasH), index: 0,
@@ -136,6 +210,7 @@ struct ScratchDiskWriteTests {
                                               hInv: hInv, canvasRefOrigin: SIMD2(0, 0))
         _ = try compositor.compositeStreaming(jobs: [job], canvasW: canvasW, canvasH: canvasH,
                                               bitDepth: bitDepth, textureBudget: 1 << 20, mapBudget: 0,
+                                              encodeOutput: encodeOutput,
                                               loadSource: { _ in
                                                   (.cpu(CPUCompute.Image(pixels: pixels, width: side, height: side)), side, side)
                                               },
@@ -174,6 +249,45 @@ struct ScratchDiskWriteTests {
             try Self.compose(inMemory: true, bitDepth: bitDepth, to: ram)
             try Self.compose(inMemory: false, bitDepth: bitDepth, to: disk)
             #expect(try Self.decoded(disk) == Self.decoded(ram))
+        }
+    }
+
+    @Test("A BigTIFF composed in place matches the converted scratch and maps in place",
+          arguments: [BitDepth.eight, .sixteen])
+    func composedBigTIFFMatches(bitDepth: BitDepth) async throws {
+        try await withMemoryGate {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let saved = Stitcher.availMemoryOverrideMB
+            defer { Stitcher.availMemoryOverrideMB = saved }
+            // Wider than one tile at either depth.
+            let w = 9001, h = 1103
+
+            Stitcher.availMemoryOverrideMB = 8
+            let direct = dir.appendingPathComponent("direct.heic")
+            try Self.compose(inMemory: false, bitDepth: bitDepth, canvasW: w, canvasH: h, to: direct)
+            let directTIFF = dir.appendingPathComponent("direct.tiff")
+
+            // The reference: a tight canvas from RAM, through the strip converter.
+            let raw = dir.appendingPathComponent("ref.raw16")
+            try Self.compose(inMemory: false, bitDepth: .sixteen, canvasW: w, canvasH: h,
+                             encodeOutput: false, to: raw)
+            let ref = dir.appendingPathComponent("ref.tiff")
+            try StreamingTIFF.write(raw16URL: raw, width: w, height: h, bitDepth: bitDepth, to: ref,
+                                    sourceRowBytes: OutOfCoreCompositor.scratchRowBytes(width: w))
+            #expect(try Self.decoded(directTIFF) == Self.decoded(ref))
+
+            #expect(CorrectionSource.tiffLayout(directTIFF) != nil, "the editor must map it in place")
+            let a = try CorrectionSource.open(directTIFF, scratchDirectory: dir)
+            let b = try CorrectionSource.open(ref, scratchDirectory: dir)
+            var differing = 0
+            for row in 0..<h {
+                for col in 0..<w where a.pixel(col: col, row: row) != b.pixel(col: col, row: row) {
+                    differing += 1
+                }
+            }
+            #expect(differing == 0)
         }
     }
 

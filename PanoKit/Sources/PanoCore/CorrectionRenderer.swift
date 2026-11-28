@@ -93,14 +93,16 @@ public enum CorrectionRenderer {
     /// this renderer creates are touched, and only ones older than an hour, so a
     /// concurrent edit's scratch is never pulled out from under it. Finished results
     /// (`corrected-*`) are deliberately left alone: one of them is the panorama the user
-    /// is currently looking at.
+    /// is currently looking at. An unfinished one (`*.partial`, a TIFF the render was
+    /// still filling) is scratch like the rest.
     static func sweepStaleScratch(in dir: URL) {
         let cutoff = Date().addingTimeInterval(-3600)
         let names = ["edit-raw-", "edit-src-"]
         guard let items = try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]) else { return }
-        for url in items where names.contains(where: { url.lastPathComponent.hasPrefix($0) }) {
+        for url in items where url.pathExtension == "partial"
+            || names.contains(where: { url.lastPathComponent.hasPrefix($0) }) {
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate
             if let modified, modified > cutoff { continue }
@@ -143,14 +145,13 @@ public enum CorrectionRenderer {
 
         let rawURL = workDirectory.appendingPathComponent("edit-raw-\(UUID().uuidString).raw")
         defer { try? FileManager.default.removeItem(at: rawURL) }
-        try renderRaw(plane: plane, geometry: geo, sampleBytes: sampleBytes, to: rawURL) { f in
-            progress?(f * 0.85)
+        let written = try CorrectedExport.write(width: geo.outputWidth, height: geo.outputHeight,
+                                                sampleBytes: sampleBytes, rawURL: rawURL,
+                                                destinationBase: destinationBase) { fh in
+            try renderBands(plane: plane, geometry: geo, sampleBytes: sampleBytes, into: fh) { f in
+                progress?(f * 0.85)
+            }
         }
-
-        let written = try CorrectedExport.encode(rawURL: rawURL,
-                                                 width: geo.outputWidth, height: geo.outputHeight,
-                                                 sampleBytes: sampleBytes,
-                                                 destinationBase: destinationBase)
         progress?(1)
         return Output(url: written.url, width: geo.outputWidth, height: geo.outputHeight,
                       isSixteenBit: sampleBytes == 2, isStreamingTIFF: written.isTIFF)
@@ -159,7 +160,7 @@ public enum CorrectionRenderer {
     /// The band loop: the whole memory story of this file.
     ///
     /// Nothing canvas-sized is ever allocated. One band of output (`bandBudgetBytes`)
-    /// is filled in parallel across its rows, appended to `rawURL`, and reused for the
+    /// is filled in parallel across its rows, appended to the output, and reused for the
     /// next band; the source is read through a mapping whose pages are file-backed and
     /// therefore never counted against the process. Peak is a constant.
     /// `rowsPerBand` is a test seam: the band size must not be able to change a single
@@ -168,16 +169,23 @@ public enum CorrectionRenderer {
     static func renderRaw(plane: MappedPlane, geometry geo: CorrectionGeometry,
                           sampleBytes: Int, to rawURL: URL, rowsPerBand: Int? = nil,
                           progress: (@Sendable (Double) -> Void)? = nil) throws {
-        let w = geo.outputWidth, h = geo.outputHeight
-        let rowBytes = w * 4 * sampleBytes
-        let bandRows = max(1, min(h, rowsPerBand ?? (bandBudgetBytes / max(rowBytes, 1))))
-        let edge: MappedPlane.Edge = geo.wrapsHorizontally ? .wrapClampY : .transparent
-
         FileManager.default.createFile(atPath: rawURL.path, contents: nil)
         guard let fh = try? FileHandle(forWritingTo: rawURL) else {
             throw PanoError.io("Couldn't open the edit scratch file.")
         }
         defer { try? fh.close() }
+        try renderBands(plane: plane, geometry: geo, sampleBytes: sampleBytes, into: fh,
+                        rowsPerBand: rowsPerBand, progress: progress)
+    }
+
+    /// `renderRaw` into an already-open file, appending from its current offset.
+    private static func renderBands(plane: MappedPlane, geometry geo: CorrectionGeometry,
+                                    sampleBytes: Int, into fh: FileHandle, rowsPerBand: Int? = nil,
+                                    progress: ((Double) -> Void)? = nil) throws {
+        let w = geo.outputWidth, h = geo.outputHeight
+        let rowBytes = w * 4 * sampleBytes
+        let bandRows = max(1, min(h, rowsPerBand ?? (bandBudgetBytes / max(rowBytes, 1))))
+        let edge: MappedPlane.Edge = geo.wrapsHorizontally ? .wrapClampY : .transparent
 
         var band = [UInt8](repeating: 0, count: bandRows * rowBytes)
         var y0 = 0
