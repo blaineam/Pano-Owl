@@ -52,8 +52,7 @@ panorama,360,assemblage,équirectangulaire,photosphère,hdr,gigapixel,proraw,vis
 Reconstruit sur Metal : capture guidée en RA jusqu'à 48 Mpx ou ProRAW, assemblage HDR, sortie gigapixel sans limite, vraies panoramas 360°, visionneuse immersive.
 
 ## whats_new
-Optimisé pour iPhone Duo.
-• « Rétablir » dans l’éditeur d’assemblage restaure désormais la taille réelle du panorama d’origine, et l’avis « Modifié en résolution réduite » ne reste plus affiché sur un panorama en pleine résolution.
+• Beaucoup moins d’écritures sur le stockage de votre appareil lors de l’assemblage de grands panoramas et de l’exportation des retouches.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

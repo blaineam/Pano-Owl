@@ -52,8 +52,7 @@ panorama,360,cucitura,equirettangolare,foto sferica,hdr,gigapixel,proraw,paesagg
 Ricostruita su Metal: acquisizione guidata in AR a 48 MP o ProRAW, cucitura HDR a livelli, output gigapixel senza limiti, panoramiche a 360° reali, visore immersivo.
 
 ## whats_new
-Ottimizzata per iPhone Duo.
-• «Ripristina» nell’editor di stitching ora riporta la dimensione reale del panorama originale, e l’avviso «Modificato a risoluzione ridotta» non resta più su un panorama a piena risoluzione.
+• Molte meno scritture nella memoria del dispositivo quando unisci panorami di grandi dimensioni ed esporti le modifiche.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

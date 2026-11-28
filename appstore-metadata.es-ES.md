@@ -52,8 +52,7 @@ panorámica,360,unir fotos,equirectangular,foto esférica,hdr,gigapíxel,proraw,
 Reconstruida en Metal: captura guiada por AR a 48 MP o ProRAW, fusión HDR, salida de gigapíxeles sin límite, panorámicas 360° reales y visor inmersivo.
 
 ## whats_new
-Optimizada para iPhone Duo.
-• «Revertir» en el editor de panorámicas ahora recupera el tamaño real de la panorámica original, y el aviso «Editada con resolución reducida» ya no se queda sobre una panorámica a resolución completa.
+• Muchas menos escrituras en el almacenamiento del dispositivo al unir panorámicas grandes y al exportar ediciones.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

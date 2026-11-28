@@ -52,8 +52,7 @@ panorama,360,costura,equiretangular,foto esférica,hdr,gigapixel,proraw,paisagem
 Reconstruído no Metal: captura guiada por AR em 48 MP ou ProRAW, costura HDR em camadas, saída gigapixel sem limite, panorâmicas 360° reais, visor imersivo.
 
 ## whats_new
-Otimizado para o iPhone Duo.
-• “Reverter” no editor de costura agora restaura o tamanho real do panorama original, e o aviso “Editado em resolução reduzida” não permanece mais sobre um panorama em resolução total.
+• Muito menos gravações no armazenamento do dispositivo ao costurar panoramas grandes e ao exportar edições.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

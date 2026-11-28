@@ -50,8 +50,7 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-Optimized for iPhone Duo.
-• Revert in the stitch editor now brings back the original panorama's true size, and the "Edited at reduced resolution" notice no longer lingers over a full-resolution panorama.
+• Much less writing to your device’s storage when stitching large panoramas and exporting edits.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

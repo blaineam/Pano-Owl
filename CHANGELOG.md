@@ -6,6 +6,24 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [2.5.7] — 2026-11-28
+
+Fewer disk writes.
+
+### Fixed
+- **Large stitches write much less to storage** (App Store disk-writes
+  diagnostics against 2.5.6):
+  - Canvas tiles are written block-aligned. The old row-by-row slivers could be
+    billed about twice over.
+  - A panorama saved as a BigTIFF is composed straight into the final file, as
+    are TIFF-sized HDR merges and edit exports.
+  - 8-bit output composes into an 8-bit scratch canvas.
+  - Decoded source frames are cached on disk only when they will be read again.
+
+### Changed
+- Large stitched BigTIFFs pad each row to a 16 KB boundary and store one row per
+  strip, so the files are somewhat larger.
+
 ## [2.5.6] — 2026-10-14
 
 Optimized for iPhone Duo.

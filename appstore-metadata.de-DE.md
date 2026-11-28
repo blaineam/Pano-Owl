@@ -52,8 +52,7 @@ panorama,360 grad,stitchen,kugelpanorama,equirektangular,weitwinkel,hdr,rundgang
 Neu auf Metal: AR-geführte Aufnahme mit 48 MP oder ProRAW, HDR-Stitching, Gigapixel ohne Auflösungslimit, echte 360°-Panoramen, immersiver Viewer.
 
 ## whats_new
-Für iPhone Duo optimiert.
-• „Zurücksetzen“ im Stitch-Editor stellt jetzt die tatsächliche Größe des ursprünglichen Panoramas wieder her, und der Hinweis „In reduzierter Auflösung bearbeitet“ bleibt nicht mehr über einem Panorama in voller Auflösung stehen.
+• Deutlich weniger Schreibzugriffe auf den Gerätespeicher beim Zusammensetzen großer Panoramen und beim Exportieren von Bearbeitungen.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/
