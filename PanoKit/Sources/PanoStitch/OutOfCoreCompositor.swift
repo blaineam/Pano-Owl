@@ -313,11 +313,22 @@ struct OutOfCoreCompositor {
         let outRowBytes = canvasW * 8
         var rawData = inMemory ? [UInt8](repeating: 0, count: outRowBytes * canvasH) : []
         let rawURL = outputURL.deletingPathExtension().appendingPathExtension("raw16")
-        var outFH: FileHandle?
+        // A canvas bound for the streaming TIFF is composed straight into it. Staging it
+        // as raw16 first would write the whole canvas to disk twice (see `Canvas`).
+        var tiff: StreamingTIFF.Canvas?
+        defer { tiff?.discard() }
+        var outFile: CanvasFile?
         if !inMemory {
-            FileManager.default.createFile(atPath: rawURL.path, contents: nil)
-            guard let h = try? FileHandle(forWritingTo: rawURL) else { throw CompError.io("out open") }
-            try h.truncate(atOffset: UInt64(outRowBytes * canvasH)); outFH = h
+            if encodeOutput, Self.mustStreamTIFF(width: canvasW, height: canvasH, bitDepth: bitDepth) {
+                tiff = try StreamingTIFF.Canvas(url: Self.tiffSibling(of: outputURL),
+                                                width: canvasW, height: canvasH, bitDepth: bitDepth)
+                outFile = tiff?.pixels
+            } else {
+                FileManager.default.createFile(atPath: rawURL.path, contents: nil)
+                guard let h = try? FileHandle(forWritingTo: rawURL) else { throw CompError.io("out open") }
+                try h.truncate(atOffset: UInt64(outRowBytes * canvasH))
+                outFile = CanvasFile(handle: h)
+            }
         }
 
         // Metal pipelines, created once when that backend drives the tiles.
@@ -611,7 +622,7 @@ struct OutOfCoreCompositor {
                                 }
                                 try batch.complete()
                                 try writeTile(apyr[0], srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
-                                              canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                              canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFile)
                             } else {
                                 // CPU twin of the Metal pyramid tile above — same passes,
                                 // same order, CPUCompute mirrors of the same kernels.
@@ -677,7 +688,7 @@ struct OutOfCoreCompositor {
                                 CPUCompute.pyrFinish(&apyr[0], width: pw, height: ph,
                                                      gate: deghost ? 0.01 : Self.pyramidGate)
                                 try writeTileCPU(apyr[0], stride: pw, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
-                                                 canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                                 canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFile)
                             }
                             return
                         }
@@ -765,7 +776,7 @@ struct OutOfCoreCompositor {
                             }
                             try batch.complete()
                             try writeTile(outTex, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
-                                          canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                          canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFile)
                         } else {
                             // CPU twin of the Metal two-band tile above — same passes,
                             // same order, CPUCompute mirrors of the same kernels.
@@ -812,7 +823,7 @@ struct OutOfCoreCompositor {
                                 CPUCompute.bandResolve(lowAcc: lowAcc, highAcc: highAcc, dst: &out, width: pw, height: ph)
                             }
                             try writeTileCPU(out, stride: pw, srcX: tx - px0, srcY: ty - py0, tx: tx, ty: ty, tw: tw, th: th,
-                                             canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                             canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFile)
                         }
                         return
                     }
@@ -869,7 +880,7 @@ struct OutOfCoreCompositor {
                         }
                         try batch.complete()
                         try writeTile(outTex, tx: tx, ty: ty, tw: tw, th: th, canvasH: canvasH, outRowBytes: outRowBytes,
-                                      rawData: &rawData, useMemory: inMemory, file: outFH)
+                                      rawData: &rawData, useMemory: inMemory, file: outFile)
                     } else {
                         // CPU twin of the Metal feather tile above.
                         var accum = CPUCompute.makeTile(width: tw, height: th)
@@ -894,7 +905,7 @@ struct OutOfCoreCompositor {
                         }
                         CPUCompute.normalizeAccum(&accum, width: tw, height: th)
                         try writeTileCPU(accum, stride: tw, tx: tx, ty: ty, tw: tw, th: th,
-                                         canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFH)
+                                         canvasH: canvasH, outRowBytes: outRowBytes, rawData: &rawData, useMemory: inMemory, file: outFile)
                     }
                 }
                 doneTiles += 1
@@ -922,8 +933,11 @@ struct OutOfCoreCompositor {
             try FootprintProbe.measure("encode-inmemory \(canvasW)x\(canvasH)") {
                 try encodeRaw(data: rawData, width: canvasW, height: canvasH, to: outputURL, bitDepth: bitDepth)
             }
+        } else if let tiff {
+            try Task.checkCancellation()
+            try tiff.commit(xmpPacket: xmpPacket)
         } else {
-            try? outFH?.close()
+            try? outFile?.handle.close()
             if encodeOutput {
                 try encodeRaw(rawURL: rawURL, width: canvasW, height: canvasH, to: outputURL,
                               bitDepth: bitDepth, xmpPacket: xmpPacket)
@@ -1029,7 +1043,7 @@ struct OutOfCoreCompositor {
     /// while everything upstream gets the linear arithmetic it needs.
     private func writeTile(_ tex: MTLTexture, srcX: Int = 0, srcY: Int = 0, tx: Int, ty: Int, tw: Int, th: Int,
                            canvasH: Int, outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
-                           file outFH: FileHandle?) throws {
+                           file outFile: CanvasFile?) throws {
         var halfBytes = [UInt16](repeating: 0, count: tw * th * 4)
         halfBytes.withUnsafeMutableBytes { raw in
             tex.getBytes(raw.baseAddress!, bytesPerRow: tw * 8,
@@ -1048,7 +1062,7 @@ struct OutOfCoreCompositor {
                 u16[rx + 3] = UInt16(max(0, min(1, a)) * 65535 + 0.5)
             }
             try writeTileRow(u16, ry: ry, tx: tx, ty: ty, tw: tw, canvasH: canvasH,
-                             outRowBytes: outRowBytes, rawData: &rawData, useMemory: useMemory, file: outFH)
+                             outRowBytes: outRowBytes, rawData: &rawData, useMemory: useMemory, file: outFile)
         }
     }
 
@@ -1058,7 +1072,7 @@ struct OutOfCoreCompositor {
     private func writeTileCPU(_ tile: CPUCompute.Tile, stride: Int, srcX: Int = 0, srcY: Int = 0,
                               tx: Int, ty: Int, tw: Int, th: Int,
                               canvasH: Int, outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
-                              file outFH: FileHandle?) throws {
+                              file outFile: CanvasFile?) throws {
         let lut = CPUCompute.linearHalfToSrgb16
         var u16 = [UInt16](repeating: 0, count: tw * 4)
         try tile.withUnsafeBufferPointer { tp in
@@ -1072,7 +1086,7 @@ struct OutOfCoreCompositor {
                     u16[rx + 3] = UInt16(max(0, min(1, t[row + rx + 3])) * 65535 + 0.5)
                 }
                 try writeTileRow(u16, ry: ry, tx: tx, ty: ty, tw: tw, canvasH: canvasH,
-                                 outRowBytes: outRowBytes, rawData: &rawData, useMemory: useMemory, file: outFH)
+                                 outRowBytes: outRowBytes, rawData: &rawData, useMemory: useMemory, file: outFile)
             }
         }
     }
@@ -1082,7 +1096,7 @@ struct OutOfCoreCompositor {
     /// here makes the file upright.
     private func writeTileRow(_ u16: [UInt16], ry: Int, tx: Int, ty: Int, tw: Int, canvasH: Int,
                               outRowBytes: Int, rawData: inout [UInt8], useMemory: Bool,
-                              file outFH: FileHandle?) throws {
+                              file outFile: CanvasFile?) throws {
         let off = (canvasH - 1 - (ty + ry)) * outRowBytes + tx * 8
         if useMemory {
             u16.withUnsafeBytes { src in
@@ -1090,9 +1104,11 @@ struct OutOfCoreCompositor {
                     _ = memcpy(dst.baseAddress!.advanced(by: off), src.baseAddress!, tw * 8)
                 }
             }
-        } else if let outFH {
-            try outFH.seek(toOffset: UInt64(off))
-            u16.withUnsafeBytes { outFH.write(Data($0)) }
+        } else if let outFile {
+            // `off` is in RGBA16 bytes; the file addresses pixels, at its own depth.
+            try u16.withUnsafeBufferPointer {
+                try outFile.write(UnsafeBufferPointer(rebasing: $0[0..<(tw * 4)]), atPixel: off / 8)
+            }
         }
     }
 
@@ -1123,6 +1139,39 @@ struct OutOfCoreCompositor {
         }
     }
 
+    /// True when a single-image encode of this canvas doesn't fit in memory, so the
+    /// output is the streaming BigTIFF.
+    static func mustStreamTIFF(width: Int, height: Int, bitDepth: BitDepth) -> Bool {
+        width * height * imageIOBytesPerPixel(bitDepth) > Stitcher.availBytes() / 2
+    }
+
+    static func tiffSibling(of url: URL) -> URL {
+        url.deletingPathExtension().appendingPathExtension("tiff")
+    }
+
+    /// Exposure-fuse the HDR layer canvases into the final output. As in
+    /// `compositeStreaming`, a TIFF-bound fuse writes straight into the TIFF.
+    func fuseAndEncode(layerURLs: [URL], width: Int, height: Int, to url: URL, bitDepth: BitDepth,
+                       xmpPacket: Data? = nil, progress: (Double) -> Void = { _ in }) throws {
+        if Self.mustStreamTIFF(width: width, height: height, bitDepth: bitDepth) {
+            let tiff = try StreamingTIFF.Canvas(url: Self.tiffSibling(of: url),
+                                                width: width, height: height, bitDepth: bitDepth)
+            defer { tiff.discard() }
+            try StreamingFuse.fuseRaw16(layerURLs: layerURLs, width: width, height: height,
+                                        into: tiff.pixels, progress: progress)
+            layerURLs.forEach { try? FileManager.default.removeItem(at: $0) }
+            try tiff.commit(xmpPacket: xmpPacket)
+            return
+        }
+        let fusedRaw = url.deletingPathExtension().appendingPathExtension("fused.raw16")
+        defer { try? FileManager.default.removeItem(at: fusedRaw) }
+        try StreamingFuse.fuseRaw16(layerURLs: layerURLs, width: width, height: height,
+                                    to: fusedRaw, progress: progress)
+        layerURLs.forEach { try? FileManager.default.removeItem(at: $0) }
+        try encodeRaw(rawURL: fusedRaw, width: width, height: height, to: url,
+                      bitDepth: bitDepth, xmpPacket: xmpPacket)
+    }
+
     func encodeRaw(rawURL: URL, width: Int, height: Int, to url: URL, bitDepth: BitDepth,
                    xmpPacket: Data? = nil) throws {
         // ImageIO has no strip-wise encoder, so a single-image PNG/HEIC realizes the WHOLE
@@ -1131,8 +1180,8 @@ struct OutOfCoreCompositor {
         // strip) — this is what lets a gigapixel pano export on a phone without an OOM. The
         // TIFF goes to the .tiff sibling; the caller uses whichever file exists.
         let cost = width * height * Self.imageIOBytesPerPixel(bitDepth)
-        if cost > Stitcher.availBytes() / 2 {
-            let tiffURL = url.deletingPathExtension().appendingPathExtension("tiff")
+        if Self.mustStreamTIFF(width: width, height: height, bitDepth: bitDepth) {
+            let tiffURL = Self.tiffSibling(of: url)
             try FootprintProbe.measure("encode-tiff \(width)x\(height) d\(bitDepth == .sixteen ? 16 : 8)") {
                 try StreamingTIFF.write(raw16URL: rawURL, width: width, height: height, bitDepth: bitDepth,
                                         to: tiffURL, xmpPacket: xmpPacket)

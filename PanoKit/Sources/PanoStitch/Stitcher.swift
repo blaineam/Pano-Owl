@@ -2152,14 +2152,10 @@ public struct Stitcher: Sendable {
                 layerRaws.append(layerOut.deletingPathExtension().appendingPathExtension("raw16"))
                 try Task.checkCancellation()
             }
-            let fusedRaw = outURL.deletingPathExtension().appendingPathExtension("fused.raw16")
-            try StreamingFuse.fuseRaw16(layerURLs: layerRaws, width: canvasW, height: canvasH, to: fusedRaw) { f in
+            try compositor.fuseAndEncode(layerURLs: layerRaws, width: canvasW, height: canvasH, to: outURL,
+                                         bitDepth: bitDepth, xmpPacket: tiffXMP) { f in
                 report(.compose, 0.95 + 0.04 * f, "Fusing HDR \(Int(f * 100))%")
             }
-            layerRaws.forEach { try? FileManager.default.removeItem(at: $0) }
-            try compositor.encodeRaw(rawURL: fusedRaw, width: canvasW, height: canvasH, to: outURL,
-                                     bitDepth: bitDepth, xmpPacket: tiffXMP)
-            try? FileManager.default.removeItem(at: fusedRaw)
         } else {
             _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                                   textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost,

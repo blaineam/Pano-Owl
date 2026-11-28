@@ -26,7 +26,7 @@ enum StreamingTIFF {
         let sampleBytes = sixteen ? 2 : 1
         let inSampleBytes = sourceBits / 8
         let outRowBytes = width * 4 * sampleBytes
-        let stripRows = max(1, min(height, 4_000_000 / max(outRowBytes, 1)))
+        let stripRows = rowsPerStrip(height: height, rowBytes: outRowBytes)
         let nStrips = (height + stripRows - 1) / stripRows
 
         FileManager.default.createFile(atPath: outURL.path, contents: nil)
@@ -34,19 +34,10 @@ enum StreamingTIFF {
               let inH = try? FileHandle(forReadingFrom: raw16URL) else { throw TIFFError.io }
         defer { try? out.close(); try? inH.close() }
 
-        // --- BigTIFF header (16 bytes); first-IFD offset patched at the end ---
-        var header = Data()
-        header.appendLE(UInt16(0x4949))   // little-endian
-        header.appendLE(UInt16(43))       // BigTIFF magic
-        header.appendLE(UInt16(8))        // bytesize of offsets
-        header.appendLE(UInt16(0))        // reserved
-        header.appendLE(UInt64(0))        // first IFD offset (patched later)
-        out.write(header)
+        try out.write(contentsOf: header())
 
         // --- stream the strips right after the header ---
         let inRowBytes = width * 4 * inSampleBytes
-        var stripOffsets = [UInt64](), stripByteCounts = [UInt64]()
-        var pos: UInt64 = 16
         for s in 0..<nStrips {
             // Pool per strip: FileHandle read/write traffic in NSData is AUTORELEASED,
             // so without a drain the "streaming" encode retains every strip it has
@@ -76,17 +67,49 @@ enum StreamingTIFF {
                         }
                     }
                 }
-                stripOffsets.append(pos)
-                stripByteCounts.append(UInt64(outData.count))
                 out.write(outData)
-                pos += UInt64(outData.count)
             }
+        }
+
+        try appendDirectory(to: out, width: width, height: height, bitDepth: bitDepth, xmpPacket: xmpPacket)
+    }
+
+    /// Where the pixel data starts in every file this type produces: right after the header.
+    static let pixelDataOffset = 16
+
+    /// BigTIFF header (16 bytes); the first-IFD offset is patched by `appendDirectory`.
+    private static func header() -> Data {
+        var header = Data()
+        header.appendLE(UInt16(0x4949))   // little-endian
+        header.appendLE(UInt16(43))       // BigTIFF magic
+        header.appendLE(UInt16(8))        // bytesize of offsets
+        header.appendLE(UInt16(0))        // reserved
+        header.appendLE(UInt64(0))        // first IFD offset (patched later)
+        return header
+    }
+
+    private static func rowsPerStrip(height: Int, rowBytes: Int) -> Int {
+        max(1, min(height, 4_000_000 / max(rowBytes, 1)))
+    }
+
+    /// Append the IFD after the pixel data and point the header at it. The pixels are one
+    /// contiguous block at `pixelDataOffset`, so the strip table follows from the size.
+    private static func appendDirectory(to out: FileHandle, width: Int, height: Int, bitDepth: BitDepth,
+                                        xmpPacket: Data?) throws {
+        let sixteen = (bitDepth == .sixteen)
+        let outRowBytes = width * 4 * (sixteen ? 2 : 1)
+        let stripRows = rowsPerStrip(height: height, rowBytes: outRowBytes)
+        let nStrips = (height + stripRows - 1) / stripRows
+        var stripOffsets = [UInt64](), stripByteCounts = [UInt64]()
+        for s in 0..<nStrips {
+            stripOffsets.append(UInt64(pixelDataOffset + s * stripRows * outRowBytes))
+            stripByteCounts.append(UInt64(min(stripRows, height - s * stripRows) * outRowBytes))
         }
 
         // --- IFD (BigTIFF: 8-byte tag count, 20-byte entries, 8-byte next-IFD) ---
         // External arrays (strip offsets/counts, when >1 strip) are laid out right after the IFD.
         let bps = UInt16(sixteen ? 16 : 8)
-        let ifdOffset = pos
+        let ifdOffset = UInt64(pixelDataOffset + height * outRowBytes)
         // `externalBytes`: raw byte payloads (e.g. the XMP packet, tag 700) laid out after
         // the numeric external arrays.
         var entries: [(tag: UInt16, type: UInt16, count: UInt64, inline: UInt64?, external: [UInt64]?, externalBytes: Data?)] = [
@@ -130,12 +153,55 @@ enum StreamingTIFF {
         }
         ifd.appendLE(UInt64(0))   // next IFD = none
         ifd.append(externalBlob)
-        out.write(ifd)
+        try out.seek(toOffset: ifdOffset)
+        try out.write(contentsOf: ifd)
 
         // --- patch the first-IFD offset in the header ---
         try out.seek(toOffset: 8)
         var off = ifdOffset.littleEndian
-        out.write(Data(bytes: &off, count: 8))
+        try out.write(contentsOf: Data(bytes: &off, count: 8))
+    }
+
+    /// A canvas composed **directly into** its output BigTIFF, so every output pixel is
+    /// written to disk exactly once. Going through `write(raw16URL:…)` instead stores the
+    /// whole canvas as `.raw16` and then writes it all a second time — gigabytes per
+    /// stitch, enough for iOS to file a disk-writes diagnostic against the app.
+    ///
+    /// The pixels build up in a `.partial` sibling that only takes the `.tiff` name in
+    /// `commit`: the Stitcher treats an existing `.tiff` as the finished panorama.
+    struct Canvas {
+        let url: URL
+        let pixels: CanvasFile
+        private let partialURL: URL
+        private let width: Int, height: Int
+        private let bitDepth: BitDepth
+
+        init(url: URL, width: Int, height: Int, bitDepth: BitDepth) throws {
+            precondition(width > 0 && height > 0)
+            self.url = url; self.width = width; self.height = height; self.bitDepth = bitDepth
+            partialURL = url.appendingPathExtension("partial")
+            let sampleBytes = bitDepth == .sixteen ? 2 : 1
+            FileManager.default.createFile(atPath: partialURL.path, contents: nil)
+            guard let h = try? FileHandle(forWritingTo: partialURL) else { throw TIFFError.io }
+            try h.write(contentsOf: StreamingTIFF.header())
+            // Sized up front (sparsely): pixels no source covers stay zero without being written.
+            try h.truncate(atOffset: UInt64(StreamingTIFF.pixelDataOffset + width * height * 4 * sampleBytes))
+            pixels = CanvasFile(handle: h, dataOffset: StreamingTIFF.pixelDataOffset, sampleBytes: sampleBytes)
+        }
+
+        func commit(xmpPacket: Data?) throws {
+            try StreamingTIFF.appendDirectory(to: pixels.handle, width: width, height: height,
+                                              bitDepth: bitDepth, xmpPacket: xmpPacket)
+            try pixels.handle.close()
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.moveItem(at: partialURL, to: url)
+        }
+
+        /// Close and remove an unfinished canvas. A no-op after `commit`.
+        func discard() {
+            try? pixels.handle.close()
+            try? FileManager.default.removeItem(at: partialURL)
+        }
     }
 
     enum TIFFError: Error { case io }
@@ -143,6 +209,30 @@ enum StreamingTIFF {
     /// Pack four 16-bit values into one 8-byte little-endian field (BigTIFF inline value).
     private static func packShorts4(_ a: UInt16, _ b: UInt16, _ c: UInt16, _ d: UInt16) -> UInt64 {
         UInt64(a) | (UInt64(b) << 16) | (UInt64(c) << 32) | (UInt64(d) << 48)
+    }
+}
+
+/// An open on-disk canvas of top-down RGBA pixels, `sampleBytes` per channel, starting
+/// `dataOffset` bytes into the file. Producers hand it RGBA16 whatever it stores.
+struct CanvasFile {
+    let handle: FileHandle
+    var dataOffset = 0
+    var sampleBytes = 2
+
+    /// Write a run of RGBA16 samples starting at pixel index `pixel` (row-major). A
+    /// 1-byte canvas keeps each sample's high byte, as `StreamingTIFF.write` does.
+    func write(_ rgba16: UnsafeBufferPointer<UInt16>, atPixel pixel: Int) throws {
+        try handle.seek(toOffset: UInt64(dataOffset + pixel * 4 * sampleBytes))
+        if sampleBytes == 2 {
+            try handle.write(contentsOf: Data(buffer: rgba16))
+        } else {
+            var narrow = Data(count: rgba16.count)
+            narrow.withUnsafeMutableBytes { dst in
+                let d8 = dst.bindMemory(to: UInt8.self)
+                for i in 0..<rgba16.count { d8[i] = UInt8(truncatingIfNeeded: rgba16[i] >> 8) }
+            }
+            try handle.write(contentsOf: narrow)
+        }
     }
 }
 
