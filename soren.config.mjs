@@ -73,6 +73,7 @@ export default {
     //    suite pins the unit bundle. A BUNDLE-level `-only-testing` is safe — it is the
     //    per-FUNCTION form that silently runs nothing under Swift Testing.
     ios: {
+      buildGroup: 'ios',   // one compile shared by ios, ui, ui-ipad, all-iphone (same scheme, platform, signing)
       type: 'xcodebuild-test',
       project: 'PanoOwl.xcodeproj',
       scheme: 'PanoOwl',
@@ -104,6 +105,7 @@ export default {
     //      xcrun simctl create "Pano Owl UI iPhone 17 Pro" "iPhone 17 Pro" com.apple.CoreSimulator.SimRuntime.iOS-27-0
     //      xcrun simctl create "Pano Owl UI iPad Pro 13-inch (M5)" "iPad Pro 13-inch (M5)" com.apple.CoreSimulator.SimRuntime.iOS-27-0
     ui: {
+      buildGroup: 'ios',   // one compile shared by ios, ui, ui-ipad, all-iphone (same scheme, platform, signing)
       type: 'xcodebuild-test',
       project: 'PanoOwl.xcodeproj',
       scheme: 'PanoOwl',
@@ -115,6 +117,7 @@ export default {
       tags: ['regression', 'ui'],
     },
     'ui-ipad': {
+      buildGroup: 'ios',   // one compile shared by ios, ui, ui-ipad, all-iphone (same scheme, platform, signing)
       type: 'xcodebuild-test',
       project: 'PanoOwl.xcodeproj',
       scheme: 'PanoOwl',
@@ -131,6 +134,7 @@ export default {
     //    and the unit bundle covers the logic the UI can't reach). Slow — the sum of `ios`
     //    and `ui` — so it is a measurement, not a release gate.
     'all-iphone': {
+      buildGroup: 'ios',   // one compile shared by ios, ui, ui-ipad, all-iphone (same scheme, platform, signing)
       type: 'xcodebuild-test',
       project: 'PanoOwl.xcodeproj',
       scheme: 'PanoOwl',
@@ -139,7 +143,9 @@ export default {
       shutdownSimulator: true,
       extraArgs: ['-parallel-testing-enabled', 'NO'],
       description: 'Coverage: PanoOwlTests + PanoOwlUITests together on iPhone (merged lines figure)',
-      tags: ['coverage'],
+      // 'manual' keeps it out of Hopps' automatic QA: ios + ui already run there and Hopps unions their per-line
+      // coverage by file, so this repeats ~15 min of work for the same figure. Run it by hand.
+      tags: ['coverage', 'manual'],
     },
 
     // ── macOS build. PanoOwlMac shares PanoOwl/Sources minus the iOS-only
