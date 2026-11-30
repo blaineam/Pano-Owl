@@ -19,6 +19,8 @@ memory budget while preserving the bit depth of RAW sources.
   end to end.
 - **Guided capture** — motion-tracked target reticles, on-device blur detection
   with re-shoot guidance, telephoto high-res pans, and capture-now / stitch-later.
+  Optionally auto-save each unstitched frame (ProRAW DNG or HEIC) to Photos as
+  you shoot it.
 - **GPS + compass/heading** captured and written as **GPano / GSpherical XMP** so
   panoramas orient correctly in HTML5 web viewers, the Photos app, and on Apple
   Vision Pro.

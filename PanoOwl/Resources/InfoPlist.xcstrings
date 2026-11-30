@@ -122,55 +122,55 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pano Owl saves finished panoramas back to your photo library with full quality and orientation metadata."
+            "value" : "Pano Owl saves finished panoramas, and capture frames if you turn on auto-save, to your photo library with full quality and metadata."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pano Owl 会将完成的全景照片以完整画质和方向元数据存回你的照片图库。"
+            "value" : "Pano Owl 会将完成的全景照片，以及开启自动存储后拍摄的帧，以完整画质和元数据存入你的照片图库。"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pano Owl は完成したパノラマを、フル画質と向きのメタデータを保ったまま写真ライブラリに保存します。"
+            "value" : "Pano Owlは、完成したパノラマと、自動保存をオンにした場合は撮影したフレームを、フル画質とメタデータ付きで写真ライブラリに保存します。"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pano Owl sichert fertige Panoramen in voller Qualität und mit Ausrichtungsmetadaten zurück in deine Fotomediathek."
+            "value" : "Pano Owl sichert fertige Panoramen – und bei aktivierter automatischer Sicherung auch einzelne Aufnahmen – in voller Qualität mit Metadaten in deiner Fotomediathek."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pano Owl enregistre les panoramas terminés dans votre photothèque, en qualité maximale et avec les métadonnées d’orientation."
+            "value" : "Pano Owl enregistre dans votre photothèque, en pleine qualité et avec leurs métadonnées, les panoramas terminés et, si vous activez l’enregistrement automatique, les images capturées."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pano Owl guarda los panoramas terminados en tu fototeca con la máxima calidad y los metadatos de orientación."
+            "value" : "Pano Owl guarda en tu fototeca, con toda su calidad y metadatos, las panorámicas terminadas y, si activas el guardado automático, los fotogramas capturados."
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pano Owl은 완성된 파노라마를 원본 화질과 방향 메타데이터 그대로 사진 라이브러리에 저장합니다."
+            "value" : "Pano Owl은 완성된 파노라마와, 자동 저장을 켠 경우 촬영한 프레임을 원본 화질과 메타데이터 그대로 사진 보관함에 저장합니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O Pano Owl salva os panoramas finalizados na sua fototeca com qualidade total e metadados de orientação."
+            "value" : "O Pano Owl salva na sua fototeca, com qualidade total e metadados, os panoramas finalizados e, se você ativar o salvamento automático, os quadros capturados."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pano Owl salva i panorami completati nella tua libreria foto con qualità piena e metadati di orientamento."
+            "value" : "Pano Owl salva nella libreria foto, a piena qualità e con i metadati, i panorami finiti e, se attivi il salvataggio automatico, i fotogrammi scattati."
           }
         }
       }

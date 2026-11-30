@@ -12296,6 +12296,214 @@
           }
         }
       }
+    },
+    "Auto-save frames to Photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bilder automatisch in Fotos sichern"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar fotogramas en Fotos automáticamente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrer automatiquement les images dans Photos"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salva automaticamente i fotogrammi in Foto"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フレームを写真に自動保存"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "프레임을 사진 앱에 자동 저장"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salvar quadros no Fotos automaticamente"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动将帧存储到“照片”"
+          }
+        }
+      }
+    },
+    "Saves each unstitched frame to your photo library as you capture it, including every HDR exposure. Uses additional storage." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sichert jedes noch nicht zusammengefügte Bild direkt bei der Aufnahme in deiner Fotomediathek, einschließlich aller HDR-Belichtungen. Benötigt zusätzlichen Speicherplatz."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guarda cada fotograma sin unir en tu fototeca a medida que lo capturas, incluidas todas las exposiciones HDR. Usa almacenamiento adicional."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistre chaque image non assemblée dans votre photothèque dès sa capture, y compris toutes les expositions HDR. Utilise de l’espace de stockage supplémentaire."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salva nella libreria foto ogni fotogramma non ancora unito man mano che lo scatti, comprese tutte le esposizioni HDR. Occupa spazio aggiuntivo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "合成前の各フレームを、すべてのHDR露出を含めて撮影と同時に写真ライブラリに保存します。追加のストレージ容量を使用します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "스티칭하기 전의 각 프레임을 모든 HDR 노출과 함께 촬영하는 즉시 사진 보관함에 저장합니다. 추가 저장 공간을 사용합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Salva cada quadro ainda não unido na sua fototeca assim que é capturado, incluindo todas as exposições HDR. Usa armazenamento adicional."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拍摄时将每个尚未拼接的帧存储到照片图库，包括每一张 HDR 曝光。会占用额外的存储空间。"
+          }
+        }
+      }
+    },
+    "Frames aren’t being saved to Photos. Allow access in Settings." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bilder werden nicht in Fotos gesichert. Erlaube den Zugriff in den Einstellungen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los fotogramas no se están guardando en Fotos. Permite el acceso en Ajustes."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les images ne sont pas enregistrées dans Photos. Autorisez l’accès dans Réglages."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "I fotogrammi non vengono salvati in Foto. Consenti l’accesso in Impostazioni."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "フレームは写真に保存されていません。“設定”でアクセスを許可してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "프레임이 사진 앱에 저장되지 않고 있습니다. 설정에서 접근을 허용하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os quadros não estão sendo salvos no Fotos. Permita o acesso em Ajustes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "帧未存储到“照片”。请在“设置”中允许访问。"
+          }
+        }
+      }
+    },
+    "A frame couldn’t be saved to Photos yet. Check free storage." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Bild konnte noch nicht in Fotos gesichert werden. Prüfe den freien Speicherplatz."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un fotograma aún no se ha podido guardar en Fotos. Comprueba el espacio libre."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une image n’a pas encore pu être enregistrée dans Photos. Vérifiez l’espace disponible."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non è stato ancora possibile salvare un fotogramma in Foto. Controlla lo spazio libero."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写真にまだ保存できていないフレームがあります。空き容量を確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "아직 사진 앱에 저장하지 못한 프레임이 있습니다. 남은 저장 공간을 확인하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um quadro ainda não pôde ser salvo no Fotos. Verifique o espaço livre."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有一个帧尚未能存储到“照片”。请检查可用存储空间。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

@@ -136,6 +136,24 @@ final class CaptureUITests: PanoUITestCase {
         wait(hdr, matches: "label CONTAINS '3-stop' OR value CONTAINS '3-stop'")
     }
 
+    /// Auto-save: off by default, switches on, and is still on when the sheet reopens.
+    func testAutoSaveFramesToggle() {
+        openCapture(["capture-controls"])
+        openSettings()
+        let toggle = el("captureSettings.autoSave")
+        reveal(toggle, in: app.collectionViews.firstMatch)
+        wait(toggle, matches: "value == '0'")
+        toggle.switches.firstMatch.tap()
+        wait(toggle, matches: "value == '1'")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "auto-save-toggle"; shot.lifetime = .keepAlways
+        add(shot)
+        button("captureSettings.done").tap()
+        openSettings()
+        reveal(toggle, in: app.collectionViews.firstMatch)
+        wait(toggle, matches: "value == '1'")
+    }
+
     /// Two captured frames: the counter, the settings sheet's "Captured frames" export, and
     /// the hand-off button, which switches to Stitch and stitches them there.
     func testCapturedFramesHandOffToStitch() {

@@ -114,6 +114,29 @@ final class ARCaptureController: NSObject {
     var rawCapture = false
     func setRAWCapture(_ on: Bool) { rawCapture = on; avcam.setRAWCapture(on) }
 
+    // MARK: Auto-save frames — copy each pre-stitch frame to Photos as it's captured.
+    // Off until the user turns it on; their choice persists until they change it.
+    nonisolated static let autoSaveFramesKey = "capture.autoSaveFrames"
+    private static var settingsStore: UserDefaults {
+        #if DEBUG
+        if let d = UITestMode.defaults { return d }
+        #endif
+        return .standard
+    }
+    var autoSaveFrames = ARCaptureController.settingsStore.bool(forKey: ARCaptureController.autoSaveFramesKey) {
+        didSet { Self.settingsStore.set(autoSaveFrames, forKey: Self.autoSaveFramesKey) }
+    }
+    let frameAutoSaver = FrameAutoSaver()
+    /// The settings toggle. Turning it on asks for Photos access first, and stays off
+    /// without it.
+    func setAutoSaveFrames(_ on: Bool) {
+        autoSaveFrames = on
+        guard on else { return }
+        Task {
+            if await !frameAutoSaver.requestAccess() { autoSaveFrames = false }
+        }
+    }
+
     // MARK: HDR bracketing (pivot / planar) — keep the raw 3-shot bracket per cell; the
     // stitcher composes each exposure layer and fuses the canvases (full bit depth).
     var hdrMode: HDRBracket = .off
@@ -391,6 +414,7 @@ final class ARCaptureController: NSObject {
     }
 
     func start() {
+        frameAutoSaver.drain()   // finish any saves a previous run left behind
         // Hard capability gate: on a Mac running the iOS app Designed-for-iPad
         // there's no rear camera and no world tracking, yet start() still ran on
         // every switch INTO the Capture tab (the unsupported-AR placeholder only
@@ -1381,6 +1405,8 @@ final class ARCaptureController: NSObject {
                                         camera: measuredCamera))
         guidance.markCaptured(cellID)
         persistManifest()   // durable → recoverable after a relaunch
+        // Every exposure of an HDR cell (the registration frame is one of them).
+        if autoSaveFrames { frameAutoSaver.enqueue(bracketURLs ?? [url]) }
         statusText = "Captured \(captures.count) — keep going, or tap Stitch."
     }
 }

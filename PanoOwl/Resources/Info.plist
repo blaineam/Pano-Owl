@@ -75,7 +75,7 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Pano Owl imports your photos to stitch them into panoramas and lets you open existing panoramas to view in 360.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Pano Owl saves finished panoramas back to your photo library with full quality and orientation metadata.</string>
+	<string>Pano Owl saves finished panoramas, and capture frames if you turn on auto-save, to your photo library with full quality and metadata.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Pano Owl can tag your panoramas with the capture location and compass heading so web and Vision Pro viewers orient them correctly.</string>
 	<key>NSMotionUsageDescription</key>

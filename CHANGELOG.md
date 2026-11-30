@@ -6,6 +6,13 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Added
+- **Auto-save frames to Photos** (Capture Settings, iPhone and iPad): each
+  unstitched frame is saved to the photo library as it's captured, as DNG with
+  ProRAW on and HEIC otherwise, including every HDR exposure. Off by default,
+  and the choice is remembered. Redo and Reset don't remove saved photos, and a
+  save that fails or is interrupted is retried.
+
 ## [2.5.7] — 2026-11-28
 
 Fewer disk writes.

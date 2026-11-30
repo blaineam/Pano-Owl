@@ -259,6 +259,10 @@ struct ARCaptureView: View {
                 Label("Soft focus — re-aim this spot", systemImage: "camera.metering.unknown")
                     .font(.caption).foregroundStyle(.orange)
             }
+            if cam.autoSaveFrames, let problem = cam.frameAutoSaver.problem {
+                Label(autoSaveMessage(problem), systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if cam.pivotDriftActive {
                 pivotDriftCoach
             } else if cam.started, cam.pivotBudgetIsBinding {
@@ -408,6 +412,20 @@ struct ARCaptureView: View {
                                 .font(.caption2).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("captureSettings.rawNote")
                         }
+                        Section {
+                            Toggle("Auto-save frames to Photos",
+                                   isOn: Binding(get: { cam.autoSaveFrames },
+                                                 set: { cam.setAutoSaveFrames($0) }))
+                                .accessibilityIdentifier("captureSettings.autoSave")
+                        } footer: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Saves each unstitched frame to your photo library as you capture it, including every HDR exposure. Uses additional storage.")
+                                if let problem = cam.frameAutoSaver.problem {
+                                    Text(autoSaveMessage(problem)).foregroundStyle(.orange)
+                                        .accessibilityIdentifier("captureSettings.autoSaveProblem")
+                                }
+                            }
+                        }
                     }
                     if !cam.captures.isEmpty {
                         Section("Captured frames (\(cam.captures.count))") {
@@ -433,6 +451,13 @@ struct ARCaptureView: View {
             // (the mode Picker especially) respond to the first tap.
             .onAppear { cam.settingsOpen = true }
             .onDisappear { cam.settingsOpen = false }
+        }
+    }
+
+    private func autoSaveMessage(_ problem: FrameAutoSaver.Problem) -> LocalizedStringKey {
+        switch problem {
+        case .denied: return "Frames aren’t being saved to Photos. Allow access in Settings."
+        case .failed: return "A frame couldn’t be saved to Photos yet. Check free storage."
         }
     }
 
