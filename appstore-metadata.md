@@ -50,7 +50,7 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-• Much less writing to your device’s storage when stitching large panoramas and exporting edits.
+• New: turn on “Auto-save frames to Photos” in Capture Settings to keep every unstitched frame as you shoot, including ProRAW and each HDR exposure. Your choice is remembered.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/
@@ -67,7 +67,7 @@ No account, sign-in, or purchase is required. Everything runs on-device; no serv
 Quick test path (no tripod needed):
 1) Stitch tab → "Choose Photos" → select 3+ overlapping photos (any panorama-style sweep of a room or landscape works; ~30% overlap between neighbors). The stitch runs on-device and shows progress, then presents the result with projection options (Planar / Cylindrical / Spherical), Adjust (auto-crop, straighten), Save, and "View in 360".
 2) Capture tab → grant camera access → tap the shutter once to anchor the grid, then pan slowly between the purple dots; frames fire automatically when locked on. Tap "Stitch N Frames" when done.
-3) Capture settings (gear icon) expose resolution (12/24/48 MP), Apple ProRAW, and HDR options.
+3) Capture settings (sliders icon) expose resolution (12/24/48 MP), Apple ProRAW, and HDR options. New in 2.6.0: the optional "Auto-save frames to Photos" toggle (off by default) saves each captured frame to the photo library; it asks for add-only Photos access when switched on.
 
 Camera and (optional) location permissions are requested with purpose strings. Location is only embedded in exported panoramas as standard EXIF/GPano metadata if granted; denying it changes nothing else.
 

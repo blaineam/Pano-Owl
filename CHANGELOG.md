@@ -6,6 +6,10 @@ semantic versioning.
 
 ## [Unreleased]
 
+## [2.6.0] — 2026-11-30
+
+Auto-save your capture frames.
+
 ### Added
 - **Auto-save frames to Photos** (Capture Settings, iPhone and iPad): each
   unstitched frame is saved to the photo library as it's captured, as DNG with
