@@ -151,7 +151,7 @@ capture_device() {  # <udid> <rawKey>
     ISLAND_CHECK=1
   fi
   for LOC in ${LOCALES}; do
-    local out="${ROOT}/screenshots/${key}"
+    local out="${SHOTS_OUT:-${ROOT}/screenshots}/${key}"
     [ "$LOC" != "en-US" ] && out="${out}/${LOC}"
     mkdir -p "${out}"
     echo "  — ${key} ${LOC}"

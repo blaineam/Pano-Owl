@@ -1,0 +1,74 @@
+{
+ "targets": [
+  {
+   "boot": true,
+   "appearance": "light",
+   "systemLanguage": true,
+   "baseArgs": "-AppleLanguages ({lang}) -AppleLocale {locale}",
+   "locales": "${HANK_LOCALES}",
+   "key": "iphone-6.9",
+   "device": "${DEVICE_IPHONE_6_9}",
+   "guard": {
+    "appName": "Pano Owl",
+    "allow": "09:41",
+    "island": true
+   }
+  },
+  {
+   "boot": true,
+   "appearance": "light",
+   "systemLanguage": true,
+   "baseArgs": "-AppleLanguages ({lang}) -AppleLocale {locale}",
+   "locales": "${HANK_LOCALES}",
+   "key": "ipad-13",
+   "device": "${DEVICE_IPAD_13}",
+   "guard": false
+  }
+ ],
+ "scenes": [
+  {
+   "name": "capture",
+   "settleMs": 3000,
+   "settle": true,
+   "steps": [
+    {
+     "do": "launch",
+     "app": "com.blainemiller.OwlPano -PanoOwlTab capture -PanoOwlDemo capture {locale_args}"
+    }
+   ]
+  },
+  {
+   "name": "viewer",
+   "settleMs": 3000,
+   "settle": true,
+   "steps": [
+    {
+     "do": "launch",
+     "app": "com.blainemiller.OwlPano -PanoOwlDemo 360 {locale_args}"
+    }
+   ]
+  },
+  {
+   "name": "library",
+   "settleMs": 3000,
+   "settle": true,
+   "steps": [
+    {
+     "do": "launch",
+     "app": "com.blainemiller.OwlPano -PanoOwlTab library {locale_args}"
+    }
+   ]
+  },
+  {
+   "name": "stitch",
+   "settleMs": 3000,
+   "settle": true,
+   "steps": [
+    {
+     "do": "launch",
+     "app": "com.blainemiller.OwlPano -PanoOwlTab stitch {locale_args}"
+    }
+   ]
+  }
+ ]
+}
