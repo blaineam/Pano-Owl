@@ -24,7 +24,7 @@ DD="${PANOOWL_SHOTS_DD:-/private/tmp/panoowl-shots-dd}"   # outside iCloud
 PRODUCT="Pano Owl.app"
 case "${1:-all}" in iphone) export CAP_DEVICES="iphone-6.9";; ipad) export CAP_DEVICES="ipad-13";; esac
 # every listing locale by default, as the shell script does
-[ -z "${CAP_LOCALES:-}" ] && export CAP_LOCALES=big8
+[ -z "${CAP_LOCALES+x}" ] && export CAP_LOCALES=big8   # unset = every listing locale; set to "" for English only
 
 # arm64 only: the lean opencv2.xcframework simulator slice is arm64-only, so this app builds once and installs on each device.
 HANK_BUILT=0
