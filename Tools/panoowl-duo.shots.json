@@ -1,0 +1,188 @@
+{
+ "targets": [
+  {
+   "key": "iphone-duo-cover",
+   "device": "${DEVICE_DUO_COVER}",
+   "boot": false,
+   "prepare": true,
+   "appearance": "light",
+   "baseArgs": "-AppleLanguages ({lang}) -AppleLocale {locale}",
+   "guard": {
+    "appName": "Pano Owl",
+    "strip": 0.032,
+    "allow": "09:41"
+   },
+   "content": true,
+   "app": "com.blainemiller.OwlPano",
+   "locales": "${HANK_LOCALES}",
+   "base": ${HANK_BASE},
+   "scenes": [
+    {
+     "name": "capture",
+     "settleMs": 8000,
+     "content": true,
+     "attempts": 3,
+     "steps": [
+      {
+       "do": "launch",
+       "app": "com.blainemiller.OwlPano -PanoOwlTab capture -PanoOwlDemo capture {locale_args}"
+      }
+     ]
+    },
+    {
+     "name": "viewer",
+     "settleMs": 8000,
+     "content": true,
+     "attempts": 3,
+     "steps": [
+      {
+       "do": "launch",
+       "app": "com.blainemiller.OwlPano -PanoOwlDemo 360 {locale_args}"
+      }
+     ]
+    },
+    {
+     "name": "library",
+     "settleMs": 8000,
+     "content": true,
+     "attempts": 3,
+     "steps": [
+      {
+       "do": "launch",
+       "app": "com.blainemiller.OwlPano -PanoOwlTab library {locale_args}"
+      }
+     ]
+    },
+    {
+     "name": "stitch",
+     "settleMs": 8000,
+     "content": true,
+     "attempts": 3,
+     "steps": [
+      {
+       "do": "launch",
+       "app": "com.blainemiller.OwlPano -PanoOwlTab stitch {locale_args}"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "iphone-duo-inner",
+   "device": "${DEVICE_DUO_INNER}",
+   "boot": false,
+   "prepare": true,
+   "appearance": "light",
+   "baseArgs": "-AppleLanguages ({lang}) -AppleLocale {locale}",
+   "guard": {
+    "appName": "Pano Owl",
+    "strip": 0.032,
+    "allow": "09:41"
+   },
+   "content": true,
+   "app": "com.blainemiller.OwlPano",
+   "locales": "${HANK_LOCALES}",
+   "base": ${HANK_BASE},
+   "scenes": [
+    {
+     "name": "capture",
+     "settleMs": 8000,
+     "content": true,
+     "attempts": 3,
+     "steps": [
+      {
+       "do": "launch",
+       "app": "com.blainemiller.OwlPano -PanoOwlTab capture -PanoOwlDemo capture {locale_args}"
+      }
+     ]
+    },
+    {
+     "name": "viewer",
+     "settleMs": 8000,
+     "content": true,
+     "attempts": 3,
+     "steps": [
+      {
+       "do": "launch",
+       "app": "com.blainemiller.OwlPano -PanoOwlDemo 360 {locale_args}"
+      }
+     ]
+    },
+    {
+     "name": "library",
+     "settleMs": 8000,
+     "content": true,
+     "attempts": 3,
+     "steps": [
+      {
+       "do": "launch",
+       "app": "com.blainemiller.OwlPano -PanoOwlTab library {locale_args}"
+      }
+     ]
+    },
+    {
+     "name": "stitch",
+     "settleMs": 8000,
+     "content": true,
+     "attempts": 3,
+     "steps": [
+      {
+       "do": "launch",
+       "app": "com.blainemiller.OwlPano -PanoOwlTab stitch {locale_args}"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "scenes": [
+  {
+   "name": "capture",
+   "settleMs": 8000,
+   "content": true,
+   "attempts": 3,
+   "steps": [
+    {
+     "do": "launch",
+     "app": "com.blainemiller.OwlPano -PanoOwlTab capture -PanoOwlDemo capture {locale_args}"
+    }
+   ]
+  },
+  {
+   "name": "viewer",
+   "settleMs": 8000,
+   "content": true,
+   "attempts": 3,
+   "steps": [
+    {
+     "do": "launch",
+     "app": "com.blainemiller.OwlPano -PanoOwlDemo 360 {locale_args}"
+    }
+   ]
+  },
+  {
+   "name": "library",
+   "settleMs": 8000,
+   "content": true,
+   "attempts": 3,
+   "steps": [
+    {
+     "do": "launch",
+     "app": "com.blainemiller.OwlPano -PanoOwlTab library {locale_args}"
+    }
+   ]
+  },
+  {
+   "name": "stitch",
+   "settleMs": 8000,
+   "content": true,
+   "attempts": 3,
+   "steps": [
+    {
+     "do": "launch",
+     "app": "com.blainemiller.OwlPano -PanoOwlTab stitch {locale_args}"
+    }
+   ]
+  }
+ ]
+}
