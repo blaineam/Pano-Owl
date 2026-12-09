@@ -219,7 +219,8 @@ public enum PNGMetadataWriter {
             let type = String(decoding: header[header.startIndex + 4..<header.startIndex + 8], as: UTF8.self)
 
             if type == "eXIf" {                             // superseded by ours
-                _ = try input.read(upToCount: length + 4)
+                // Seek over it: `length` is untrusted and read(upToCount:) allocates up front.
+                try input.seek(toOffset: try input.offset() + UInt64(length) + 4)
                 continue
             }
             if !inserted, type != "IHDR" {                  // metadata goes right after IHDR

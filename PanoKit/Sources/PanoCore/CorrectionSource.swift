@@ -367,11 +367,18 @@ public enum CorrectionSource {
               bits[0] == 8 || bits[0] == 16 else { return nil }
         guard offsets.count == counts.count, !offsets.isEmpty,
               w > 0, h > 0, rowsPerStrip > 0 else { return nil }
+        // The header is untrusted. Bound every value before it reaches Int arithmetic,
+        // where an overflow traps (a crash on a crafted file). Real panoramas sit far
+        // below these limits; anything above takes the ImageIO decode path.
+        guard w <= 1 << 24, h <= 1 << 24,
+              offsets.allSatisfy({ $0 < 1 << 48 }), counts.allSatisfy({ $0 < 1 << 48 }) else { return nil }
+        // A single-strip file commonly declares rowsPerStrip as 0xFFFFFFFF.
+        let rps = min(rowsPerStrip, h)
 
         let sampleBytes = Int(bits[0]) / 8
         let rowBytes = Int(w) * Int(spp) * sampleBytes
         var rowStride = rowBytes
-        if rowsPerStrip == 1, offsets.count > 1, offsets[1] > offsets[0] {
+        if rps == 1, offsets.count > 1, offsets[1] > offsets[0] {
             let spacing = offsets[1] - offsets[0]
             guard spacing >= UInt64(rowBytes), spacing <= UInt64(rowBytes + 65_536) else { return nil }
             rowStride = Int(spacing)
@@ -380,7 +387,7 @@ public enum CorrectionSource {
         // `rowStride` after the last.
         var expected = offsets[0]
         for i in 0..<offsets.count {
-            let rows = min(Int(rowsPerStrip), Int(h) - i * Int(rowsPerStrip))
+            let rows = min(Int(rps), Int(h) - i * Int(rps))
             guard rows > 0, offsets[i] == expected, Int(counts[i]) == rows * rowBytes else { return nil }
             expected += UInt64(rows * rowStride)
         }

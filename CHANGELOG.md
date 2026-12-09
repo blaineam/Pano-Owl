@@ -6,6 +6,9 @@ semantic versioning.
 
 ## [Unreleased]
 
+### Security
+- Hardened parsing of untrusted TIFF headers (bounded dimensions and offsets so a crafted file cannot overflow and crash), PNG metadata chunk skipping (no up-front allocation from an untrusted length), and resumable stitch job manifests (plain filenames only).
+
 ## [2.6.0] — 2026-11-30
 
 Auto-save your capture frames.
