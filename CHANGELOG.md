@@ -8,6 +8,7 @@ semantic versioning.
 
 ### Security
 - Hardened parsing of untrusted TIFF headers (bounded dimensions and offsets so a crafted file cannot overflow and crash), PNG metadata chunk skipping (no up-front allocation from an untrusted length), and resumable stitch job manifests (plain filenames only).
+- Second security pass: TIFF parsing no longer crashes on a BigTIFF with a truncated header or 64-bit counts at or above 2^63, and refuses headers whose strips do not cover the declared height; a forged PNG/TIFF claiming billions of pixels a side can no longer overflow the edit planner; a GPano XMP packet with out-of-range sizes or non-finite angles is rejected instead of crashing or sizing a gigantic canvas in the 360 viewer; the pending-capture manifest now accepts plain filenames only (as job manifests already did); EXIF focal length and geotag values that cannot be real are ignored. Regression tests added.
 
 ## [2.6.0] — 2026-11-30
 

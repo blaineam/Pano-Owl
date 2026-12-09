@@ -100,6 +100,27 @@ struct ContinuedStitchRunnerTests {
         }
     }
 
+    @Test("A manifest naming a path (or nothing) instead of a plain filename is refused")
+    func manifestNamesMustBePlainFilenames() throws {
+        try withJobsRoot { root in
+            // A real file outside the job directory that a traversal would reach.
+            let outside = root.appendingPathComponent("outside.img")
+            try Data("secret".utf8).write(to: outside)
+
+            for (i, bad) in ["../outside.img", "/etc/hosts", "sub/frame-0.img", "", ".", ".."].enumerated() {
+                let id = "traversal-\(i)"
+                let job = try makeJob(id, frames: 2)
+                // Sanity: the untouched manifest loads, so the refusal below is the name's doing.
+                #expect(ContinuedStitchRunner.loadJob(id: id) != nil)
+                let manifest = job.directory.appendingPathComponent("job.json")
+                var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+                json["frames"] = ["frame-0.img", bad]
+                try JSONSerialization.data(withJSONObject: json).write(to: manifest)
+                #expect(ContinuedStitchRunner.loadJob(id: id) == nil, "frame name \(bad.debugDescription) must not load")
+            }
+        }
+    }
+
     @Test("A job with zero frames is not resumable")
     func emptyJob() throws {
         try withJobsRoot { _ in

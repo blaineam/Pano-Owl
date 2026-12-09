@@ -114,6 +114,29 @@ struct PendingCaptureStoreTests {
         }
     }
 
+    @Test("Manifest names that are paths, not plain filenames, never surface")
+    func manifestNamesMustBePlainFilenames() throws {
+        try withStore { dir in
+            try touch("a.jpg", in: dir)
+            try touch("b.jpg", in: dir)
+            // A file one level above the store that "../" would reach.
+            let outside = dir.deletingLastPathComponent().appendingPathComponent("pcs-outside-\(UUID().uuidString).jpg")
+            try Data("x".utf8).write(to: outside)
+            defer { try? FileManager.default.removeItem(at: outside) }
+
+            PendingCaptureStore.save([
+                .init(cellID: 0, file: "a.jpg", yaw: 0, pitch: 0, bracketFiles: ["a.jpg", "../\(outside.lastPathComponent)"]),
+                .init(cellID: 1, file: "../\(outside.lastPathComponent)", yaw: 10, pitch: 0),
+                .init(cellID: 2, file: outside.path, yaw: 20, pitch: 0),
+                .init(cellID: 3, file: "b.jpg", yaw: 30, pitch: 0),
+            ])
+            let entries = PendingCaptureStore.entries()
+            #expect(entries.map(\.cellID) == [0, 3], "only plain-filename rows survive")
+            #expect(entries[0].bracketFiles == nil, "a path in the bracket list drops the brackets")
+            #expect(PendingCaptureStore.urls().allSatisfy { $0.deletingLastPathComponent().path == dir.path })
+        }
+    }
+
     @Test("hasPending needs at least two frames — one frame can't be stitched")
     func hasPendingThreshold() throws {
         try withStore { dir in

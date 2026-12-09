@@ -96,6 +96,7 @@ public struct GPanoMetadata: Sendable, Equatable {
     }
 
     private func trimmed(_ v: Double) -> String {
-        v == v.rounded() ? String(Int(v)) : String(format: "%.4f", v)
+        // `Int(_:)` traps on non-finite or out-of-range values; those go through the format path.
+        v == v.rounded() && abs(v) < 1e15 ? String(Int(v)) : String(format: "%.4f", v)
     }
 }

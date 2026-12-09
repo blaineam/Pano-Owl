@@ -12,6 +12,9 @@ import PanoMetadata
 /// bounded-size preview onto a black full-sphere canvas at the correct offsets.
 enum PanoramaPlacement {
 
+    /// Ceiling on the composed sphere's pixel count (a 4096x2048 sphere is 8.4 M).
+    static let maxCanvasPixels = 1 << 25
+
     /// A viewer-ready equirectangular image for `url` (≤ `maxPixel` wide). Returns nil when
     /// the file can't be read; returns the plain (downsampled) image when there's no GPano
     /// crop (already full sphere, or no metadata).
@@ -29,6 +32,12 @@ enum PanoramaPlacement {
         let cropH = max(1, Int((Double(meta.croppedAreaImageHeightPixels) * scale).rounded()))
         let left = Int((Double(meta.croppedAreaLeftPixels) * scale).rounded())
         let top = Int((Double(meta.croppedAreaTopPixels) * scale).rounded())
+        // The scale only normalises the WIDTH, so a packet claiming a very tall sphere
+        // (the metadata is untrusted — it rides inside whatever file was opened) would
+        // otherwise ask for a canvas of any height. A real 2:1 sphere is well inside this.
+        guard fullW * fullH <= maxCanvasPixels else {
+            return PlatformImage.downsampled(contentsOf: url, maxPixel: Int(maxPixel))
+        }
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                      kCGImageSourceCreateThumbnailWithTransform: true,
                                      kCGImageSourceThumbnailMaxPixelSize: max(cropW, cropH)]

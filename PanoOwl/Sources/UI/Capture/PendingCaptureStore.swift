@@ -112,11 +112,27 @@ enum PendingCaptureStore {
         return (url, nil)
     }
 
-    /// Manifest entries whose frame file still exists.
+    /// A manifest name must be one plain filename inside `dir` — never a path. The
+    /// manifest is read back as data, so a `../` (or absolute) name must not steer a read
+    /// of, or a later delete of, a file outside the folder.
+    static func isPlainFilename(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+            && name == (name as NSString).lastPathComponent
+    }
+
+    /// Manifest entries whose frame file still exists. Entries naming a non-plain file
+    /// are dropped; a non-plain bracket name drops that entry's brackets only.
     static func entries() -> [Entry] {
         guard let data = try? Data(contentsOf: manifestURL),
               let list = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
-        return list.filter { FileManager.default.fileExists(atPath: dir.appendingPathComponent($0.file).path) }
+        return list.compactMap { entry in
+            guard isPlainFilename(entry.file),
+                  FileManager.default.fileExists(atPath: dir.appendingPathComponent(entry.file).path)
+            else { return nil }
+            var e = entry
+            if let b = e.bracketFiles, !b.allSatisfy(isPlainFilename) { e.bracketFiles = nil }
+            return e
+        }
     }
 
     static func urls() -> [URL] { entries().map { dir.appendingPathComponent($0.file) } }

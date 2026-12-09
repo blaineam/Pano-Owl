@@ -239,6 +239,9 @@ public enum CorrectionSource {
         return sourceIsSixteenBit(url) ? 2 : 1
     }
 
+    /// Largest side (px) any header-declared dimension may have before it is distrusted.
+    static let maxSide = 1 << 24
+
     /// Pixel dimensions without decoding.
     public static func dimensions(of url: URL) -> (width: Int, height: Int)? {
         if let t = tiffLayout(url) { return (t.width, t.height) }
@@ -246,6 +249,11 @@ public enum CorrectionSource {
               let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
               let w = p[kCGImagePropertyPixelWidth] as? Int,
               let h = p[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 else { return nil }
+        // The header is untrusted: a forged PNG/TIFF can claim ~2^31+ pixels a side in a
+        // few dozen bytes, and every caller multiplies these (`w * h * bytes`), where an
+        // Int overflow traps. Same ceiling `tiffLayout` applies; real panoramas are far
+        // below it, and a file above it is simply not editable.
+        guard w <= maxSide, h <= maxSide else { return nil }
         return (w, h)
     }
 
@@ -301,6 +309,9 @@ public enum CorrectionSource {
         let entrySize = big ? 20 : 12
         let ifdOffset: UInt64
         if big {
+            // A BigTIFF header is 16 bytes; reading the offset from a shorter file would
+            // run past the buffer.
+            guard head.count >= 16 else { return nil }
             guard u16(head, 4) == 8 else { return nil }   // 8-byte offsets only
             ifdOffset = u64(head, 8)
         } else {
@@ -309,15 +320,25 @@ public enum CorrectionSource {
         guard (try? fh.seek(toOffset: ifdOffset)) != nil else { return nil }
         let countBytes = big ? 8 : 2
         guard let cd = try? fh.read(upToCount: countBytes), cd.count == countBytes else { return nil }
-        let n = big ? Int(u64(cd, 0)) : Int(u16(cd, 0))
-        guard n > 0, n < 4096 else { return nil }
+        // Compare as UInt64 first: `Int(_:)` of a 64-bit value >= 2^63 traps.
+        let rawN = big ? u64(cd, 0) : UInt64(u16(cd, 0))
+        guard rawN > 0, rawN < 4096 else { return nil }
+        let n = Int(rawN)
         guard let ents = try? fh.read(upToCount: n * entrySize), ents.count == n * entrySize else { return nil }
+
+        // Only the tags the layout actually needs are read, and the bytes fetched out of
+        // line are budgeted across all of them: a header whose thousands of entries each
+        // point a multi-megabyte array at the same region would otherwise cost gigabytes
+        // of reads (a hang, not a crash) before the layout is refused.
+        let wanted: Set<UInt16> = [256, 257, 258, 259, 262, 273, 277, 278, 279, 284, 322, 324, 339]
+        var externalBudget = 64 << 20
 
         /// Values of a numeric tag, following the offset when they don't fit inline.
         func values(_ i: Int) -> (tag: UInt16, type: UInt16, values: [UInt64])? {
             let o = i * entrySize
             let tag = u16(ents, o), type = u16(ents, o + 2)
-            let count = big ? Int(u64(ents, o + 4)) : Int(u32(ents, o + 4))
+            guard wanted.contains(tag) else { return nil }
+            let rawCount = big ? u64(ents, o + 4) : UInt64(u32(ents, o + 4))
             let width: Int
             switch type {
             case 1, 2, 6, 7: width = 1
@@ -326,14 +347,17 @@ public enum CorrectionSource {
             case 5, 10, 12, 16, 17, 18: width = 8
             default: width = 0
             }
-            guard width > 0, count > 0, count < 1 << 22 else { return nil }
+            guard width > 0, rawCount > 0, rawCount < 1 << 22 else { return nil }
+            let count = Int(rawCount)
             let inlineCapacity = big ? 8 : 4
             var raw: Data
             if count * width <= inlineCapacity {
                 raw = ents.subdata(in: (o + (big ? 12 : 8))..<(o + entrySize))
             } else {
                 let off = big ? u64(ents, o + 12) : UInt64(u32(ents, o + 8))
-                guard (try? fh.seek(toOffset: off)) != nil,
+                externalBudget -= count * width
+                guard externalBudget >= 0,
+                      (try? fh.seek(toOffset: off)) != nil,
                       let d = try? fh.read(upToCount: count * width), d.count == count * width else { return nil }
                 raw = d
             }
@@ -370,7 +394,7 @@ public enum CorrectionSource {
         // The header is untrusted. Bound every value before it reaches Int arithmetic,
         // where an overflow traps (a crash on a crafted file). Real panoramas sit far
         // below these limits; anything above takes the ImageIO decode path.
-        guard w <= 1 << 24, h <= 1 << 24,
+        guard w <= UInt64(maxSide), h <= UInt64(maxSide),
               offsets.allSatisfy({ $0 < 1 << 48 }), counts.allSatisfy({ $0 < 1 << 48 }) else { return nil }
         // A single-strip file commonly declares rowsPerStrip as 0xFFFFFFFF.
         let rps = min(rowsPerStrip, h)
@@ -385,6 +409,11 @@ public enum CorrectionSource {
         }
         // The strips must sit in order, each exactly its rows, with every row one
         // `rowStride` after the last.
+        // …and exactly as many strips as the image needs. Fewer would map a `height` the
+        // strips don't describe (the header trusted over the data), leaving the file-size
+        // check in `mapTIFFInPlace` as the only thing between the sampler and unrelated
+        // bytes of the file.
+        guard offsets.count == (Int(h) + Int(rps) - 1) / Int(rps) else { return nil }
         var expected = offsets[0]
         for i in 0..<offsets.count {
             let rows = min(Int(rps), Int(h) - i * Int(rps))

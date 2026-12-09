@@ -120,7 +120,7 @@ enum ContinuedStitchRunner {
         guard let data = try? Data(contentsOf: dir.appendingPathComponent("job.json")),
               let m = try? JSONDecoder().decode(JobManifest.self, from: data) else { return nil }
         // Manifest names are plain filenames inside the job directory; never follow a path.
-        guard m.frames.allSatisfy({ $0 == ($0 as NSString).lastPathComponent && $0 != ".." && $0 != "." }) else { return nil }
+        guard m.frames.allSatisfy({ PendingCaptureStore.isPlainFilename($0) }) else { return nil }
         let urls = m.frames.map { dir.appendingPathComponent($0) }
         guard !urls.isEmpty, urls.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else { return nil }
         return Job(id: m.id, imageURLs: urls, options: m.options, directory: dir)

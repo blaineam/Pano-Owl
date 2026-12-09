@@ -317,7 +317,12 @@ struct PanoExporter {
     /// every format. Peak cost is now 0.33 B/px instead of 3.9.
     @discardableResult
     static func injectGPS(_ geo: PanoGeoTag, into url: URL) -> GPSInjection {
+        // `Int(_:)`/`UInt32(_:)` in the EXIF/XMP serializers trap on non-finite or
+        // out-of-range values; a geotag that cannot be real is not written.
         guard let lat = geo.latitude, let lon = geo.longitude,
+              lat.isFinite, lon.isFinite, abs(lat) <= 90, abs(lon) <= 180,
+              geo.altitude.map({ $0.isFinite && abs($0) < 1e6 }) ?? true,
+              geo.headingDegrees.map({ $0.isFinite && abs($0) < 1e6 }) ?? true,
               let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let type = CGImageSourceGetType(src) else { return .failed }
         let isPNG = UTType(type as String)?.conforms(to: .png) ?? false

@@ -2467,7 +2467,7 @@ public struct Stitcher: Sendable {
                   let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
                   let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any],
                   let f35 = (exif[kCGImagePropertyExifFocalLenIn35mmFilm] as? NSNumber)?.doubleValue,
-                  f35 > 0 else { continue }
+                  f35 > 0, f35 <= 5_000 else { continue }   // EXIF is untrusted: NaN/inf/absurd values are not a prior
             // 35mm-equiv focal references the 36mm long side of a full frame; map it to the
             // registration image's long side in pixels. (Seed only — the solve refines it.)
             let regLong = Double(max(regCGs[i].width, regCGs[i].height))
