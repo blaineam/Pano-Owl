@@ -52,7 +52,7 @@ panorámica,360,unir fotos,equirectangular,foto esférica,hdr,gigapíxel,proraw,
 Reconstruida en Metal: captura guiada por AR a 48 MP o ProRAW, fusión HDR, salida de gigapíxeles sin límite, panorámicas 360° reales y visor inmersivo.
 
 ## whats_new
-• Novedad: activa «Guardar fotogramas en Fotos automáticamente» en los ajustes de captura para conservar cada fotograma sin unir mientras disparas, incluidos ProRAW y cada exposición HDR. Tu elección se recuerda.
+Seguridad y estabilidad: los panoramas, los archivos TIFF y PNG, los metadatos 360 y los trabajos de unión guardados que vienen de fuera de la app ahora se comprueban con más rigor, de modo que un archivo dañado o manipulado se rechaza limpiamente en lugar de cerrar Pano Owl o llenar la memoria.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

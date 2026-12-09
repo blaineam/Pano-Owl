@@ -50,7 +50,7 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-• New: turn on “Auto-save frames to Photos” in Capture Settings to keep every unstitched frame as you shoot, including ProRAW and each HDR exposure. Your choice is remembered.
+Security and stability: panoramas, TIFF and PNG files, 360 metadata and saved stitch jobs from outside the app are now checked more strictly, so a damaged or crafted file is rejected cleanly instead of crashing Pano Owl or filling up memory.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

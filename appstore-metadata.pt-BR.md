@@ -52,7 +52,7 @@ panorama,360,costura,equiretangular,foto esférica,hdr,gigapixel,proraw,paisagem
 Reconstruído no Metal: captura guiada por AR em 48 MP ou ProRAW, costura HDR em camadas, saída gigapixel sem limite, panorâmicas 360° reais, visor imersivo.
 
 ## whats_new
-• Novidade: ative “Salvar quadros no Fotos automaticamente” nos ajustes de captura para guardar cada quadro ainda não unido enquanto fotografa, incluindo ProRAW e cada exposição HDR. Sua escolha é lembrada.
+Segurança e estabilidade: panoramas, arquivos TIFF e PNG, metadados 360 e trabalhos de costura salvos vindos de fora do app agora são verificados com mais rigor, e um arquivo danificado ou manipulado é recusado de forma limpa em vez de fechar o Pano Owl ou encher a memória.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

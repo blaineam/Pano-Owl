@@ -4,7 +4,7 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
-## [Unreleased]
+## [2.6.1] — 2026-12-09
 
 ### Security
 - Hardened parsing of untrusted TIFF headers (bounded dimensions and offsets so a crafted file cannot overflow and crash), PNG metadata chunk skipping (no up-front allocation from an untrusted length), and resumable stitch job manifests (plain filenames only).
@@ -951,7 +951,7 @@ review: metadata, Monkr-framed screenshots (no-PII demo mode), review notes,
 and build 126 attached with export compliance + the new expanded age-rating
 questionnaire declared.
 
-## [Unreleased] — 2.0.0 relaunch
+## [2.6.1] — 2026-12-09 — 2.0.0 relaunch
 
 The complete rebuild of Pano Owl on a modern SwiftUI + Metal stack. Shipped in
 sequenced milestones; this section accumulates until the 2.0.0 App Store release.

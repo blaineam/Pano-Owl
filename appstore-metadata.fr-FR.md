@@ -52,7 +52,7 @@ panorama,360,assemblage,équirectangulaire,photosphère,hdr,gigapixel,proraw,vis
 Reconstruit sur Metal : capture guidée en RA jusqu'à 48 Mpx ou ProRAW, assemblage HDR, sortie gigapixel sans limite, vraies panoramas 360°, visionneuse immersive.
 
 ## whats_new
-• Nouveau : activez « Enregistrer automatiquement les images dans Photos » dans les réglages de capture pour conserver chaque image non assemblée pendant la prise de vue, y compris en ProRAW et pour chaque exposition HDR. Votre choix est mémorisé.
+Sécurité et stabilité : les panoramas, les fichiers TIFF et PNG, les métadonnées 360 et les tâches d’assemblage enregistrées provenant de l’extérieur de l’app sont désormais contrôlés plus strictement. Un fichier endommagé ou forgé est refusé proprement au lieu de faire planter Pano Owl ou de saturer la mémoire.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

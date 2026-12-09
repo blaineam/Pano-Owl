@@ -52,7 +52,7 @@ panorama,360,cucitura,equirettangolare,foto sferica,hdr,gigapixel,proraw,paesagg
 Ricostruita su Metal: acquisizione guidata in AR a 48 MP o ProRAW, cucitura HDR a livelli, output gigapixel senza limiti, panoramiche a 360° reali, visore immersivo.
 
 ## whats_new
-• Novità: attiva “Salva automaticamente i fotogrammi in Foto” nelle impostazioni di scatto per conservare ogni fotogramma non ancora unito mentre scatti, compresi ProRAW e ogni esposizione HDR. La tua scelta viene memorizzata.
+Sicurezza e stabilità: panorami, file TIFF e PNG, metadati 360 e lavori di unione salvati provenienti dall’esterno dell’app vengono ora controllati con più rigore, così un file danneggiato o manipolato viene rifiutato in modo pulito invece di far chiudere Pano Owl o riempire la memoria.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/
