@@ -27,7 +27,7 @@ final class QualityGateUITests: PanoUITestCase {
 
     func testReportListsEveryMeasuredProblemAndAllChoices() {
         _ = openWarnedResult()
-        wait(text("This panorama came out rough"))
+        wait(text(containing: "This panorama came out rough"))
         wait(text(containing: "It’s usable, but there are visible problems."))
         let rows = app.descendants(matching: .any).matching(identifier: "quality.warning")
         XCTAssertEqual(rows.count, 2, "one row per warning")

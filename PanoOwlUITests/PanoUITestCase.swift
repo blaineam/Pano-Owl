@@ -78,6 +78,12 @@ class PanoUITestCase: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@ OR title == %@", string, string, string)).firstMatch
     }
 
+    /// Anything on screen whose label, value or title contains `fragment` — for section headers, which macOS 27.2 exposes as
+    /// something other than a plain static text in the query's eyes even though the hierarchy lists them as one.
+    func anyElement(containing fragment: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", fragment, fragment, fragment)).firstMatch
+    }
+
     /// A static text containing `fragment`.
     func text(containing fragment: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", fragment, fragment, fragment)).firstMatch
