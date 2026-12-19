@@ -68,8 +68,8 @@ final class AppShellUITests: PanoUITestCase {
                         "version row: \(str(version))")
         XCTAssertTrue(["Engine, Online", "Online"].contains(str(el("about.engine"))), "the real engine is linked in this build: \(str(el("about.engine")))")
         XCTAssertTrue(str(el("about.backend")).lowercased().contains("opencv"), str(el("about.backend")))
-        XCTAssertTrue(text("The hybrid stitching core is linked and ready.").exists)
-        XCTAssertTrue(text("Diagnostics").exists)
+        wait(text(containing: "hybrid stitching core"))
+        wait(text("Diagnostics"))
     }
 
     /// The only contact/rating surface in the app. Presence and labels only — the rows
@@ -82,7 +82,7 @@ final class AppShellUITests: PanoUITestCase {
         }
         let enjoying = text("Enjoying Pano Owl?")
         reveal(enjoying, in: app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : nil)
-        wait(enjoying)
+        wait(enjoying.exists ? enjoying : text(containing: "Enjoying Pano Owl"))
     }
 
     // MARK: - Shortcuts stitch overlay

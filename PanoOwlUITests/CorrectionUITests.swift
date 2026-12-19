@@ -18,7 +18,7 @@ final class CorrectionUITests: PanoUITestCase {
     }
 
     private func sliderValue(_ name: String) -> String {
-        (wait(el("adjust.slider.\(name)")).value as? String) ?? ""
+        (wait(el("adjust.slider.\(name)")).valueText) ?? ""
     }
 
     /// A flat panorama gets the flat tools only, and each mode shows its own controls.
@@ -57,7 +57,7 @@ final class CorrectionUITests: PanoUITestCase {
         el("adjust.slider.Horizon").adjust(toNormalizedSliderPosition: 0.3)
         el("adjust.slider.Level").adjust(toNormalizedSliderPosition: 0.6)
         button("adjust.reset").hit()
-        wait(el("adjust.slider.Spin"), matches: "value == '\(before)'")
+        waitValue(el("adjust.slider.Spin"), before)
     }
 
     /// Straighten, bend and drag a corner, then Cancel: nothing is applied — the workbench
@@ -114,12 +114,12 @@ final class CorrectionUITests: PanoUITestCase {
         XCTAssertNotEqual(handSet, zero)
 
         button("adjust.autoInscribe").hit()
-        wait(left, matches: "value != '\(handSet)'")
+        waitValue(left, equal: false, handSet)
 
         el("adjust.slider.Top").adjust(toNormalizedSliderPosition: 0.5)
         button("adjust.reset").hit()
-        wait(left, matches: "value == '\(zero)'")
-        wait(el("adjust.slider.Top"), matches: "value == '\(zero)'")
+        waitValue(left, zero)
+        waitValue(el("adjust.slider.Top"), zero)
 
         button("adjust.done").hit()
         wait(screen("Panorama"), stitchTimeout)

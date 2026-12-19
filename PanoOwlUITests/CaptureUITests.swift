@@ -90,7 +90,7 @@ final class CaptureUITests: PanoUITestCase {
 
         // Portrait rig: the long side of the sensor goes vertical.
         let landscape = el("captureSettings.landscape")
-        XCTAssertEqual(landscape.value as? String, "1")
+        XCTAssertEqual(landscape.valueText, "1")
         landscape.switches.firstMatch.hit()
         wait(coverage, text: "==", "Each shot covers ≈ 37° × 53°. Checked off: 0 cells.")
 
@@ -116,13 +116,13 @@ final class CaptureUITests: PanoUITestCase {
         openCapture(["capture-controls"])
         openSettings()
         let auto = wait(el("captureSettings.autoCapture"))
-        XCTAssertEqual(auto.value as? String, "1")
+        XCTAssertEqual(auto.valueText, "1")
         auto.switches.firstMatch.hit()
-        wait(auto, matches: "value == '0'")
+        wait(auto, matches: "value == '0' OR value == 0")
         let lock = el("captureSettings.lockFocus")
-        XCTAssertEqual(lock.value as? String, "1")
+        XCTAssertEqual(lock.valueText, "1")
         lock.switches.firstMatch.hit()
-        wait(lock, matches: "value == '0'")
+        wait(lock, matches: "value == '0' OR value == 0")
 
         let raw = el("captureSettings.raw")
         XCTAssertFalse(el("captureSettings.rawNote").exists)
@@ -142,16 +142,16 @@ final class CaptureUITests: PanoUITestCase {
         openSettings()
         let toggle = el("captureSettings.autoSave")
         reveal(toggle, in: app.collectionViews.firstMatch)
-        wait(toggle, matches: "value == '0'")
+        wait(toggle, matches: "value == '0' OR value == 0")
         toggle.switches.firstMatch.hit()
-        wait(toggle, matches: "value == '1'")
+        wait(toggle, matches: "value == '1' OR value == 1")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "auto-save-toggle"; shot.lifetime = .keepAlways
         add(shot)
         button("captureSettings.done").hit()
         openSettings()
         reveal(toggle, in: app.collectionViews.firstMatch)
-        wait(toggle, matches: "value == '1'")
+        wait(toggle, matches: "value == '1' OR value == 1")
     }
 
     /// Two captured frames: the counter, the settings sheet's "Captured frames" export, and
@@ -175,7 +175,7 @@ final class CaptureUITests: PanoUITestCase {
         XCTAssertNotNil(str(size).range(of: #"^\d+ × \d+ px · \d+\.\d MP$"#, options: .regularExpression), str(size))
         // A guided capture goes in as spherical with deghosting on.
         XCTAssertEqual(selectedSegment("stitch.result.projection"), "Spherical")
-        XCTAssertEqual(el("stitch.result.deghost").value as? String, "1")
+        XCTAssertEqual(el("stitch.result.deghost").valueText, "1")
     }
 
     /// A saved live session offers to resume; Start Fresh discards it.

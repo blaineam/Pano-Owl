@@ -75,18 +75,18 @@ class PanoUITestCase: XCTestCase {
     func button(_ id: String) -> XCUIElement { app.buttons.matching(identifier: id).firstMatch }
     /// A static text showing exactly `string` (iOS exposes it as the label, macOS as the value).
     func text(_ string: String) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", string, string)).firstMatch
+        app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@ OR title == %@", string, string, string)).firstMatch
     }
 
     /// A static text containing `fragment`.
     func text(containing fragment: String) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", fragment, fragment)).firstMatch
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", fragment, fragment, fragment)).firstMatch
     }
 
     /// The text an element shows: its label, or — for macOS static texts — its value.
     func str(_ e: XCUIElement) -> String {
         if !e.label.isEmpty { return e.label }
-        return (e.value as? String) ?? ""
+        return (e.valueText) ?? ""
     }
 
     /// The 360 viewer's sphere. macOS doesn't expose the SceneKit view to accessibility, so
@@ -265,5 +265,28 @@ extension XCUIElement {
         #else
         tap()
         #endif
+    }
+}
+
+extension XCUIElement {
+    /// The element's value as text. A switch or slider reports its value as a string on some macOS releases and as a number on
+    /// others (the QA guest's 27.2 gives `1`, not `"1"`), so `value as? String` alone reads nil there.
+    var valueText: String? {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber { return number.stringValue }
+        return nil
+    }
+}
+
+extension PanoUITestCase {
+    /// Wait until the element's value, read as text (see `valueText`), equals — or with `equal: false`, differs from — `expected`.
+    func waitValue(_ e: XCUIElement, equal: Bool = true, _ expected: String, _ timeout: TimeInterval? = nil,
+                   file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(timeout ?? uiTimeout)
+        while Date() < deadline {
+            if e.exists, (e.valueText == expected) == equal { return }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTFail("\(e) value stayed '\(e.valueText ?? "nil")', expected \(equal ? "==" : "!=") '\(expected)'", file: file, line: line)
     }
 }
