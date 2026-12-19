@@ -5,8 +5,8 @@ final class CorrectionUITests: PanoUITestCase {
 
     private func openEditor(_ tile: String) {
         launch()
-        wait(button("library.tile.\(tile)")).tap()
-        wait(button("workbench.edit")).tap()
+        wait(button("library.tile.\(tile)")).hit()
+        wait(button("workbench.edit")).hit()
         wait(screen("Adjust"))
         wait(el("adjust.preview"))
     }
@@ -56,7 +56,7 @@ final class CorrectionUITests: PanoUITestCase {
         XCTAssertNotEqual(sliderValue("Spin"), before, "dragging Spin moves the slider")
         el("adjust.slider.Horizon").adjust(toNormalizedSliderPosition: 0.3)
         el("adjust.slider.Level").adjust(toNormalizedSliderPosition: 0.6)
-        button("adjust.reset").tap()
+        button("adjust.reset").hit()
         wait(el("adjust.slider.Spin"), matches: "value == '\(before)'")
     }
 
@@ -64,20 +64,20 @@ final class CorrectionUITests: PanoUITestCase {
     /// keeps its unsaved state and its 360 button (a rotated 2:1 image would lose it).
     func testEditsThenCancelLeaveTheImageAlone() {
         openEditor("uitest-equirect")
-        button("adjust.rotateRight").tap()
-        button("adjust.rotate180").tap()
-        button("adjust.rotateLeft").tap()
+        button("adjust.rotateRight").hit()
+        button("adjust.rotate180").hit()
+        button("adjust.rotateLeft").hit()
         tapSegment("Straighten", in: "adjust.mode")
         el("adjust.slider.Angle").adjust(toNormalizedSliderPosition: 0.7)
         tapSegment("Distort", in: "adjust.mode")
         el("adjust.slider.Amplitude").adjust(toNormalizedSliderPosition: 0.2)
-        button("adjust.reset").tap()
+        button("adjust.reset").hit()
         tapSegment("Perspective", in: "adjust.mode")
         let corner = wait(el("adjust.corner.0"))
         drag(corner, to: el("adjust.preview"))
-        button("adjust.reset").tap()
+        button("adjust.reset").hit()
 
-        button("adjust.cancel").tap()
+        button("adjust.cancel").hit()
         wait(screen("Panorama"))
         XCTAssertTrue(wait(button("workbench.360")).exists)
         XCTAssertEqual(str(button("workbench.savePhotos")), "Save to Photos")
@@ -87,15 +87,15 @@ final class CorrectionUITests: PanoUITestCase {
     /// no longer offers it as a 360 — and a previously saved image is unsaved again.
     func testDoneAppliesTheEditAndResetsSaved() {
         launch()
-        wait(button("library.tile.uitest-equirect")).tap()
+        wait(button("library.tile.uitest-equirect")).hit()
         let save = wait(button("workbench.savePhotos"))
-        save.tap()
+        save.hit()
         wait(save, text: "==", "Saved")
 
-        button("workbench.edit").tap()
+        button("workbench.edit").hit()
         wait(screen("Adjust"))
-        button("adjust.rotateRight").tap()
-        button("adjust.done").tap()
+        button("adjust.rotateRight").hit()
+        button("adjust.done").hit()
         wait(screen("Panorama"), stitchTimeout)
         waitGone(button("workbench.360"))
         wait(save, text: "==", "Save to Photos")
@@ -113,15 +113,15 @@ final class CorrectionUITests: PanoUITestCase {
         let handSet = sliderValue("Left")
         XCTAssertNotEqual(handSet, zero)
 
-        button("adjust.autoInscribe").tap()
+        button("adjust.autoInscribe").hit()
         wait(left, matches: "value != '\(handSet)'")
 
         el("adjust.slider.Top").adjust(toNormalizedSliderPosition: 0.5)
-        button("adjust.reset").tap()
+        button("adjust.reset").hit()
         wait(left, matches: "value == '\(zero)'")
         wait(el("adjust.slider.Top"), matches: "value == '\(zero)'")
 
-        button("adjust.done").tap()
+        button("adjust.done").hit()
         wait(screen("Panorama"), stitchTimeout)
     }
 }

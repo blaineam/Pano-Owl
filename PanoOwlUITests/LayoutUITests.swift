@@ -14,19 +14,19 @@ final class LayoutUITests: PanoUITestCase {
         launch(["result"])
         XCUIDevice.shared.orientation = .landscapeLeft
 
-        wait(button("library.tile.uitest-wide")).tap()
+        wait(button("library.tile.uitest-wide")).hit()
         let save = wait(button("workbench.savePhotos"))
         XCTAssertTrue(save.isHittable, "Save to Photos is off screen in landscape")
         XCTAssertTrue(button("workbench.edit").isHittable)
-        save.tap()
+        save.hit()
         wait(save, text: "==", "Saved")
-        button("workbench.done").tap()
+        button("workbench.done").hit()
 
         tab("Stitch")
         let resultSave = wait(button("stitch.savePhotos"))
         XCTAssertTrue(resultSave.isHittable, "the result's Save is off screen in landscape")
         XCTAssertTrue(button("stitch.adjust").isHittable)
-        resultSave.tap()
+        resultSave.hit()
         wait(resultSave, text: "==", "Saved ✓")
 
         XCUIDevice.shared.orientation = .portrait

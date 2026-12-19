@@ -17,7 +17,7 @@ final class LibraryUITests: PanoUITestCase {
         XCTAssertFalse(el("library.grid").exists)
 
         // Asking again while still denied keeps the honest empty state (no crash, no grid).
-        allow.tap()
+        allow.hit()
         wait(text(deniedCopy))
         XCTAssertFalse(el("library.grid").exists)
     }
@@ -34,11 +34,11 @@ final class LibraryUITests: PanoUITestCase {
     /// first image opens in the workbench.
     func testEmptyStateOpenFromFilesOpensWorkbench() {
         launch(["photos-empty"])
-        wait(button("library.emptyOpenFiles")).tap()
+        wait(button("library.emptyOpenFiles")).hit()
         wait(screen("Panorama"))
         wait(button("workbench.edit"))
         XCTAssertFalse(button("workbench.360").exists, "a 3:1 flat panorama is not offered as a 360")
-        button("workbench.done").tap()
+        button("workbench.done").hit()
         wait(text(emptyCopy))
     }
 
@@ -53,20 +53,20 @@ final class LibraryUITests: PanoUITestCase {
     /// A 2:1 panorama opens with a 360 button; the sphere viewer opens and closes back to it.
     func testEquirectTileOpensWorkbenchWith360() {
         launch()
-        wait(button("library.tile.uitest-equirect")).tap()
+        wait(button("library.tile.uitest-equirect")).hit()
         wait(screen("Panorama"))
         wait(el("workbench.image"))
         let open360 = wait(button("workbench.360"))
         XCTAssertTrue(wait(el("workbench.saveFiles")).exists, "Save to Files is offered once the export is encoded")
 
-        open360.tap()
+        open360.hit()
         let scene = wait(viewer360())
         drag(scene, dx: 150, dy: 0)
-        button("viewer360.close").tap()
+        button("viewer360.close").hit()
         waitGone(scene)
         wait(button("workbench.360"))
 
-        button("workbench.done").tap()
+        button("workbench.done").hit()
         wait(el("library.grid"))
     }
 
@@ -74,12 +74,12 @@ final class LibraryUITests: PanoUITestCase {
     /// rather than writing to the simulator's library).
     func testWideTileSaveToPhotosShowsSaved() {
         launch()
-        wait(button("library.tile.uitest-wide")).tap()
+        wait(button("library.tile.uitest-wide")).hit()
         let save = wait(button("workbench.savePhotos"))
         XCTAssertFalse(button("workbench.360").exists)
         XCTAssertEqual(str(save), "Save to Photos")
         XCTAssertTrue(save.isEnabled)
-        save.tap()
+        save.hit()
         wait(save, text: "==", "Saved")
         waitEnabled(save, false)
     }
@@ -88,7 +88,7 @@ final class LibraryUITests: PanoUITestCase {
     /// back out, pinch and pan move around — and none of it leaves the workbench.
     func testToolbarOpenFromFilesThenZoomAndPan() {
         launch()
-        wait(button("library.openFiles")).tap()
+        wait(button("library.openFiles")).hit()
         wait(screen("Panorama"))
         wait(button("workbench.edit"))
         XCTAssertFalse(button("workbench.360").exists)

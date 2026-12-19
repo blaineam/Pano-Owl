@@ -53,7 +53,7 @@ final class AppShellUITests: PanoUITestCase {
         #if os(iOS)
         XCTAssertTrue(el("viewer360.gyro").exists, "the gyro toggle is offered on iPhone/iPad")
         #endif
-        button("viewer360.close").tap()
+        button("viewer360.close").hit()
         waitGone(scene)
         wait(el("library.demoGrid"))
     }
@@ -64,9 +64,9 @@ final class AppShellUITests: PanoUITestCase {
         launch()
         tab("About")
         let version = wait(el("about.version"))
-        XCTAssertNotNil(str(version).range(of: #"^Version, \d+\.\d+(\.\d+)? \(\d+\)$"#, options: .regularExpression),
+        XCTAssertNotNil(str(version).range(of: #"^(Version, )?\d+\.\d+(\.\d+)? \(\d+\)$"#, options: .regularExpression),
                         "version row: \(str(version))")
-        XCTAssertEqual(str(el("about.engine")), "Engine, Online", "the real engine is linked in this build")
+        XCTAssertTrue(["Engine, Online", "Online"].contains(str(el("about.engine"))), "the real engine is linked in this build: \(str(el("about.engine")))")
         XCTAssertTrue(str(el("about.backend")).lowercased().contains("opencv"), str(el("about.backend")))
         XCTAssertTrue(text("The hybrid stitching core is linked and ready.").exists)
         XCTAssertTrue(text("Diagnostics").exists)
@@ -95,14 +95,14 @@ final class AppShellUITests: PanoUITestCase {
         XCTAssertTrue(str(message).hasPrefix("Stitching 6 photos from Shortcuts"), str(message))
         XCTAssertEqual(str(el("progress.stage")), "Blending")
 
-        button("intent.hide").tap()
+        button("intent.hide").hit()
         waitGone(message)
         let chip = wait(button("intent.chip"))
         XCTAssertEqual(str(chip), "Stitching 42%")
         // The app underneath is usable while the stitch carries on.
         wait(el("library.grid"))
 
-        chip.tap()
+        chip.hit()
         wait(el("intent.message"))
         waitGone(chip)
     }
@@ -115,7 +115,7 @@ final class AppShellUITests: PanoUITestCase {
         let alert = wait(app.alerts["Finish your panorama?"])
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'A Shortcuts stitch of 2 photos was interrupted'")).firstMatch.exists)
         XCTAssertTrue(alert.buttons["Resume"].exists)
-        alert.buttons["Discard"].tap()
+        alert.buttons["Discard"].hit()
         waitGone(alert)
 
         // Background → foreground re-scans for paused jobs: a discarded one stays gone.

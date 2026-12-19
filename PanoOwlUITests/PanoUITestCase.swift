@@ -51,11 +51,19 @@ class PanoUITestCase: XCTestCase {
         let window = app.windows.firstMatch
         guard window.waitForExistence(timeout: uiTimeout) else { return }
         let before = window.frame
-        // The resize zone straddles the frame edge; grab just outside the bottom-right corner.
-        let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: 2, dy: 2))
-        corner.click(forDuration: 0.2, thenDragTo: corner.withOffset(CGVector(dx: 500, dy: 450)))
-        if window.frame.width <= before.width, window.buttons["_XCUI:ZoomWindow"].exists {
-            window.buttons["_XCUI:ZoomWindow"].click()
+        // A corner drag on the QA guest left the window unresponsive to the next click (the app took 5 s to idle and the
+        // toolbar tab never switched), so the window is zoomed with its own button instead of being dragged out.
+        if window.buttons["_XCUI:ZoomWindow"].exists { window.buttons["_XCUI:ZoomWindow"].click() }
+        _ = before
+        // The resize or zoom animates: a click that lands while the window is still moving is lost (the QA guest's
+        // About tab click never changed the selection). Wait until the frame has stopped changing.
+        var last = window.frame
+        var stable = 0
+        for _ in 0..<40 where stable < 3 {
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = window.frame
+            stable = (now == last) ? stable + 1 : 0
+            last = now
         }
     }
     #endif
@@ -167,7 +175,7 @@ class PanoUITestCase: XCTestCase {
         for q in candidates where q.firstMatch.waitForExistence(timeout: 2) {
             // iPadOS's top tab bar exposes each tab more than once; tap the one that's on screen.
             let hittable = q.allElementsBoundByIndex.first { $0.isHittable }
-            (hittable ?? q.firstMatch).tap()
+            (hittable ?? q.firstMatch).hit()
             return
         }
         XCTFail("no tab named \(title)\n\(app.debugDescription)", file: file, line: line)
@@ -198,9 +206,9 @@ class PanoUITestCase: XCTestCase {
     func tapSegment(_ title: String, in pickerID: String, file: StaticString = #filePath, line: UInt = #line) {
         let picker = wait(el(pickerID), file: file, line: line)
         let b = picker.buttons[title]
-        if b.exists { b.tap(); return }
+        if b.exists { b.hit(); return }
         let r = picker.radioButtons[title]
-        if r.exists { r.tap(); return }
+        if r.exists { r.hit(); return }
         XCTFail("no segment \(title) in \(pickerID)\n\(picker.debugDescription)", file: file, line: line)
     }
 
@@ -243,6 +251,19 @@ class PanoUITestCase: XCTestCase {
         e.click(forDuration: 0.1, thenDragTo: target)
         #else
         e.press(forDuration: 0.1, thenDragTo: target)
+        #endif
+    }
+}
+
+
+extension XCUIElement {
+    /// A tap on iOS; on the Mac a click at the element's centre. `XCUIElement.tap()` on a macOS control took about 5 s to
+    /// synthesize on the QA guest (macOS 27.2) and often changed nothing; a click at the centre goes straight to the event.
+    func hit() {
+        #if os(macOS)
+        coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        #else
+        tap()
         #endif
     }
 }

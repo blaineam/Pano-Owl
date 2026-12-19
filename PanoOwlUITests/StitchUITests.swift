@@ -25,7 +25,7 @@ final class StitchUITests: PanoUITestCase {
     private func stitchFromFiles() {
         let files = wait(button("stitch.fromFiles"))
         reveal(files)
-        files.tap()
+        files.hit()
     }
 
     // MARK: - Setup
@@ -48,7 +48,7 @@ final class StitchUITests: PanoUITestCase {
         XCTAssertEqual(autoCrop.value as? String, "1")
         XCTAssertEqual(deghost.value as? String, "0")
         XCTAssertEqual(multi.value as? String, "0")
-        deghost.switches.firstMatch.exists ? deghost.switches.firstMatch.tap() : deghost.tap()
+        deghost.switches.firstMatch.exists ? deghost.switches.firstMatch.hit() : deghost.hit()
         wait(deghost, matches: "value == '1'")
 
         // Nothing picked yet → both actions wait for at least two photos.
@@ -74,11 +74,11 @@ final class StitchUITests: PanoUITestCase {
 
         let save = button("stitch.savePhotos")
         XCTAssertEqual(str(save), "Save to Photos")
-        save.tap()
+        save.hit()
         wait(save, text: "==", "Saved ✓")
         XCTAssertTrue(save.isEnabled, "re-saveable")
 
-        button("stitch.new").tap()
+        button("stitch.new").hit()
         wait(button("stitch.fromFiles"))
         XCTAssertFalse(el("stitch.result.size").exists)
         XCTAssertFalse(button("stitch.new").exists)
@@ -102,7 +102,7 @@ final class StitchUITests: PanoUITestCase {
 
         let deghost = el("stitch.result.deghost")
         XCTAssertEqual(deghost.value as? String, "0")
-        deghost.switches.firstMatch.exists ? deghost.switches.firstMatch.tap() : deghost.tap()
+        deghost.switches.firstMatch.exists ? deghost.switches.firstMatch.hit() : deghost.hit()
         wait(el("stitch.result.deghost"), matches: "value == '1'", stitchTimeout)
         waitForResult()
     }
@@ -114,16 +114,16 @@ final class StitchUITests: PanoUITestCase {
         let size = waitForResult()
         let original = str(size)
 
-        button("stitch.adjust").tap()
+        button("stitch.adjust").hit()
         wait(screen("Adjust"))
         // A finished stitch is spherical → the editor opens on Reorient.
         XCTAssertEqual(selectedSegment("adjust.mode"), "Reorient")
-        button("adjust.rotateRight").tap()
-        button("adjust.done").tap()
+        button("adjust.rotateRight").hit()
+        button("adjust.done").hit()
 
         let revert = wait(button("stitch.revert"), stitchTimeout)
         wait(size, text: "!=", "\(original)")   // a quarter turn swaps width and height
-        revert.tap()
+        revert.hit()
         waitGone(revert)
         wait(size, text: "==", "\(original)")
     }
@@ -135,7 +135,7 @@ final class StitchUITests: PanoUITestCase {
         stitchFromFiles()
         wait(text("Couldn't Stitch"), stitchTimeout)
         XCTAssertEqual(str(el("stitch.failed.message")), "Select at least two overlapping images (or one video).")
-        button("stitch.tryAgain").tap()
+        button("stitch.tryAgain").hit()
         wait(button("stitch.fromFiles"))
     }
 
@@ -147,15 +147,15 @@ final class StitchUITests: PanoUITestCase {
         XCTAssertEqual(str(el("progress.stage")), "Ui Test Hold")
         wait(text("A large panorama can take a few minutes — take a break,\nPano Owl’s doing the heavy lifting."))
 
-        button("stitch.abort").tap()
+        button("stitch.abort").hit()
         wait(text("Stitch Cancelled"))
         wait(text("The stitch was aborted. Retry with the same frames, or start over."))
 
-        button("stitch.retry").tap()
-        wait(button("stitch.abort")).tap()
+        button("stitch.retry").hit()
+        wait(button("stitch.abort")).hit()
         wait(text("Stitch Cancelled"))
 
-        button("stitch.startOver").tap()
+        button("stitch.startOver").hit()
         wait(button("stitch.fromFiles"))
         XCTAssertFalse(text("Stitch Cancelled").exists)
     }
@@ -168,13 +168,13 @@ final class StitchUITests: PanoUITestCase {
         XCTAssertEqual(str(el("stitch.resume.count")), "2 captured frames from an interrupted session were saved.")
         let go = button("stitch.resume.go")
         XCTAssertEqual(str(go), "Stitch 2 Frames")
-        go.tap()
+        go.hit()
         waitForResult()
     }
 
     func testResumeCardDiscard() {
         openStitch(["resume"])
-        wait(button("stitch.resume.discard")).tap()
+        wait(button("stitch.resume.discard")).hit()
         waitGone(text("Resume last capture"))
         // The frames are gone from disk: the card stays away when the tab reappears.
         tab("About")
@@ -194,10 +194,10 @@ final class StitchUITests: PanoUITestCase {
         XCTAssertTrue(str(el("stitch.unknownQuality")).hasPrefix("Pano Owl couldn’t measure this one’s quality"))
         XCTAssertTrue(button("stitch.saveFiles").exists)
 
-        button("stitch.view360").tap()
+        button("stitch.view360").hit()
         let scene = wait(viewer360())
         drag(scene, dx: -150, dy: 0)
-        button("viewer360.close").tap()
+        button("viewer360.close").hit()
         waitGone(scene)
         wait(el("stitch.result.size"))
     }
@@ -209,7 +209,7 @@ final class StitchUITests: PanoUITestCase {
         wait(el("stitch.result.size"))
         tapSegment("Cylindrical", in: "stitch.result.projection")
         wait(el("progress.stage"))
-        button("stitch.abort").tap()
+        button("stitch.abort").hit()
         wait(el("stitch.result.size"))
         XCTAssertEqual(str(el("stitch.result.size")), "1024 × 512 px · 0.5 MP")
         XCTAssertEqual(selectedSegment("stitch.result.projection"), "Spherical")

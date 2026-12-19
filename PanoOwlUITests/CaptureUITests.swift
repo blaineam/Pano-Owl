@@ -13,7 +13,7 @@ final class CaptureUITests: PanoUITestCase {
     }
 
     private func openSettings() {
-        button("capture.settings").tap()
+        button("capture.settings").hit()
         wait(app.navigationBars["Capture Settings"])
     }
 
@@ -36,9 +36,9 @@ final class CaptureUITests: PanoUITestCase {
         XCTAssertFalse(button("capture.handoff").isEnabled, "nothing to stitch yet")
 
         // No tracking → the first tap can't anchor a capture, and Reset keeps the idle state.
-        shutter.tap()
+        shutter.hit()
         XCTAssertEqual(str(shutter), "Start capture")
-        button("capture.reset").tap()
+        button("capture.reset").hit()
         wait(status, text: "==", "Move the phone slowly to start tracking")
     }
 
@@ -59,7 +59,7 @@ final class CaptureUITests: PanoUITestCase {
         wait(el("captureSettings.focal"))
         XCTAssertFalse(el("captureSettings.autoCapture").exists, "the phone takes no photos in Rig Guide")
 
-        button("captureSettings.done").tap()
+        button("captureSettings.done").hit()
         waitGone(app.navigationBars["Capture Settings"])
         wait(el("capture.status"), text: "==", "Pan slowly to start tracking, then anchor your start point")
         XCTAssertFalse(button("capture.handoff").isEnabled, "Rig Guide never hands phone frames to Stitch")
@@ -84,21 +84,21 @@ final class CaptureUITests: PanoUITestCase {
         XCTAssertEqual(str(coverage), "Each shot covers ≈ 54° × 38°. Checked off: 0 cells.")
 
         reveal(focal, in: app.collectionViews.firstMatch)
-        button("captureSettings.focal-Increment").tap()
+        button("captureSettings.focal-Increment").hit()
         wait(focal, text: "CONTAINS", "Focal length: 36 mm")
         XCTAssertEqual(str(coverage), "Each shot covers ≈ 53° × 37°. Checked off: 0 cells.")
 
         // Portrait rig: the long side of the sensor goes vertical.
         let landscape = el("captureSettings.landscape")
         XCTAssertEqual(landscape.value as? String, "1")
-        landscape.switches.firstMatch.tap()
+        landscape.switches.firstMatch.hit()
         wait(coverage, text: "==", "Each shot covers ≈ 37° × 53°. Checked off: 0 cells.")
 
         // Custom sensor: width/height fields appear.
         let sensor = el("captureSettings.sensor")
         reveal(sensor, in: app.collectionViews.firstMatch)
-        sensor.tap()
-        wait(app.buttons["Custom"]).tap()
+        sensor.hit()
+        wait(app.buttons["Custom"]).hit()
         wait(el("captureSettings.Sensor width"))
         wait(el("captureSettings.Sensor height"))
 
@@ -117,22 +117,22 @@ final class CaptureUITests: PanoUITestCase {
         openSettings()
         let auto = wait(el("captureSettings.autoCapture"))
         XCTAssertEqual(auto.value as? String, "1")
-        auto.switches.firstMatch.tap()
+        auto.switches.firstMatch.hit()
         wait(auto, matches: "value == '0'")
         let lock = el("captureSettings.lockFocus")
         XCTAssertEqual(lock.value as? String, "1")
-        lock.switches.firstMatch.tap()
+        lock.switches.firstMatch.hit()
         wait(lock, matches: "value == '0'")
 
         let raw = el("captureSettings.raw")
         XCTAssertFalse(el("captureSettings.rawNote").exists)
-        raw.switches.firstMatch.tap()
+        raw.switches.firstMatch.hit()
         wait(el("captureSettings.rawNote"))
         XCTAssertTrue(str(el("captureSettings.rawNote")).hasPrefix("True sensor data — ≈75 MB per 48 MP frame"))
 
         let hdr = el("captureSettings.hdr")
-        hdr.tap()
-        wait(app.buttons["3-stop"]).tap()
+        hdr.hit()
+        wait(app.buttons["3-stop"]).hit()
         wait(hdr, matches: "label CONTAINS '3-stop' OR value CONTAINS '3-stop'")
     }
 
@@ -143,12 +143,12 @@ final class CaptureUITests: PanoUITestCase {
         let toggle = el("captureSettings.autoSave")
         reveal(toggle, in: app.collectionViews.firstMatch)
         wait(toggle, matches: "value == '0'")
-        toggle.switches.firstMatch.tap()
+        toggle.switches.firstMatch.hit()
         wait(toggle, matches: "value == '1'")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "auto-save-toggle"; shot.lifetime = .keepAlways
         add(shot)
-        button("captureSettings.done").tap()
+        button("captureSettings.done").hit()
         openSettings()
         reveal(toggle, in: app.collectionViews.firstMatch)
         wait(toggle, matches: "value == '1'")
@@ -164,12 +164,12 @@ final class CaptureUITests: PanoUITestCase {
         reveal(save, in: app.collectionViews.firstMatch)
         wait(save)
         wait(text("Captured frames (2)"))
-        button("captureSettings.done").tap()
+        button("captureSettings.done").hit()
 
         let handoff = button("capture.handoff")
         XCTAssertTrue(handoff.isEnabled)
         XCTAssertEqual(str(handoff), "2")
-        handoff.tap()
+        handoff.hit()
         wait(app.navigationBars["Stitch"])
         let size = wait(el("stitch.result.size"), stitchTimeout)
         XCTAssertNotNil(str(size).range(of: #"^\d+ × \d+ px · \d+\.\d MP$"#, options: .regularExpression), str(size))
@@ -185,7 +185,7 @@ final class CaptureUITests: PanoUITestCase {
         XCTAssertEqual(str(el("capture.resume.message")),
                        "2 frames saved. Stand roughly where you were and tap Resume so it lines up.")
         XCTAssertTrue(button("capture.resume.go").exists)
-        button("capture.resume.fresh").tap()
+        button("capture.resume.fresh").hit()
         waitGone(text("Resume last capture?"))
         XCTAssertEqual(str(el("capture.count")), "0")
 

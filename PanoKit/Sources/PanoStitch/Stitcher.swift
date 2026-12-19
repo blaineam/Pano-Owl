@@ -58,12 +58,18 @@ public struct Stitcher: Sendable {
         return kr == KERN_SUCCESS ? Int(info.phys_footprint) : 0
     }
 
-    /// Crash-surviving stage trace: appended to Documents/stitch-diag.log so the last line
+    /// Crash-surviving stage trace: appended to stitch-diag.log (see `diagURL`) so the last line
     /// reveals the stage reached before an OOM kill (pulled off-device after the fact — the
     /// live syslog drops too often to rely on). Also mirrored to os_log.
+    /// On iOS the app's own Documents (pulled off the device); on the Mac (and so for unit tests and `swift test`, which run
+    /// unsandboxed) the temporary directory, because there `.documentDirectory` is the person's real ~/Documents.
     static var diagURL: URL? {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+        #if os(iOS)
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
             .appendingPathComponent("stitch-diag.log")
+        #else
+        return FileManager.default.temporaryDirectory.appendingPathComponent("stitch-diag.log")
+        #endif
     }
     static func diag(_ msg: String, reset: Bool = false) {
         log.notice("\(msg, privacy: .public)")

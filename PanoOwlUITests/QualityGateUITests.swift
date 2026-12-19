@@ -48,18 +48,18 @@ final class QualityGateUITests: PanoUITestCase {
         let banner = wait(el("stitch.qualityBanner"))
         XCTAssertTrue(str(banner).hasPrefix("This panorama came out rough."), str(banner))
 
-        button("stitch.savePhotos").tap()
+        button("stitch.savePhotos").hit()
         wait(report)
         dismissReportBySwipe()
         XCTAssertEqual(str(button("stitch.savePhotos")), "Save to Photos", "nothing was written")
 
         XCTAssertFalse(button("stitch.saveFiles").exists, "no live share link while gated")
-        button("stitch.saveFiles.gated").tap()
+        button("stitch.saveFiles.gated").hit()
         wait(report)
         dismissReportBySwipe()
 
         // The banner reopens it too.
-        banner.tap()
+        banner.hit()
         wait(report)
     }
 
@@ -67,11 +67,11 @@ final class QualityGateUITests: PanoUITestCase {
     /// real share link. The banner stays, so the warning is still on record.
     func testKeepAnywayThenSaveSucceeds() {
         _ = openWarnedResult()
-        button("quality.keep").tap()
+        button("quality.keep").hit()
         waitGone(report)
         wait(el("stitch.qualityBanner"))
         let save = button("stitch.savePhotos")
-        save.tap()
+        save.hit()
         wait(save, text: "==", "Saved ✓")
         XCTAssertFalse(report.exists)
         XCTAssertTrue(button("stitch.saveFiles").exists)
@@ -81,7 +81,7 @@ final class QualityGateUITests: PanoUITestCase {
     /// Re-stitching from only the placed frames runs the engine again on those two.
     func testRestitchWithoutTheMissingShots() {
         _ = openWarnedResult()
-        button("quality.restitch").tap()
+        button("quality.restitch").hit()
         waitGone(report)
         let size = wait(el("stitch.result.size"), stitchTimeout)
         wait(size, text: "!=", "1024 × 512 px · 0.5 MP", stitchTimeout)
@@ -91,7 +91,7 @@ final class QualityGateUITests: PanoUITestCase {
 
     func testRetakeLeavesTheResult() {
         _ = openWarnedResult()
-        button("quality.retake").tap()
+        button("quality.retake").hit()
         waitGone(report)
         #if os(iOS)
         // "Shoot It Again" swings the app back to the camera.
