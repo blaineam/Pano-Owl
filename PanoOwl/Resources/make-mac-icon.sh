@@ -2,6 +2,9 @@
 #
 # Regenerate PanoOwl/Resources/AppIcon.icns from the single 1024 source icon.
 #
+# The icon the Mac, iPhone and iPad draw is PanoOwl.icon (Icon Composer). This .icns stays only as the
+# full-size fallback that App Store validation asks for.
+#
 # WHY THIS IS A SCRIPT AND NOT AN ASSET CATALOG. Xcode 26's actool emits a
 # deliberately minimal legacy .icns for macOS — measured on this project, only
 # 16, 16@2x, 128 and 128@2x, because the icon the OS actually draws now comes
@@ -26,7 +29,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SRC="${HERE}/Assets.xcassets/AppIcon.appiconset/icon_1024.png"
+SRC="${HERE}/icon/icon_1024.png"
 OUT="${HERE}/AppIcon.icns"
 WORK="$(mktemp -d)/AppIcon.iconset"
 trap 'rm -rf "$(dirname "${WORK}")"' EXIT

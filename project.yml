@@ -121,6 +121,7 @@ targets:
     sources:
       - path: PanoOwl/Sources
       - path: PanoOwl/Resources/Assets.xcassets
+      - path: PanoOwl/Resources/PanoOwl.icon
       - path: PanoOwl/Resources/Localizable.xcstrings
       - path: PanoOwl/Resources/InfoPlist.xcstrings
       - path: PanoOwl/Resources/AppShortcuts.xcstrings
@@ -139,7 +140,7 @@ targets:
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         MARKETING_VERSION: "2.6.1"
         CURRENT_PROJECT_VERSION: "148"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_APPICON_NAME: PanoOwl
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES
         CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl.entitlements
@@ -162,6 +163,7 @@ targets:
           - "UI/Capture/CaptureConfig.swift"
           - "UI/Capture/DemoCaptureView.swift"
       - path: PanoOwl/Resources/Assets.xcassets
+      - path: PanoOwl/Resources/PanoOwl.icon
       - path: PanoOwl/Resources/AppIcon.icns
       - path: PanoOwl/Resources/Localizable.xcstrings
       - path: PanoOwl/Resources/InfoPlist.xcstrings
@@ -200,7 +202,7 @@ targets:
         # Float16 path — a real piece of work, not a build setting.
         ARCHS: arm64
         EXCLUDED_ARCHS[sdk=macosx*]: x86_64
-        # NO asset-catalog app icon on macOS — the .icns is shipped directly.
+        # The icon is PanoOwl.icon, as on iPhone and iPad. A full-size .icns ships beside it as a fallback:
         # Xcode 26's actool emits a DELIBERATELY MINIMAL legacy .icns for macOS
         # (measured: only 16, 16@2x, 128, 128@2x; the real icon now lives in
         # Assets.car), and App Store validation still requires 512pt@2x inside the
@@ -212,7 +214,7 @@ targets:
         # getting the same four sizes out. So the .icns is built by iconutil from
         # icon_1024.png (see make-mac-icon.sh) and shipped as a resource, with
         # CFBundleIconFile pointing at it.
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: PanoOwl
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES
         CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl-macOS.entitlements
@@ -299,6 +301,7 @@ targets:
           - "UI/Capture/CaptureConfig.swift"
           - "UI/Capture/DemoCaptureView.swift"
       - path: PanoOwl/Resources/Assets.xcassets
+      - path: PanoOwl/Resources/PanoOwl.icon
       - path: PanoOwl/Resources/AppIcon.icns
       - path: PanoOwl/Resources/Localizable.xcstrings
       - path: PanoOwl/Resources/InfoPlist.xcstrings
@@ -321,7 +324,7 @@ targets:
         MACOSX_DEPLOYMENT_TARGET: "15.0"
         ARCHS: arm64
         EXCLUDED_ARCHS[sdk=macosx*]: x86_64
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: PanoOwl
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl-macOS.entitlements
 

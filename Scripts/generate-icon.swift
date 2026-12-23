@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
 // args: [scriptPath, sourceLogo?, outIcon?]
 let args = CommandLine.arguments
 let defaultSource = "Legacy/OwlPano/Images.xcassets/Owl Pano Logo Transparent.imageset/Owl Pano Logo Transparent.png"
-let defaultOut = "PanoOwl/Resources/Assets.xcassets/AppIcon.appiconset/icon_1024.png"
+let defaultOut = "PanoOwl/Resources/icon/icon_1024.png"
 let sourcePath = args.count > 1 ? args[1] : defaultSource
 let outPath = args.count > 2 ? args[2] : defaultOut
 
