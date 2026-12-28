@@ -147,6 +147,9 @@ public struct Stitcher: Sendable {
     /// Per-frame full-res cap (Metal 2D texture limit is 16384). High so telephoto
     /// detail survives; the panorama itself is unbounded via tiling.
     public var fullFrameCap: Int = 12000
+    /// Smallest longest-side `StitchOptions.maxOutputPixels` may decode source frames down to.
+    /// A variable so tests can exercise the reduced decode with small images.
+    var limitedSourceFloor: Int = 1200
     /// Absolute safety cap on the output canvas's longest side (px). Set very high so
     /// real multi-hundred-megapixel / gigapixel panoramas are allowed; it only trips
     /// on pathological geometry. The planar path additionally guards the canvas against
@@ -453,6 +456,8 @@ public struct Stitcher: Sendable {
 
         var sphere: PanoExporter.SphereInfo?
         var canvasW = 0, canvasH = 0
+        /// Size before `maxOutputPixels` reduced it; nil when nothing was reduced.
+        var fullSize: (w: Int, h: Int)?
         var budget = cacheBudget()
         // A CPU run usually means a backgrounded continued-processing task,
         // where the jetsam ceiling is far lower than the foreground number
@@ -506,7 +511,8 @@ public struct Stitcher: Sendable {
             let ok = layers.allSatisfy { $0.count == request.images.count }
             return ok && layers.count >= 2 ? layers.map { layer in usedIdx.map { layer[$0] } } : nil
         }
-        var projResult: (w: Int, h: Int, sphere: PanoExporter.SphereInfo?, quality: QualityPartial)?
+        var projResult: (w: Int, h: Int, sphere: PanoExporter.SphereInfo?, quality: QualityPartial,
+                         fullSize: (w: Int, h: Int)?)?
         if wantsProjection, let reg = registration, reg.hasCameraGeometry {
             do {
                 projResult = try composeProjection(ingest: ingest, compositor: &compositor,
@@ -527,6 +533,7 @@ public struct Stitcher: Sendable {
                                                    projection: request.options.projection,
                                                    rawScale: reg.warpedImageScale, deghost: request.options.deghost,
                                                    autoCrop: request.options.autoCrop,
+                                                   maxOutputPixels: request.options.maxOutputPixels,
                                                    gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
                                                    bitDepth: request.options.bitDepth, texBudget: budget,
                                                    mapBudget: min(budget, 200_000_000),   // warp maps are footprint-sized (big) — cache few
@@ -540,7 +547,7 @@ public struct Stitcher: Sendable {
         var actualProjection: PanoProjection = request.options.projection
         var qp = QualityPartial()
         if let r = projResult {
-            canvasW = r.w; canvasH = r.h; sphere = r.sphere; qp = r.quality
+            canvasW = r.w; canvasH = r.h; sphere = r.sphere; qp = r.quality; fullSize = r.fullSize
         } else {
             // The planar fallback (no camera geometry, or the projection compose
             // failed) produces a flat mosaic — report it as such so consumers (the
@@ -552,11 +559,12 @@ public struct Stitcher: Sendable {
                                       homographies: usedIdx.map { planarHomographies[$0] },
                                       fullSizes: fullSizes, fScales: fScales,
                                       deghost: request.options.deghost, autoCrop: request.options.autoCrop,
+                                      maxOutputPixels: request.options.maxOutputPixels,
                                       gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
                                       bitDepth: request.options.bitDepth, texBudget: budget, outURL: outURL,
                                       scratch: sourceScratch, report: report,
                                       regCGs: usedIdx.map { regCGs[$0] })
-            canvasW = r.w; canvasH = r.h; qp = r.quality
+            canvasW = r.w; canvasH = r.h; qp = r.quality; fullSize = r.fullSize
         }
 
         guard canvasW > 0, canvasH > 0 else { throw PanoError.needMoreImages }
@@ -607,7 +615,7 @@ public struct Stitcher: Sendable {
         report(.export, 1.0, "Done")
         return [PanoResult(outputURL: finalURL, pixelWidth: canvasW, pixelHeight: canvasH,
                            bitDepth: request.options.bitDepth, projection: actualProjection,
-                           sourceImageIndices: usedIdx, quality: quality)]
+                           sourceImageIndices: usedIdx, quality: quality, fullSize: fullSize)]
     }
 
     /// Exposure-fuse a set of brackets (same scene) into one well-exposed image.
@@ -774,14 +782,18 @@ public struct Stitcher: Sendable {
     // MARK: - Planar compose (full-res homography, streamed)
 
     private func composePlanar(ingest: ImageIngest, compositor: inout OutOfCoreCompositor,
-                               urls: [URL], homographies: [simd_float3x3], fullSizes: [(w: Int, h: Int)],
-                               fScales: [Double], deghost: Bool, autoCrop: Bool, gains: [SIMD3<Float>],
+                               urls: [URL], homographies: [simd_float3x3],
+                               fullSizes sourceSizes: [(w: Int, h: Int)],
+                               fScales sourceFScales: [Double], deghost: Bool, autoCrop: Bool,
+                               maxOutputPixels: Int? = nil, gains: [SIMD3<Float>],
                                gainMaps: [[Float]], gainGrid: Int, bitDepth: BitDepth, texBudget: Int, outURL: URL,
                                scratch: SourceScratch? = nil,
                                report: (StitchProgress.Stage, Double, String?) -> Void,
-                               regCGs: [CGImage] = []) throws -> (w: Int, h: Int, quality: QualityPartial) {
+                               regCGs: [CGImage] = [])
+        throws -> (w: Int, h: Int, quality: QualityPartial, fullSize: (w: Int, h: Int)?) {
         let exponent: Float = deghost ? 6 : 1
-        let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
+        // Decode sizes. Only an output limit changes them (see "OUTPUT LIMIT" below).
+        var fullSizes = sourceSizes, fScales = sourceFScales, sourceCap = fullFrameCap
         let fRef = fScales.first ?? 1
         var fullH: [simd_float3x3] = (0..<urls.count).map { i in
             scaleMat(Float(fRef)) * homographies[i] * scaleMat(Float(1 / fScales[i]))
@@ -798,7 +810,7 @@ public struct Stitcher: Sendable {
                                             footprints: b.rects.map { (w: $0.w, h: $0.h) },
                                             srcSizes: fullSizes, longSideCap: canvasCap)
         if s < 1.0 { fullH = fullH.map { scaleMat(Float(s)) * $0 }; b = bbox() }
-        let hInvs = fullH.map { $0.inverse }
+        var hInvs = fullH.map { $0.inverse }
 
         // AUTO-CROP — see the long note in `composeProjection`. Same treatment, and for
         // the same reason: `b.rects` are the BOUNDING BOXES of homography-warped quads,
@@ -806,13 +818,49 @@ public struct Stitcher: Sendable {
         // keystoned. The mask below inverse-maps each grid cell through `hInv` — exactly
         // the test `warp_accumulate_homography` applies per pixel — so it is the region
         // the compositor will really paint.
-        var crop = (x: 0, y: 0, w: b.w, h: b.h)
-        if autoCrop {
+        func keptRect() -> (x: Int, y: Int, w: Int, h: Int) {
+            guard autoCrop else { return (0, 0, b.w, b.h) }
+            var crop = (x: 0, y: 0, w: b.w, h: b.h)
             let mask = AutoCrop.planarMask(hInv: hInvs, sizes: fullSizes,
                                            minX: b.minX, minY: b.minY, canvasW: b.w, canvasH: b.h)
             if let r = AutoCrop.rect(from: mask, canvasW: b.w, canvasH: b.h) { crop = r }
             Self.diag("STAGE auto-crop: \(b.w)x\(b.h) → \(crop.w)x\(crop.h) at (\(crop.x),\(crop.y)) maskCoverage \(String(format: "%.4f", mask.coverage()))→\(String(format: "%.4f", mask.coverage(in: crop)))")
+            return crop
         }
+        var crop = keptRect()
+        // OUTPUT LIMIT — same as in `composeProjection`: the kept rect, not the bounding box, is
+        // what the limit is about, so scale the whole canvas and crop again.
+        var fullSize: (w: Int, h: Int)?
+        if let limit = maxOutputPixels, limit > 0, crop.w * crop.h > limit {
+            fullSize = (crop.w, crop.h)
+            func rescale(_ f: Double) {
+                fullH = fullH.map { scaleMat(Float(f)) * $0 }
+                b = bbox(); hInvs = fullH.map { $0.inverse }; crop = keptRect()
+            }
+            var total = 1.0
+            for _ in 0..<4 where crop.w * crop.h > limit {
+                let f = OutputLimit.factor(width: crop.w, height: crop.h, limit: limit)
+                total *= f
+                rescale(f)
+            }
+            let long = fullSizes.map { max($0.w, $0.h) }.max() ?? 0
+            if let cap = OutputLimit.sourceLongSide(current: long, scale: total, minimum: limitedSourceFloor) {
+                let smaller = urls.compactMap { ingest.fullWorkingSize(url: $0, cap: cap) }
+                if smaller.count == urls.count {
+                    for i in fullH.indices {
+                        // source px (new) → source px (old) → canvas
+                        let ratio = Double(max(smaller[i].w, smaller[i].h)) / Double(max(fullSizes[i].w, fullSizes[i].h))
+                        fullH[i] = fullH[i] * scaleMat(Float(1 / ratio))
+                        fScales[i] *= ratio
+                    }
+                    fullSizes = smaller; sourceCap = cap
+                    rescale(1)
+                }
+            }
+            crop = OutputLimit.trim(crop, limit: limit)
+            Self.diag("STAGE output-limit: \(fullSize!.w)x\(fullSize!.h) → \(crop.w)x\(crop.h) (limit \(limit / 1_000_000)MP, sources ≤\(sourceCap)px)")
+        }
+        let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
         let minX = b.minX + crop.x, minY = b.minY + crop.y
         let canvasW = crop.w, canvasH = crop.h
         // Clipped to the kept rect (tile selection only — see `composeProjection`).
@@ -879,14 +927,14 @@ public struct Stitcher: Sendable {
                                                   textureBudget: texBudget, multiBand: multiBand)
         let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
                                           gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
-                                          scratch: scratch, reloaded: reloaded)
+                                          scratch: scratch, reloaded: reloaded, sourceCap: sourceCap)
         defer { reportSourceStats(ingest: ingest, scratch: scratch) }
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                               textureBudget: texBudget, mapBudget: 0, multiBand: multiBand, deghost: deghost, loadSource: loadSource,
                                               loadMap: nil, report: { f in report(.compose, 0.8 + 0.2 * f, "Blending \(Int(f * 100))%") },
                                               to: outURL)
-        return (canvasW, canvasH, quality)
+        return (canvasW, canvasH, quality, fullSize)
     }
 
     // MARK: - Quality measurement helpers
@@ -1401,9 +1449,8 @@ public struct Stitcher: Sendable {
     /// every failure inside the scratch falls back to it rather than failing a frame.
     private func makeSourceLoader(compute: OutOfCoreCompositor.Compute, ingest: ImageIngest, urls: [URL],
                                   gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
-                                  scratch: SourceScratch?, reloaded: Set<Int>)
+                                  scratch: SourceScratch?, reloaded: Set<Int>, sourceCap cap: Int)
         -> (Int) -> (source: OutOfCoreCompositor.Source, width: Int, height: Int)? {
-        let cap = fullFrameCap
         // A scratch copy costs a whole frame of disk writes, so only frames that will be
         // read back get one. `reloaded` is the plan; a frame asked for twice despite it
         // is stored then, so a wrong plan costs one extra decode, not one per tile.
@@ -1480,27 +1527,32 @@ public struct Stitcher: Sendable {
                                    urls: [URL], exposureLayers: [[URL]]? = nil, heading: Double? = nil,
                                    cameras: [CVBackend.CVCamera], regCGs: [CGImage] = [],
                                    matches: [(i: Int, j: Int, si: SIMD2<Float>, sj: SIMD2<Float>)] = [],
-                                   fullSizes: [(w: Int, h: Int)],
-                                   fScale: Double, projection: PanoProjection, rawScale: Double, deghost: Bool,
-                                   autoCrop: Bool,
+                                   fullSizes sourceSizes: [(w: Int, h: Int)],
+                                   fScale sourceFScale: Double, projection: PanoProjection, rawScale: Double,
+                                   deghost: Bool, autoCrop: Bool, maxOutputPixels: Int? = nil,
                                    gains: [SIMD3<Float>], gainMaps: [[Float]], gainGrid: Int,
                                    bitDepth: BitDepth, texBudget: Int, mapBudget: Int, outURL: URL,
                                    scratch: SourceScratch? = nil,
                                    report: (StitchProgress.Stage, Double, String?) -> Void)
-        throws -> (w: Int, h: Int, sphere: PanoExporter.SphereInfo?, quality: QualityPartial)? {
+        throws -> (w: Int, h: Int, sphere: PanoExporter.SphereInfo?, quality: QualityPartial,
+                   fullSize: (w: Int, h: Int)?)? {
         let exponent: Float = deghost ? 6 : 1
-        let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
+        // Decode sizes. Only an output limit changes them (see "OUTPUT LIMIT" below).
+        var fullSizes = sourceSizes, fScale = sourceFScale, sourceCap = fullFrameCap
         // Rescaling a camera to full resolution scales the PIXEL-valued fields
         // (focal, principal point) and COPIES k1/k2 verbatim — they are Brown–Conrady
         // coefficients in NORMALISED coordinates, so multiplying them by fScale would
         // be a units error, and dropping them (as this did) silently reintroduces the
         // full barrel distortion at full resolution while registration believed it had
         // been removed.
-        let fullCameras = cameras.map { c in
-            CVBackend.CVCamera(focal: c.focal * fScale, aspect: c.aspect,
-                               ppx: c.ppx * fScale, ppy: c.ppy * fScale, R: c.R, valid: c.valid,
-                               k1: c.k1, k2: c.k2)
+        func camerasAtSourceScale() -> [CVBackend.CVCamera] {
+            cameras.map { c in
+                CVBackend.CVCamera(focal: c.focal * fScale, aspect: c.aspect,
+                                   ppx: c.ppx * fScale, ppy: c.ppy * fScale, R: c.R, valid: c.valid,
+                                   k1: c.k1, k2: c.k2)
+            }
         }
+        var fullCameras = camerasAtSourceScale()
         let proj: pano_projection_t
         switch projection {
         case .spherical:   proj = PANO_PROJECTION_SPHERICAL
@@ -1550,7 +1602,7 @@ public struct Stitcher: Sendable {
             guard let b3 = boundsPass(scale) else { return nil }
             b = b3; cv = canvas(b.corners)
         }
-        let fullMinX = cv.minX, fullMinY = cv.minY, fullCanvasW = cv.w, fullCanvasH = cv.h
+        var fullMinX = cv.minX, fullMinY = cv.minY, fullCanvasW = cv.w, fullCanvasH = cv.h
         // Backstop (kept for safety): far larger than the inputs even after the rescale means
         // registration truly diverged — fail cleanly rather than composing a bogus canvas.
         if Double(fullCanvasW) * Double(fullCanvasH) > Double(inputPixels) * 8 { throw PanoError.needMoreImages }
@@ -1567,8 +1619,9 @@ public struct Stitcher: Sendable {
         // footprint bounding boxes `PanoQuality.coverage` uses: on a curved projection a
         // frame's bbox covers the very corners its warp leaves blank, so a rect-union
         // mask says "already full" exactly where the empty wedges are.
-        var crop = (x: 0, y: 0, w: fullCanvasW, h: fullCanvasH)
-        if autoCrop {
+        func keptRect() -> (x: Int, y: Int, w: Int, h: Int) {
+            var crop = (x: 0, y: 0, w: fullCanvasW, h: fullCanvasH)
+            guard autoCrop else { return crop }
             // A canvas spanning (nearly) the whole circumference closed the loop, so
             // narrowing it would break the horizontal wrap — `AutoCrop.rect` prefers a
             // full-width band in that case, falling back to a free rectangle only when
@@ -1593,7 +1646,48 @@ public struct Stitcher: Sendable {
             let before = mask?.coverage() ?? -1
             let after = mask?.coverage(in: crop) ?? -1
             Self.diag("STAGE auto-crop: \(fullCanvasW)x\(fullCanvasH) → \(crop.w)x\(crop.h) at (\(crop.x),\(crop.y)) lockWidth=\(lockWidth) (canvas spans \(String(format: "%.3f", Double(fullCanvasW) / sphereCircumference)) of a \(Int(sphereCircumference))px sphere) mask=\(mask == nil ? "none" : "ok") maskCoverage \(String(format: "%.4f", before))→\(String(format: "%.4f", after)) kept=\(String(format: "%.3f", Double(crop.w) * Double(crop.h) / (Double(fullCanvasW) * Double(fullCanvasH))))")
+            return crop
         }
+        var crop = keptRect()
+        // OUTPUT LIMIT. Applied to what is KEPT, after auto-crop, by scaling the whole canvas and
+        // cropping again: the bounding box can be twice the kept area, so limiting that instead
+        // would hand back far fewer pixels than the limit promises. Everything downstream reads
+        // `scale` and the crop, so the seams, the warp maps and the GPano fields follow by
+        // themselves. Tried a few times because the crop is found again on a coarse grid at each
+        // scale; `trim` then settles any last rows.
+        var fullSize: (w: Int, h: Int)?
+        if let limit = maxOutputPixels, limit > 0, crop.w * crop.h > limit {
+            fullSize = (crop.w, crop.h)
+            let before = scale
+            func remeasure() -> Bool {
+                guard let nb = boundsPass(scale) else { return false }
+                b = nb; cv = canvas(nb.corners)
+                fullMinX = cv.minX; fullMinY = cv.minY; fullCanvasW = cv.w; fullCanvasH = cv.h
+                crop = keptRect()
+                return true
+            }
+            for _ in 0..<4 where crop.w * crop.h > limit {
+                scale *= OutputLimit.factor(width: crop.w, height: crop.h, limit: limit)
+                guard remeasure() else { return nil }
+            }
+            // One `fScale` serves every camera, so only a set of same-sized frames can be decoded
+            // smaller. A mixed set keeps its full-size decode.
+            let longs = Set(fullSizes.map { max($0.w, $0.h) })
+            if longs.count == 1, let long = longs.first,
+               let cap = OutputLimit.sourceLongSide(current: long, scale: scale / before,
+                                                    minimum: limitedSourceFloor) {
+                let smaller = urls.compactMap { ingest.fullWorkingSize(url: $0, cap: cap) }
+                if smaller.count == urls.count {
+                    fullSizes = smaller; sourceCap = cap
+                    fScale *= Double(cap) / Double(long)
+                    fullCameras = camerasAtSourceScale()
+                    guard remeasure() else { return nil }
+                }
+            }
+            crop = OutputLimit.trim(crop, limit: limit)
+            Self.diag("STAGE output-limit: \(fullSize!.w)x\(fullSize!.h) → \(crop.w)x\(crop.h) (limit \(limit / 1_000_000)MP, sources ≤\(sourceCap)px)")
+        }
+        let feather = Float(max(64, Double(fullSizes.map { max($0.w, $0.h) }.max() ?? 2000) * 0.05))
         let minX = fullMinX + crop.x, minY = fullMinY + crop.y
         let canvasW = crop.w, canvasH = crop.h
         // Footprints in CROPPED canvas coords, clipped to it. The compositor uses these
@@ -2142,7 +2236,7 @@ public struct Stitcher: Sendable {
                                                   textureBudget: texBudget, multiBand: multiBand)
         let loadSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: urls,
                                           gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
-                                          scratch: scratch, reloaded: reloaded)
+                                          scratch: scratch, reloaded: reloaded, sourceCap: sourceCap)
         report(.compose, 0.8, "Composing \(canvasW)×\(canvasH) (\(String(format: "%.0f", Double(canvasW) * Double(canvasH) / 1_000_000)) MP)")
         // The streaming BigTIFF can't be metadata-rewritten afterwards (that would realize
         // the whole canvas), so the GPano XMP rides along as a TIFF tag at write time.
@@ -2164,7 +2258,7 @@ public struct Stitcher: Sendable {
                 scratch?.reset()
                 let loadLayerSource = makeSourceLoader(compute: compositor.compute, ingest: ingest, urls: layerURLs,
                                                        gains: gains, gainMaps: gainMaps, gainGrid: gainGrid,
-                                                       scratch: scratch, reloaded: reloaded)
+                                                       scratch: scratch, reloaded: reloaded, sourceCap: sourceCap)
                 _ = try compositor.compositeStreaming(jobs: jobs, canvasW: canvasW, canvasH: canvasH, bitDepth: bitDepth,
                                                       textureBudget: texBudget, mapBudget: mapBudget, multiBand: multiBand, deghost: deghost,
                                                       encodeOutput: false, loadSource: loadLayerSource, loadMap: loadMap,
@@ -2190,7 +2284,7 @@ public struct Stitcher: Sendable {
         }
         let sphere = projection == .spherical
             ? PanoExporter.SphereInfo(scale: scale, originX: minX, originY: minY) : nil
-        return (canvasW, canvasH, sphere, quality)
+        return (canvasW, canvasH, sphere, quality, fullSize)
     }
 
     /// Dense alignment constraints ALONG the seam lines. For every frame pair, walk the

@@ -93,6 +93,14 @@ public struct StitchOptions: Sendable, Codable, Equatable {
     /// and by anyone who picks a model by hand and means it.
     public var autoGeometry: Bool = true
 
+    /// Most pixels a finished panorama may hold; a larger one is rendered smaller, with its
+    /// framing unchanged. `nil` (the default) renders everything the frames can support.
+    ///
+    /// **A runtime setting, not a user choice**, so like `autoGeometry` it is not persisted: a job
+    /// saved to resume later must not carry yesterday's limit, nor lift today's. Whoever starts
+    /// the stitch sets it.
+    public var maxOutputPixels: Int?
+
     private enum CodingKeys: String, CodingKey {
         case projection, geometry, bitDepth, hdrMerge, deghost,
              exposureCompensation, autoCrop, matchConfidence, detectMultiplePanoramas
@@ -474,12 +482,19 @@ public struct PanoResult: Sendable {
     /// (single-frame pass-through, or an explicit opt-out); callers that gate on
     /// quality should treat `nil` as "unknown", not "good".
     public let quality: StitchQuality?
+    /// Size this panorama would have had without `StitchOptions.maxOutputPixels`. The same as
+    /// `pixelWidth` × `pixelHeight` when no limit applied.
+    public let fullPixelWidth: Int
+    public let fullPixelHeight: Int
+    /// True when a limit made this smaller than the frames could support.
+    public var isReduced: Bool { fullPixelWidth * fullPixelHeight > pixelWidth * pixelHeight }
     public init(outputURL: URL, pixelWidth: Int, pixelHeight: Int,
                 bitDepth: BitDepth, projection: PanoProjection, sourceImageIndices: [Int],
-                quality: StitchQuality? = nil) {
+                quality: StitchQuality? = nil, fullSize: (w: Int, h: Int)? = nil) {
         self.outputURL = outputURL; self.pixelWidth = pixelWidth; self.pixelHeight = pixelHeight
         self.bitDepth = bitDepth; self.projection = projection; self.sourceImageIndices = sourceImageIndices
         self.quality = quality
+        self.fullPixelWidth = fullSize?.w ?? pixelWidth; self.fullPixelHeight = fullSize?.h ?? pixelHeight
     }
 }
 
