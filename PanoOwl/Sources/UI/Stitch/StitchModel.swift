@@ -258,6 +258,7 @@ final class StitchModel {
                                                         outputDirectory: outDir,
                                                         bitDepth: options.bitDepth)
             isPanorama = false; setID = nil; fullResultSize = nil
+            sourceURLs = []   // or the result would offer to re-project an earlier panorama's frames
             _ = presentResult(url: result.outputURL,
                               size: CGSize(width: result.pixelWidth, height: result.pixelHeight),
                               markOriginal: true)
