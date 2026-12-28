@@ -48,8 +48,7 @@ final class StitchUITests: PanoUITestCase {
         XCTAssertEqual(autoCrop.valueText, "1")
         XCTAssertEqual(deghost.valueText, "0")
         XCTAssertEqual(multi.valueText, "0")
-        deghost.switches.firstMatch.exists ? deghost.switches.firstMatch.hit() : deghost.hit()
-        wait(deghost, matches: "value == '1' OR value == 1")
+        flip(deghost, to: true)
 
         // Nothing picked yet → both actions wait for at least two photos.
         reveal(button("stitch.fuse"))
@@ -102,8 +101,7 @@ final class StitchUITests: PanoUITestCase {
 
         let deghost = el("stitch.result.deghost")
         XCTAssertEqual(deghost.valueText, "0")
-        deghost.switches.firstMatch.exists ? deghost.switches.firstMatch.hit() : deghost.hit()
-        wait(el("stitch.result.deghost"), matches: "value == '1' OR value == 1", stitchTimeout)
+        flip(deghost, to: true, stitchTimeout)
         waitForResult()
     }
 
