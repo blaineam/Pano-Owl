@@ -240,6 +240,49 @@ class PanoUITestCase: XCTestCase {
         }
     }
 
+    /// Turn a switch on or off and wait until it says so.
+    ///
+    /// SwiftUI exposes a toggle row as a switch holding a second switch. On iPhone the inner one is
+    /// the control itself, so its centre is the control. If the inner one reports the whole row's
+    /// frame instead, its centre is empty space between the label and the control on a wide iPad row.
+    /// The tap therefore aims at the control: the inner switch when it is control-sized, and
+    /// otherwise the trailing end of the row, where the control is drawn. One tap, never repeated:
+    /// a switch that ignores a tap must fail. When it does fail, the screenshot and the frames say
+    /// whether the tap missed or the app didn't react.
+    func flip(_ toggle: XCUIElement, to on: Bool, _ timeout: TimeInterval? = nil,
+              file: StaticString = #filePath, line: UInt = #line) {
+        let target = on ? "1" : "0"
+        XCTAssertNotEqual(toggle.valueText, target, "\(toggle) is already \(on ? "on" : "off")", file: file, line: line)
+        let inner = toggle.switches.firstMatch
+        let row = toggle.frame
+        let innerFrame = inner.exists ? inner.frame : .null
+        #if os(iOS)
+        let controlSized = !innerFrame.isNull && innerFrame.width > 0 && innerFrame.width <= 100
+        if controlSized {
+            inner.hit()
+        } else {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -32, dy: 0)).tap()
+        }
+        #else
+        inner.exists ? inner.hit() : toggle.hit()
+        #endif
+        let deadline = Date().addingTimeInterval(timeout ?? uiTimeout)
+        while Date() < deadline {
+            if toggle.exists, toggle.valueText == target { return }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "switch-did-not-flip"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTFail("""
+            \(toggle) stayed '\(toggle.exists ? toggle.valueText ?? "nil" : "<gone>")', expected '\(target)'. Row \(row), \
+            inner switch \(innerFrame) value '\(inner.exists ? inner.valueText ?? "nil" : "<none>")', \
+            window \(app.windows.firstMatch.frame)
+            """, file: file, line: line)
+    }
+
     /// Drag across `e` by (dx, dy) points — a look-around in the 360 viewer, a handle drag.
     func drag(_ e: XCUIElement, dx: CGFloat, dy: CGFloat) {
         let start = e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

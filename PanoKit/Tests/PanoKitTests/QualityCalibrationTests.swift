@@ -716,6 +716,23 @@ struct RealPanoramaCalibrationTests {
         return (involved, other)
     }
 
+    /// Seam-weighted ghost of every gated pair `frame` belongs to, keyed by the other frame.
+    ///
+    /// Keyed so two geometries can be compared pair against the SAME pair. A single whole-panorama
+    /// figure can't do that: `ghostEnergy` is the p90 over every pair, most of which don't contain
+    /// the frame being moved, and moving a frame also changes which pairs pass the overlap gate.
+    static func ghostByPartner(_ s: Scene, maps m: [PanoQuality.FrameMap?], frame: Int,
+                               masks: [PanoQuality.OwnershipMask?]) -> [Int: Double] {
+        var out: [Int: Double] = [:]
+        for other in m.indices where other != frame {
+            var sub = [PanoQuality.FrameMap?](repeating: nil, count: m.count)
+            sub[frame] = m[frame]; sub[other] = m[other]
+            let r = score(s, maps: sub, masks: masks).overlap
+            if r.pairCount == 1 { out[other] = r.ghostEnergy }
+        }
+        return out
+    }
+
     /// A completed `StitchQuality` for the real set, carrying the measured overlap and
     /// seam numbers. `residualSampleCount` is 0 because no mesh is fitted here, so the
     /// residual channel abstains rather than voting on evidence it does not have.
@@ -986,7 +1003,13 @@ struct RealPanoramaCalibrationTests {
     /// the composed panorama). `agreementP10` is blunt here on BOTH paths — dense NCC
     /// over an overlap is dominated by coarse scene structure — but `ghostEnergy`
     /// responds monotonically on the seam-weighted path, which is what the assertion
-    /// pins. Seam-weighted ghost: 0.8197 → 0.8332 → 0.8538 → 0.9526.
+    /// pins.
+    ///
+    /// The assertion is PAIRED: only pairs containing the moved frame are read, each against
+    /// its own value with the frame in place, and the mean change is what must rise. It used to
+    /// read the panorama-wide figure, 0.8197 → 0.8332 → 0.8538 → 0.9526 when written. That
+    /// figure is the p90 over ALL pairs, so it can land on a pair that doesn't contain the moved
+    /// frame at all, and which pair that is depends on registration. It is still printed.
     @Test("A near-threshold misplacement still moves the seam-weighted metrics")
     func subtleMisplacementIsNotInvisible() {
         guard let s = Self.scene else { return }
@@ -996,28 +1019,38 @@ struct RealPanoramaCalibrationTests {
         }
         let spoilFrame = 8
         guard spoilFrame < s.images.count else { return }
-        var ghosts: [(Int, Double, Double)] = []
-        for px in [0, 8, 16, 32] {
+        let shifts = [0, 8, 16, 32]
+        var byShift: [[Int: Double]] = []
+        for px in shifts {
             let m = px == 0 ? Self.maps(s) : Self.maps(s, spoilFrame: spoilFrame, byCanvasPixels: px)
             guard !m.isEmpty else { continue }
             let seam = Self.score(s, maps: m, masks: masks).overlap
             let plain = Self.score(s, maps: m, blendWeighted: false).overlap
-            guard seam.pairCount > 0, plain.pairCount > 0 else { continue }
-            ghosts.append((px, seam.ghostEnergy, plain.ghostEnergy))
-            print(String(format: "SUBTLE DEFECT %2dpx: seam ghost=%.4f p10=%.4f | unweighted ghost=%.4f p10=%.4f",
+            byShift.append(Self.ghostByPartner(s, maps: m, frame: spoilFrame, masks: masks))
+            print(String(format: "SUBTLE DEFECT %2dpx: whole panorama seam ghost=%.4f p10=%.4f | unweighted ghost=%.4f p10=%.4f",
                          px, seam.ghostEnergy, seam.agreementP10, plain.ghostEnergy, plain.agreementP10))
         }
-        #expect(ghosts.count == 4, "expected all four displacements to score")
-        guard ghosts.count == 4 else { return }
-        // Monotone, and it must MOVE — a flat response is the blindness this guards.
-        for k in 1..<ghosts.count {
-            #expect(ghosts[k].1 > ghosts[k - 1].1,
-                    "seam-weighted ghost did not rise from \(ghosts[k - 1].0)px to \(ghosts[k].0)px: \(ghosts.map { $0.1 })")
+        #expect(byShift.count == shifts.count, "expected all four displacements to score")
+        guard byShift.count == shifts.count else { return }
+        // Pairs that pass the overlap gate at every displacement, so all four means are over
+        // the same pairs.
+        let partners = byShift[0].keys.filter { k in byShift.allSatisfy { $0[k] != nil } }.sorted()
+        #expect(partners.count >= 2, "frame \(spoilFrame) shares a scoreable overlap with only \(partners)")
+        guard partners.count >= 2 else { return }
+        let change = byShift.map { ghosts in
+            partners.map { ghosts[$0]! - byShift[0][$0]! }.reduce(0, +) / Double(partners.count)
         }
-        #expect(ghosts[1].1 - ghosts[0].1 > 0.005,
-                "an 8 px misplacement produced no measurable movement: \(ghosts[0].1) → \(ghosts[1].1)")
-        #expect(ghosts[3].1 - ghosts[0].1 > 0.10,
-                "a 32 px misplacement barely moved the seam-weighted ghost: \(ghosts[0].1) → \(ghosts[3].1)")
+        for (k, px) in shifts.enumerated() {
+            let each = partners.map { String(format: "%d:%.4f", $0, byShift[k][$0]!) }.joined(separator: " ")
+            print(String(format: "SUBTLE DEFECT %2dpx: frame %d pairs [%@] mean change %+.4f", px, spoilFrame, each, change[k]))
+        }
+        // Monotone, and it must MOVE — a flat response is the blindness this guards.
+        for k in 1..<change.count {
+            #expect(change[k] > change[k - 1],
+                    "seam-weighted ghost did not rise from \(shifts[k - 1])px to \(shifts[k])px: \(change)")
+        }
+        #expect(change[1] > 0.005, "an 8 px misplacement produced no measurable movement: \(change[1])")
+        #expect(change[3] > 0.10, "a 32 px misplacement barely moved the seam-weighted ghost: \(change[3])")
     }
 
     // MARK: - Why it used to grade poor
@@ -1289,9 +1322,15 @@ struct RealPanoramaCalibrationTests {
                 cleanRealPanoramaIsNotCondemned and delete this test.
                 """)
         // A drift detector on the measurement itself, so a real regression in the
-        // metric is still visible while the threshold question is open.
-        #expect(sorted[0] > 0.15 && sorted[0] < 0.55,
-                "the real-content ghost floor moved: best pair \(sorted[0])")
+        // metric is still visible while the threshold question is open. Read off the MEDIAN
+        // pair (about 0.48 when written), not the minimum: the minimum is whichever single pair
+        // overlaps on the flattest wall, so it moves with which pairs pass the overlap gate and
+        // says little about the metric. The minimum still has to be a real reading.
+        let median = sorted[sorted.count / 2]
+        #expect(median > 0.30 && median < 0.70,
+                "the real-content ghost level moved: median pair \(median) of \(sorted.count)")
+        #expect(sorted[0] > 0 && sorted[0] < median,
+                "per-pair ghost is degenerate: best pair \(sorted[0]), median \(median)")
 
         // THE OVERLAP, asserted rather than claimed. `ghostEnergy` on CLEAN pairs of a
         // real capture reaches into the range the synthetic rig only reaches at 8 px of

@@ -91,7 +91,7 @@ final class CaptureUITests: PanoUITestCase {
         // Portrait rig: the long side of the sensor goes vertical.
         let landscape = el("captureSettings.landscape")
         XCTAssertEqual(landscape.valueText, "1")
-        landscape.switches.firstMatch.hit()
+        flip(landscape, to: false)
         wait(coverage, text: "==", "Each shot covers ≈ 37° × 53°. Checked off: 0 cells.")
 
         // Custom sensor: width/height fields appear.
@@ -117,16 +117,14 @@ final class CaptureUITests: PanoUITestCase {
         openSettings()
         let auto = wait(el("captureSettings.autoCapture"))
         XCTAssertEqual(auto.valueText, "1")
-        auto.switches.firstMatch.hit()
-        wait(auto, matches: "value == '0' OR value == 0")
+        flip(auto, to: false)
         let lock = el("captureSettings.lockFocus")
         XCTAssertEqual(lock.valueText, "1")
-        lock.switches.firstMatch.hit()
-        wait(lock, matches: "value == '0' OR value == 0")
+        flip(lock, to: false)
 
         let raw = el("captureSettings.raw")
         XCTAssertFalse(el("captureSettings.rawNote").exists)
-        raw.switches.firstMatch.hit()
+        flip(raw, to: true)
         wait(el("captureSettings.rawNote"))
         XCTAssertTrue(str(el("captureSettings.rawNote")).hasPrefix("True sensor data — ≈75 MB per 48 MP frame"))
 
@@ -143,8 +141,7 @@ final class CaptureUITests: PanoUITestCase {
         let toggle = el("captureSettings.autoSave")
         reveal(toggle, in: app.collectionViews.firstMatch)
         wait(toggle, matches: "value == '0' OR value == 0")
-        toggle.switches.firstMatch.hit()
-        wait(toggle, matches: "value == '1' OR value == 1")
+        flip(toggle, to: true)
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "auto-save-toggle"; shot.lifetime = .keepAlways
         add(shot)
