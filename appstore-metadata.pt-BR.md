@@ -25,7 +25,7 @@ CAPTURA PROFISSIONAL
 COSTURA CONFIÁVEL
 • Projeções planas, cilíndricas e esféricas em 360° reais (equirretangulares).
 • Panorâmicas parciais ou 360° completo — costure o arco que você fotografar.
-• Resultados na casa dos gigapixels: o mecanismo de streaming compõe e exporta panorâmicas muito maiores que a memória do dispositivo, sem limite de resolução.
+• Resultados na casa dos gigapixels: o mecanismo de streaming compõe e exporta panorâmicas muito maiores que a memória do dispositivo (no Pro, sem limite de tamanho).
 • Fusão de exposições HDR, remoção de fantasmas em objetos em movimento e equalização de exposição quadro a quadro para mesclas invisíveis.
 • Detecte e costure várias panorâmicas separadas a partir de um único conjunto misto de fotos.
 
@@ -43,16 +43,23 @@ APERFEIÇOE
 • Nivele o horizonte, arraste os cantos para corrigir distorções e ajuste o corte com precisão.
 • Transforme um vídeo em panorâmica — o Pano Owl extrai os melhores quadros para você.
 
+GRÁTIS E PRO
+• Grátis: capture, una, ajuste e veja quanto quiser, e guarde um panorama por mês de até 100 MP.
+• Pano Owl Pro: panoramas ilimitados em tamanho completo, com plano mensal, anual ou compra única. Também incluído no Miller Suite e no Ultimate.
+• Comprou o Pano Owl antes de ele ser gratuito? Você mantém tudo.
+As assinaturas são renovadas até você cancelar nos ajustes da sua conta Apple.
+Termos de uso: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+
 Seja uma paisagem ampla, o 360 completo de um cômodo ou uma vista urbana em gigapixels, com Pano Owl tudo fica fácil.
 
 ## keywords
 panorama,360,costura,equiretangular,foto esférica,hdr,gigapixel,proraw,paisagem,tour virtual
 
 ## promotional_text
-Reconstruído no Metal: captura guiada por AR em 48 MP ou ProRAW, costura HDR em camadas, saída gigapixel sem limite, panorâmicas 360° reais, visor imersivo.
+Agora grátis: una quanto quiser e guarde um panorama por mês de até 100 MP. O Pro remove os dois limites. Captura com AR, ProRAW, HDR e 360° de verdade.
 
 ## whats_new
-Segurança e estabilidade: panoramas, arquivos TIFF e PNG, metadados 360 e trabalhos de costura salvos vindos de fora do app agora são verificados com mais rigor, e um arquivo danificado ou manipulado é recusado de forma limpa em vez de fechar o Pano Owl ou encher a memória.
+O Pano Owl agora é gratuito. Una quanto quiser e guarde um panorama por mês de até 100 MP. O Pano Owl Pro, o Miller Suite e o Ultimate removem os dois limites. Se você já tinha comprado o Pano Owl, mantém tudo sem custo adicional.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

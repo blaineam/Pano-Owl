@@ -4,6 +4,24 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [2.7.0] — Unreleased
+
+Free to use, with Pano Owl Pro.
+
+### Added
+- **Free tier**: capture, stitch, preview, adjust and view without limit, and keep
+  one panorama each calendar month at up to 100 MP. Trying, failing and throwing
+  away never count. The one you keep can be adjusted, redone and saved again all month.
+- **Pano Owl Pro** (monthly, yearly or one-time): unlimited panoramas at full size.
+  Miller Suite and Ultimate include it.
+- A panorama made smaller by the free limit says how big it really is, and renders
+  at full size once a plan is active.
+- Shortcuts follow the same rules, and say when the free panorama is used before
+  doing any work.
+
+### Changed
+- Everyone who bought Pano Owl before 2.7.0 keeps everything.
+
 ## [2.6.1] — 2026-12-09
 
 ### Security

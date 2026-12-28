@@ -23,7 +23,7 @@ PRO-GRADE CAPTURE
 RELIABLE STITCHING
 • Planar, cylindrical, and true 360° spherical (equirectangular) projections.
 • Partial panoramas and full 360 — stitch whatever arc you shoot.
-• Gigapixel-class results: the streaming engine composes and exports panoramas far larger than device memory, with no resolution cap.
+• Gigapixel-class results: the streaming engine composes and exports panoramas far larger than device memory (Pro has no size limit).
 • HDR exposure fusion, deghosting for moving subjects, and per-frame exposure matching for seamless blends.
 • Detect and stitch multiple separate panoramas from one mixed set of photos.
 
@@ -41,16 +41,23 @@ PERFECT IT
 • Straighten the horizon, drag the corners to correct distortion, and fine-tune the crop.
 • Turn a video into a panorama — Pano Owl extracts the cleanest frames for you.
 
+FREE AND PRO
+• Free: capture, stitch, adjust and view as much as you like, and keep one panorama a month at up to 100 MP.
+• Pano Owl Pro: unlimited panoramas at full size, monthly, yearly or as a one-time purchase. Also included with Miller Suite and Ultimate.
+• Bought Pano Owl before it was free? You keep everything.
+Subscriptions renew until you cancel in your Apple Account settings.
+Terms of Use: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+
 Whether you're capturing a sweeping landscape, a full 360 of a room, or a gigapixel cityscape, Pano Owl makes it effortless.
 
 ## keywords
 panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,landscape,virtual tour
 
 ## promotional_text
-Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
+Now free: stitch as much as you like and keep one panorama a month, up to 100 MP. Pro removes both limits. AR-guided capture, ProRAW, HDR and true 360°.
 
 ## whats_new
-Security and stability: panoramas, TIFF and PNG files, 360 metadata and saved stitch jobs from outside the app are now checked more strictly, so a damaged or crafted file is rejected cleanly instead of crashing Pano Owl or filling up memory.
+Pano Owl is now free. Stitch as much as you like and keep one panorama a month, up to 100 MP. Pano Owl Pro, Miller Suite and Ultimate remove both limits. If you bought Pano Owl before, you keep everything at no extra cost.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/
@@ -62,7 +69,9 @@ https://wemiller.com
 https://wemiller.com/privacy/
 
 ## review_notes
-No account, sign-in, or purchase is required. Everything runs on-device; no server component.
+No account or sign-in is needed. Everything runs on-device; no server component.
+
+New in 2.7.0: the app is free, with in-app purchases. Free users can stitch and preview without limit and keep one panorama per calendar month, up to 100 MP. Pano Owl Pro (monthly, yearly, one-time) removes both limits. To see the plans: About tab → "See Plans", or "See Plans" on the Stitch tab. To see the limit: stitch, tap "Keep This Panorama", tap "New", then stitch different photos. "Restore purchases" is on the plans screen. People who bought the app before it was free keep everything.
 
 Quick test path (no tripod needed):
 1) Stitch tab → "Choose Photos" → select 3+ overlapping photos (any panorama-style sweep of a room or landscape works; ~30% overlap between neighbors). The stitch runs on-device and shows progress, then presents the result with projection options (Planar / Cylindrical / Spherical), Adjust (auto-crop, straighten), Save, and "View in 360".

@@ -43,16 +43,23 @@ PERFECCIÓNALA
 • Endereza el horizonte, arrastra las esquinas para corregir la distorsión y afina el recorte.
 • Convierte un vídeo en panorámica: Pano Owl extrae por ti las mejores tomas.
 
+GRATIS Y PRO
+• Gratis: captura, une, ajusta y mira todo lo que quieras, y quédate con una panorámica al mes de hasta 100 MP.
+• Pano Owl Pro: panorámicas ilimitadas a tamaño completo, con plan mensual, anual o pago único. También incluido en Miller Suite y Ultimate.
+• ¿Compraste Pano Owl antes de que fuera gratis? Lo conservas todo.
+Las suscripciones se renuevan hasta que las canceles en los ajustes de tu cuenta de Apple.
+Condiciones de uso: https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+
 Ya captures un paisaje inmenso, una sala en 360 completo o una ciudad en gigapíxeles, Pano Owl lo hace sin esfuerzo.
 
 ## keywords
 panorámica,360,unir fotos,equirectangular,foto esférica,hdr,gigapíxel,proraw,paisaje,tour virtual
 
 ## promotional_text
-Reconstruida en Metal: captura guiada por AR a 48 MP o ProRAW, fusión HDR, salida de gigapíxeles sin límite, panorámicas 360° reales y visor inmersivo.
+Ahora gratis: une todo lo que quieras y quédate con una panorámica al mes de hasta 100 MP. Pro elimina ambos límites. Captura con AR, ProRAW, HDR y 360°.
 
 ## whats_new
-Seguridad y estabilidad: los panoramas, los archivos TIFF y PNG, los metadatos 360 y los trabajos de unión guardados que vienen de fuera de la app ahora se comprueban con más rigor, de modo que un archivo dañado o manipulado se rechaza limpiamente en lugar de cerrar Pano Owl o llenar la memoria.
+Pano Owl ahora es gratis. Une todas las que quieras y quédate con una panorámica al mes de hasta 100 MP. Pano Owl Pro, Miller Suite y Ultimate eliminan ambos límites. Si ya compraste Pano Owl, lo conservas todo sin coste adicional.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/
