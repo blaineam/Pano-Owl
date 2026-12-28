@@ -15,6 +15,8 @@ struct AboutView: View {
                 PanoTheme.backgroundGradient.opacity(0.18).ignoresSafeArea()
 
                 List {
+                    PlanSection()
+
                     Section {
                         LabeledContent("Version", value: appVersion)
                             .accessibilityIdentifier("about.version")

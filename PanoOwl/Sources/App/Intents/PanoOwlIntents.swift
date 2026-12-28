@@ -160,6 +160,7 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         // path downstream works from our own job directory.
         let job = try materializeJob()
         do {
+            _ = try await PanoGate.shared.admitShortcut(job.imageURLs)
             switch ContinuedStitchPolicy.entryRoute(isForeground: isForeground,
                                                     imageCount: images.count,
                                                     supportsContinuedProcessing: true) {
@@ -286,10 +287,12 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
     /// and removes the job directory.
     private func stitchInline(job: ContinuedStitchRunner.Job, compute: ComputeBackend) async throws -> IntentFile {
         defer { try? FileManager.default.removeItem(at: job.directory) }
+        let set = PanoSetID.make(for: job.imageURLs)
         progress.totalUnitCount = 100
         let progressRef = progress
         var options = job.options
         options.compute = compute
+        options.maxOutputPixels = await PanoGate.shared.maxOutputPixels
         let request = StitchRequest(images: job.imageURLs.map { PanoSourceImage(url: $0) },
                                     options: options,
                                     outputDirectory: job.directory.appendingPathComponent("out", isDirectory: true))
@@ -316,6 +319,7 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         let name = "Panorama.\(ext)"
         let result = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name)")
         try FileManager.default.copyItem(at: pano.outputURL, to: result)
+        await PanoGate.shared.keep(set)   // handed over, so this is the month's panorama
         let type = UTType(filenameExtension: ext) ?? .image
         return IntentFile(fileURL: result, filename: name, type: type)
     }
@@ -345,11 +349,13 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
             try file.data.write(to: url)
             urls.append(url)
         }
+        let set = try await PanoGate.shared.admitShortcut(urls)
 
         progress.totalUnitCount = 100
         let progressRef = progress
         var options = stitchOptions
         options.compute = compute
+        options.maxOutputPixels = await PanoGate.shared.maxOutputPixels
         let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
                                     options: options,
                                     outputDirectory: work.appendingPathComponent("out", isDirectory: true))
@@ -376,6 +382,7 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
         let name = "Panorama.\(ext)"
         let result = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name)")
         try FileManager.default.copyItem(at: pano.outputURL, to: result)
+        await PanoGate.shared.keep(set)   // handed over, so this is the month's panorama
         let type = UTType(filenameExtension: ext) ?? .image
         return IntentFile(fileURL: result, filename: name, type: type)
     }
@@ -384,6 +391,8 @@ struct StitchPanoramaIntent: AppIntent, ProgressReportingIntent {
 
 enum PanoIntentError: Error, CustomLocalizedStringResourceConvertible {
     case needMoreImages
+    /// This month's free panorama was already kept, and these are different photos.
+    case freePanoramaUsed
     case engine(String)
     case unknownValue(String)
 
@@ -391,6 +400,8 @@ enum PanoIntentError: Error, CustomLocalizedStringResourceConvertible {
         switch self {
         case .needMoreImages:
             return "Pick at least two overlapping photos to stitch."
+        case .freePanoramaUsed:
+            return "\(PanoGate.usedText()) Open Pano Owl to see the plans."
         case .engine(let message):
             return "\(message)"
         case .unknownValue(let message):

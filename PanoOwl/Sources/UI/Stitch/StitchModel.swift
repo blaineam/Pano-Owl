@@ -17,6 +17,9 @@ final class StitchModel {
         case done
         case failed(String)
         case cancelled
+        /// Free tier: this month's panorama was already kept and these are different photos.
+        /// Reached before the engine runs; `sourceURLs` holds the frames so a plan can pick up here.
+        case locked
     }
 
     /// The running stitch, so the user can abort it. Cancelling restores the prior state
@@ -29,6 +32,64 @@ final class StitchModel {
     }
 
     var phase: Phase = .idle
+
+    // MARK: - Free tier (see PanoPlan)
+
+    private let gate: PanoGate
+    init(gate: PanoGate = .shared) { self.gate = gate }
+
+    /// Which photos or video this work comes from. Set when a set comes in and kept through every
+    /// re-render, so changing the projection or dropping a bad frame isn't a new panorama.
+    private(set) var setID: String?
+    /// False for an HDR exposure fuse, which is one photo and not limited.
+    private var isPanorama = true
+    /// Size the current panorama would have without the free tier's limit; nil if it has it already.
+    private(set) var fullResultSize: CGSize?
+    /// The result on screen is a panorama that would use up the free one. Save and Share wait for
+    /// "Keep This Panorama".
+    var needsKeep: Bool { isPanorama && gate.keepingUsesFree(setID) }
+    /// Rendered under the free limit, and the limit has since gone.
+    var canRenderFullSize: Bool { fullResultSize != nil && gate.isPro && canReproject }
+
+    /// Use the free panorama on this one. False if it went to another set in the meantime.
+    @discardableResult
+    func keep() -> Bool {
+        guard !needsQualityGate else { showQualityReport = true; return false }
+        return gate.keep(setID)
+    }
+
+    /// Identify a fresh set and check it may be stitched, before any heavy work.
+    private func admit(_ urls: [URL], identifiedBy files: [URL]? = nil) async -> Bool {
+        let files = files ?? urls
+        // A set that can't be read back still counts once; it just isn't recognised next time.
+        setID = await Task.detached(priority: .userInitiated) { PanoSetID.make(for: files) }.value
+            ?? "unreadable-\(UUID().uuidString)"
+        isPanorama = true
+        await PanoSuite.shared.settled()
+        guard gate.canStitch(setID) else {
+            sourceURLs = urls
+            phase = .locked
+            return false
+        }
+        return true
+    }
+
+    /// From the locked screen, once a plan is active.
+    func stitchLocked(using engine: PanoEngine) {
+        guard phase == .locked, sourceURLs.count >= 2, gate.canStitch(setID) else { return }
+        phase = .preparing
+        retry(using: engine)
+    }
+
+    /// Render the same frames again without the free limit.
+    func renderFullSize(using engine: PanoEngine) async {
+        guard canRenderFullSize else { return }
+        preReprojectResult = resultURL.map { (url: $0, size: resultSize, projection: options.projection) }
+        projectionCache.removeAll()
+        phase = .preparing; didSave = false; resultImage = nil
+        await runStitch(urls: sourceURLs, using: engine)
+    }
+
     /// Seeded from the curated stitch defaults (Settings / Shortcuts
     /// Get-Setting/Set-Setting) — unchanged users get the long-standing
     /// spherical/rotational/16-bit/auto-crop defaults.
@@ -77,12 +138,16 @@ final class StitchModel {
     private struct CachedRender {
         var url: URL
         var size: CGSize
+        var fullSize: CGSize?
         var quality: StitchQuality?
         var placedIndices: [Int]
     }
     /// What was on screen before a reproject started, so aborting a projection change
     /// returns to that result instead of the "cancelled" screen (a fresh stitch has none).
-    private var preReprojectResult: (url: URL, size: CGSize, projection: PanoProjection)?
+    private var preReprojectResult: (url: URL, size: CGSize, projection: PanoProjection)? {
+        didSet { if preReprojectResult != nil { preReprojectFullSize = fullResultSize } }
+    }
+    private var preReprojectFullSize: CGSize?
     /// Source frames of the last stitch, kept so the projection can be changed and
     /// re-rendered without re-importing the media.
     private(set) var sourceURLs: [URL] = []
@@ -163,6 +228,7 @@ final class StitchModel {
         resultURL = nil
         resultImage = nil
         didSave = false
+        setID = nil; isPanorama = true; fullResultSize = nil
         adoptQuality(nil, placed: [])
     }
 
@@ -174,6 +240,7 @@ final class StitchModel {
         phase = .preparing; didSave = false; resultImage = nil
         do {
             let urls = try await loadFrames()
+            guard await admit(urls) else { return }
             await runStitch(urls: urls, using: engine, fallback: true)
         } catch is CancellationError { phase = .cancelled }
         catch let error as PanoError { phase = .failed(error.description) }
@@ -190,6 +257,7 @@ final class StitchModel {
             let result = try await engine.fuseExposures(urls.map { PanoSourceImage(url: $0) },
                                                         outputDirectory: outDir,
                                                         bitDepth: options.bitDepth)
+            isPanorama = false; setID = nil; fullResultSize = nil
             _ = presentResult(url: result.outputURL,
                               size: CGSize(width: result.pixelWidth, height: result.pixelHeight),
                               markOriginal: true)
@@ -219,6 +287,8 @@ final class StitchModel {
             let frameDir = workDir.appendingPathComponent("vframes-\(UUID().uuidString)", isDirectory: true)
             let urls = try await VideoFrameExtractor().extractFrames(from: url, into: frameDir)
             guard urls.count >= 2 else { phase = .failed("Couldn't find enough clean frames in that video."); return }
+            // The video itself identifies the set: extracted frames aren't byte-for-byte repeatable.
+            guard await admit(urls, identifiedBy: [url]) else { return }
             await runStitch(urls: urls, using: engine, fallback: true)
         } catch is CancellationError { phase = .cancelled }
         catch { phase = .failed("Video import failed: \(error.localizedDescription)") }
@@ -252,6 +322,7 @@ final class StitchModel {
         // Let the just-paused AR capture session release its (large) camera buffers
         // before the stitch starts allocating, so the two don't peak together.
         try? await Task.sleep(nanoseconds: 700_000_000)
+        guard await admit(urls) else { return }
         await runStitch(urls: urls, using: engine, fallback: true)
     }
 
@@ -286,6 +357,7 @@ final class StitchModel {
             }
             copies.append(copy)
         }
+        guard await admit(copies) else { return }
         await runStitch(urls: copies, using: engine, fallback: true)
     }
 
@@ -331,6 +403,7 @@ final class StitchModel {
             options.projection = projection
             if presentResult(url: cached.url, size: cached.size, markOriginal: true) {
                 adoptQuality(cached.quality, placed: cached.placedIndices)
+                fullResultSize = cached.fullSize
                 phase = .done
             }
             return
@@ -381,8 +454,11 @@ final class StitchModel {
             // Never both: `StitchRequest.init` derives the look-direction array from the
             // cameras when they're supplied, and the cameras additionally seed bundle
             // adjustment, undistort, and level the horizon from measured gravity.
+            // The limit goes on the request only: `options` stays what the user chose.
+            var requested = opt
+            requested.maxOutputPixels = gate.maxOutputPixels
             let request = StitchRequest(images: urls.map { PanoSourceImage(url: $0) },
-                                        options: opt, outputDirectory: outDir,
+                                        options: requested, outputDirectory: outDir,
                                         sourceDirections: sourceCameras == nil ? sourceDirections : nil,
                                         sourceCameras: sourceCameras,
                                         exposureLayers: sourceLayers)
@@ -409,7 +485,10 @@ final class StitchModel {
                     // engine skipped scoring (single-frame pass-through) — UNKNOWN, and
                     // deliberately not laundered into "good" anywhere downstream.
                     adoptQuality(first.quality, placed: first.sourceImageIndices)
+                    fullResultSize = first.isReduced
+                        ? CGSize(width: first.fullPixelWidth, height: first.fullPixelHeight) : nil
                     projectionCache[opt.projection] = CachedRender(url: first.outputURL, size: resultSize,
+                                                                   fullSize: fullResultSize,
                                                                    quality: first.quality,
                                                                    placedIndices: first.sourceImageIndices)
                     extraResultURLs = results.dropFirst().map(\.outputURL)
@@ -424,6 +503,7 @@ final class StitchModel {
                 if let prev = preReprojectResult {
                     options.projection = prev.projection
                     _ = presentResult(url: prev.url, size: prev.size, markOriginal: true)
+                    fullResultSize = preReprojectFullSize
                     phase = .done
                 } else {
                     phase = .cancelled
@@ -578,6 +658,8 @@ final class StitchModel {
         // Backstop for the UI gate: a warned-about panorama is never written to the
         // library until the user has seen why and chosen to keep it.
         guard !needsQualityGate else { showQualityReport = true; return }
+        // Same for the free tier: the button isn't offered until the panorama is kept.
+        guard !needsKeep else { return }
         #if DEBUG
         // UI tests never touch the real library — the save is recorded, not written.
         if UITestMode.isActive { UITestMode.recordPhotosSave(); didSave = true; return }
@@ -614,6 +696,7 @@ extension StitchModel {
         // `result-warn` reports one of three frames as dropped — the third "frame" is the
         // panorama itself, which shares nothing with the two overlapping halves.
         sourceURLs = UITestMode.frameURLs() + (warn ? [url] : [])
+        setID = "uitest-result"
         projectionCache.removeAll()
         guard presentResult(url: url, size: CGSize(width: 1024, height: 512), markOriginal: true) else { return }
         adoptQuality(warn ? UITestMode.warnQuality : nil, placed: warn ? [0, 1] : [])

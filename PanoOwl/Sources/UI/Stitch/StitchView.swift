@@ -15,6 +15,8 @@ struct StitchView: View {
     @State private var showFiles = false
     @State private var videoItem: PhotosPickerItem?
     @State private var pendingCount = 0   // recoverable frames from an interrupted capture
+    @State private var gate = PanoGate.shared
+    @State private var showPlans = false
 
     /// A picked video copied to a temp file the extractor can read.
     private struct Movie: Transferable {
@@ -92,6 +94,8 @@ struct StitchView: View {
             failureView(message)
         case .cancelled:
             cancelledView
+        case .locked:
+            lockedView
         case .idle:
             setupView
         }
@@ -114,11 +118,45 @@ struct StitchView: View {
         }
     }
 
+    /// The month's free panorama went to another set. Nothing was stitched and nothing is lost: a
+    /// plan picks up with these same frames.
+    private var lockedView: some View {
+        ContentUnavailableView {
+            Label("Free Panorama Used", systemImage: "calendar")
+        } description: {
+            VStack(spacing: 8) {
+                Text(PanoGate.usedText()).accessibilityIdentifier("stitch.locked.message")
+                Text("Your photos are untouched. With a plan you can stitch them right now.")
+                Text("Bought Pano Owl before it was free? Open the plans and tap Restore purchases.")
+                    .font(.caption)
+            }
+        } actions: {
+            if gate.isPro {
+                Button { model.stitchLocked(using: engine) } label: {
+                    Label("Stitch Panorama", systemImage: "square.grid.3x3.square")
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("stitch.locked.go")
+            } else {
+                Button("See Plans") { showPlans = true }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("stitch.locked.plans")
+            }
+            Button("Back") { model.reset() }.buttonStyle(.bordered)
+                .accessibilityIdentifier("stitch.locked.back")
+        }
+        .sheet(isPresented: $showPlans, onDismiss: {
+            // Bought from here: carry on without another tap.
+            if gate.isPro { model.stitchLocked(using: engine) }
+        }) { PanoPlansSheet() }
+    }
+
     // MARK: - Setup
 
     private var setupView: some View {
         ScrollView {
             VStack(spacing: 24) {
+                FreePlanCard()
                 if pendingCount >= 2 { resumeCard }
 
                 // 1. Choose projection + options FIRST — media (especially video) is
@@ -411,6 +449,8 @@ struct StitchView: View {
                     .accessibilityIdentifier("stitch.editNotice")
                 }
 
+                fullSizeRow
+
                 // (Rotation lives in Adjust — the result screen stays decluttered.)
                 HStack {
                     Button { showAdjust = true } label: {
@@ -424,40 +464,10 @@ struct StitchView: View {
                         .accessibilityIdentifier("stitch.revert")
                     }
                 }
-                HStack {
-                    Button {
-                        // A fair/poor stitch is never saved out from under the user: the
-                        // report comes first, with real choices, and only "Keep it anyway"
-                        // lets the write through.
-                        if model.needsQualityGate { model.showQualityReport = true }
-                        else { Task { await model.saveToPhotos() } }
-                    } label: {
-                        Label(model.didSave ? "Saved ✓" : "Save to Photos",
-                              systemImage: model.didSave ? "checkmark.circle.fill" : "square.and.arrow.down")
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent)   // re-saveable: not disabled after a save
-                    .accessibilityIdentifier("stitch.savePhotos")
-
-                    if let url = model.resultURL {
-                        // ShareLink can't intercept its own tap, so an unacknowledged
-                        // warning swaps it for a button that opens the report instead.
-                        if model.needsQualityGate {
-                            Button { model.showQualityReport = true } label: {
-                                Label("Save to Files", systemImage: "folder.badge.plus")
-                                    .frame(maxWidth: .infinity).padding(.vertical, 6)
-                            }
-                            .buttonStyle(.bordered)
-                            .accessibilityIdentifier("stitch.saveFiles.gated")
-                        } else {
-                            ShareLink(item: url) {
-                                Label("Save to Files", systemImage: "folder.badge.plus")
-                                    .frame(maxWidth: .infinity).padding(.vertical, 6)
-                            }
-                            .buttonStyle(.bordered)
-                            .accessibilityIdentifier("stitch.saveFiles")
-                        }
-                    }
+                if model.needsKeep {
+                    keepControls
+                } else {
+                    saveControls
                 }
 
                 // A 360 sphere viewer only makes sense for a (near-)full equirectangular
@@ -505,6 +515,96 @@ struct StitchView: View {
                                isSpherical: model.options.projection == .spherical) { corrected in
                     model.applyCorrected(corrected)
                 }
+            }
+        }
+    }
+
+    private var saveControls: some View {
+        HStack {
+            Button {
+                // A fair/poor stitch is never saved out from under the user: the
+                // report comes first, with real choices, and only "Keep it anyway"
+                // lets the write through.
+                if model.needsQualityGate { model.showQualityReport = true }
+                else { Task { await model.saveToPhotos() } }
+            } label: {
+                Label(model.didSave ? "Saved ✓" : "Save to Photos",
+                      systemImage: model.didSave ? "checkmark.circle.fill" : "square.and.arrow.down")
+                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)   // re-saveable: not disabled after a save
+            .accessibilityIdentifier("stitch.savePhotos")
+
+            if let url = model.resultURL {
+                // ShareLink can't intercept its own tap, so an unacknowledged
+                // warning swaps it for a button that opens the report instead.
+                if model.needsQualityGate {
+                    Button { model.showQualityReport = true } label: {
+                        Label("Save to Files", systemImage: "folder.badge.plus")
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("stitch.saveFiles.gated")
+                } else {
+                    ShareLink(item: url) {
+                        Label("Save to Files", systemImage: "folder.badge.plus")
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("stitch.saveFiles")
+                }
+            }
+        }
+    }
+
+    /// In place of Save and Share while this panorama would use up the free one: say so before it
+    /// does, once, instead of letting a save spend it.
+    private var keepControls: some View {
+        VStack(spacing: 8) {
+            Text("Keeping this uses your free panorama for \(PanoPlan.monthText()). You can adjust, redo and save it as often as you like until the month ends.")
+                .font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("stitch.keep.note")
+            HStack {
+                Button {
+                    // False with no quality report up means Shortcuts used the free one meanwhile.
+                    if !model.keep(), !model.showQualityReport { showPlans = true }
+                } label: {
+                    Label("Keep This Panorama", systemImage: "checkmark.circle")
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("stitch.keep")
+                Button { showPlans = true } label: {
+                    Text("See Plans").padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("stitch.keep.plans")
+            }
+        }
+        .sheet(isPresented: $showPlans) { PanoPlansSheet() }
+    }
+
+    /// Only for a panorama the free limit made smaller: its real size, or the button that renders
+    /// it once a plan is active.
+    @ViewBuilder
+    private var fullSizeRow: some View {
+        if let full = model.fullResultSize {
+            if model.canRenderFullSize {
+                Button {
+                    model.stitchTask = Task { await model.renderFullSize(using: engine) }
+                } label: {
+                    Label("Render at Full Size (\(Self.megapixels(full)))",
+                          systemImage: "arrow.up.left.and.arrow.down.right")
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("stitch.fullSize")
+            } else {
+                Text("Free size. The full panorama is \(Self.megapixels(full)).")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("stitch.reducedNote")
             }
         }
     }

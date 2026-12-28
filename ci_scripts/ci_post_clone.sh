@@ -87,6 +87,23 @@ if [ -x "CVPrebuilt/build-opencv-xcframework.sh" ] && [ ! -d "PanoKit/Vendor/ope
   fi
 fi
 
+# ---- Miller Suite registry -------------------------------------------------
+# Which apps the Miller Suite covers. The list is private and git-ignored; Xcode Cloud gets it
+# from the secret environment variable MILLER_SUITE_REGISTRY_B64 (base64 of the file). Without it
+# the build still works and Pano Owl's own plans do too, but a Suite plan unlocks nothing here, so
+# don't submit such a build. Written before xcodegen, which picks the file up by folder.
+SUITE_REGISTRY="PanoOwl/Resources/Suite/MillerSuiteRegistry.json"
+if [ -n "${MILLER_SUITE_REGISTRY_B64:-}" ]; then
+  printf '%s' "$MILLER_SUITE_REGISTRY_B64" | base64 -D > "$SUITE_REGISTRY"
+  plutil -convert json -o /dev/null "$SUITE_REGISTRY" \
+    || { echo "MILLER_SUITE_REGISTRY_B64 does not decode to JSON"; exit 1; }
+  grep -q '"com.blainemiller.OwlPano"' "$SUITE_REGISTRY" \
+    || echo "WARNING: the registry doesn't list Pano Owl, so a Suite plan won't unlock it."
+elif [ ! -f "$SUITE_REGISTRY" ]; then
+  echo "WARNING: MILLER_SUITE_REGISTRY_B64 is not set. Do NOT submit this build: Suite plans won't unlock it."
+fi
+# ---- end Miller Suite registry ---------------------------------------------
+
 echo "Generating Xcode project..."
 xcodegen generate
 

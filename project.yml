@@ -49,6 +49,9 @@ packages:
     from: "1.1.0"
   PanoKit:
     path: PanoKit
+  # Purchases shared by Blaine's apps, copied in by Scripts/sync-miller-suite.sh.
+  MillerSuite:
+    path: Packages/MillerSuite
 
 # The macOS app's scheme, spelled out (rather than a target `scheme:` block like
 # PanoOwl's) so the TEST action alone can carry an environment variable:
@@ -112,6 +115,8 @@ targets:
     # for the test action". Xcode Cloud's workflow only archives, so this
     # changes nothing there.
     scheme:
+      # Run from Xcode: the plans screen shows local test prices and purchases, never real ones.
+      storeKitConfiguration: PanoOwlUITests/PanoOwl.storekit
       testTargets:
         - PanoOwlTests
         # XCUITest (iPhone + iPad). Soren's `ios` suite pins `-only-testing:PanoOwlTests`
@@ -124,12 +129,17 @@ targets:
       - path: PanoOwl/Resources/Localizable.xcstrings
       - path: PanoOwl/Resources/InfoPlist.xcstrings
       - path: PanoOwl/Resources/AppShortcuts.xcstrings
+      # Apple's root certificate, plus the private MillerSuiteRegistry.json when it's there
+      # (git-ignored; Xcode Cloud writes it from a secret). Present or not, the app builds.
+      - path: PanoOwl/Resources/Suite
+        buildPhase: resources
     resources:
       - path: PanoOwl/Resources/Assets.xcassets
     dependencies:
       - package: MillerKit
       - package: PanoKit
         product: PanoKit
+      - package: MillerSuite
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPano
@@ -137,8 +147,8 @@ targets:
         INFOPLIST_FILE: PanoOwl/Resources/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
-        MARKETING_VERSION: "2.6.3"
-        CURRENT_PROJECT_VERSION: "148"
+        MARKETING_VERSION: "2.7.0"
+        CURRENT_PROJECT_VERSION: "150"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES
@@ -166,6 +176,10 @@ targets:
       - path: PanoOwl/Resources/Localizable.xcstrings
       - path: PanoOwl/Resources/InfoPlist.xcstrings
       - path: PanoOwl/Resources/AppShortcuts.xcstrings
+      # Apple's root certificate, plus the private MillerSuiteRegistry.json when it's there
+      # (git-ignored; Xcode Cloud writes it from a secret). Present or not, the app builds.
+      - path: PanoOwl/Resources/Suite
+        buildPhase: resources
     resources:
       - path: PanoOwl/Resources/Assets.xcassets
       - path: PanoOwl/Resources/AppIcon.icns
@@ -173,6 +187,7 @@ targets:
       - package: MillerKit
       - package: PanoKit
         product: PanoKit
+      - package: MillerSuite
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPano
@@ -180,8 +195,8 @@ targets:
         INFOPLIST_FILE: PanoOwl/Resources/Info-macOS.plist
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
-        MARKETING_VERSION: "2.6.3"
-        CURRENT_PROJECT_VERSION: "148"
+        MARKETING_VERSION: "2.7.0"
+        CURRENT_PROJECT_VERSION: "150"
         MACOSX_DEPLOYMENT_TARGET: "15.0"
         # APPLE SILICON ONLY, declared rather than discovered. Xcode Cloud builds
         # macOS with the standard architectures, which includes x86_64, and the
@@ -271,6 +286,10 @@ targets:
     platform: iOS
     sources:
       - path: PanoOwlUITests
+        excludes: ["*.storekit"]
+      # Test prices for the plans screen (SKTestSession reads it from the bundle).
+      - path: PanoOwlUITests/PanoOwl.storekit
+        buildPhase: resources
     dependencies:
       - target: PanoOwl
     settings:
@@ -303,6 +322,10 @@ targets:
       - path: PanoOwl/Resources/Localizable.xcstrings
       - path: PanoOwl/Resources/InfoPlist.xcstrings
       - path: PanoOwl/Resources/AppShortcuts.xcstrings
+      # Apple's root certificate, plus the private MillerSuiteRegistry.json when it's there
+      # (git-ignored; Xcode Cloud writes it from a secret). Present or not, the app builds.
+      - path: PanoOwl/Resources/Suite
+        buildPhase: resources
     resources:
       - path: PanoOwl/Resources/Assets.xcassets
       - path: PanoOwl/Resources/AppIcon.icns
@@ -310,20 +333,22 @@ targets:
       - package: MillerKit
       - package: PanoKit
         product: PanoKit
+      - package: MillerSuite
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPano.uitesthost
         PRODUCT_NAME: Pano Owl UITest
         INFOPLIST_FILE: PanoOwl/Resources/Info-macOS.plist
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl UITest
-        MARKETING_VERSION: "2.6.3"
-        CURRENT_PROJECT_VERSION: "148"
+        MARKETING_VERSION: "2.7.0"
+        CURRENT_PROJECT_VERSION: "150"
         MACOSX_DEPLOYMENT_TARGET: "15.0"
         ARCHS: arm64
         EXCLUDED_ARCHS[sdk=macosx*]: x86_64
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
         GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl-macOS.entitlements
+        # Its own entitlements: signed to run locally, it may not claim iCloud or a keychain group.
+        CODE_SIGN_ENTITLEMENTS: PanoOwl/Resources/PanoOwl-macOS-uitest.entitlements
 
   PanoOwlMacUITests:
     type: bundle.ui-testing
@@ -331,6 +356,7 @@ targets:
     deploymentTarget: "15.0"
     sources:
       - path: PanoOwlUITests
+        excludes: ["*.storekit"]
     dependencies:
       - target: PanoOwlMacUITestHost
     settings:

@@ -23,6 +23,7 @@ struct ARCaptureView: View {
     // (QA .ips ×2, 2026-06-12). The singleton makes view-init churn free.
     @State private var cam = ARCaptureController.shared
     @State private var showSettings = false
+    @State private var gate = PanoGate.shared
 
     var body: some View {
         // Screenshot/demo launches: deterministic stub capture scene (no camera,
@@ -255,6 +256,14 @@ struct ARCaptureView: View {
                 Text("\(cam.isGuide ? cam.guideCount : cam.captures.count)").font(.caption.monospacedDigit())
                     .accessibilityIdentifier("capture.count")
             }.foregroundStyle(.white)
+            // Before the sweep, not after: capturing is free, but these frames would wait.
+            if !cam.started, gate.showsLimits, gate.freeLeft == 0 {
+                Label("Free panorama used. You can capture now and stitch on \(PanoPlan.resetText()).",
+                      systemImage: "calendar")
+                    .font(.caption).foregroundStyle(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("capture.planNotice")
+            }
             if cam.lastWasBlurry {
                 Label("Soft focus — re-aim this spot", systemImage: "camera.metering.unknown")
                     .font(.caption).foregroundStyle(.orange)

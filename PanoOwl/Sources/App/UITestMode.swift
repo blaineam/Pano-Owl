@@ -59,6 +59,14 @@ enum UITestMode {
         case captureFrames = "capture-frames"
         /// Every stitch holds at its first stage until aborted — makes Abort deterministic.
         case slowStitch = "slow-stitch"
+        /// The free tier with this month's panorama still to use. Every other launch has Pro, so the
+        /// limits never get in the way of a test about something else.
+        case free
+        /// The free tier with this month's panorama already kept (from another set).
+        case freeUsed = "free-used"
+        /// The free tier, asking the real purchase code: for the plans screen against a local
+        /// StoreKit configuration.
+        case store
         /// "From Files" feeds a single frame → the "Couldn't Stitch" failure screen.
         case filesOne = "files-one"
     }
@@ -122,6 +130,8 @@ enum UITestMode {
 
     @MainActor
     private static func seed() {
+        PanoGate.shared.apply(isPro: !(has(.free) || has(.freeUsed) || has(.store)))
+        if has(.freeUsed) { PanoGate.shared.keep("uitest-earlier-set") }
         if has(.resume) { seedPendingCapture() }
         if has(.intentOverlay) {
             IntentStitchActivity.shared.begin(photoCount: 6)

@@ -42,3 +42,6 @@ CVPrebuilt/build.log
 PanoOwlTests/Resources/Kitchen/
 
 soren-artifacts/
+
+# Miller Suite private registry (the list of covered apps; never commit)
+MillerSuiteRegistry.json

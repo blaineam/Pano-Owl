@@ -92,21 +92,32 @@ final class PanoGate {
 
     private static let proKey = "pano.pro.lastKnown"
 
-    init(defaults: UserDefaults? = nil, calendar: Calendar = .current,
+    @ObservationIgnored private let freeMaxPixels: Int
+
+    init(defaults: UserDefaults? = nil, freeMaxPixels: Int = PanoPlan.freeMaxPixels, calendar: Calendar = .current,
          now: @escaping @Sendable () -> Date = { Date() }) {
         let store = defaults ?? Self.standardDefaults
         self.defaults = store
+        self.freeMaxPixels = freeMaxPixels
         // The last answer, so someone who paid isn't shown limits while offline or for the
         // moment it takes the App Store to reply.
-        isPro = store.bool(forKey: Self.proKey)
+        isPro = store.bool(forKey: Self.proKey) || (defaults == nil && Self.isUnitTest)
         quota = SuiteMonthlyQuota(key: "panoowl.kept", limit: PanoPlan.freePanoramasPerMonth,
                                   defaults: store, calendar: calendar, now: now)
     }
+
+    /// The unit tests' host app shares the App Store app's bundle id. There, `shared` is unlocked and
+    /// keeps its state in a throwaway store; tests of the free tier make their own gate.
+    private static let isUnitTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     private static var standardDefaults: UserDefaults {
         #if DEBUG && canImport(SwiftUI)
         if let d = UITestMode.defaults { return d }
         #endif
+        if isUnitTest, let d = UserDefaults(suiteName: "PanoOwlUnitTests") {
+            d.removePersistentDomain(forName: "PanoOwlUnitTests")
+            return d
+        }
         return .standard
     }
 
@@ -118,7 +129,7 @@ final class PanoGate {
     // MARK: Limits
 
     /// For `StitchOptions.maxOutputPixels`; `nil` means no limit.
-    var maxOutputPixels: Int? { isPro ? nil : PanoPlan.freeMaxPixels }
+    var maxOutputPixels: Int? { isPro ? nil : freeMaxPixels }
 
     /// Free panoramas still to keep this month.
     var freeLeft: Int { _ = changes; return quota.remaining }

@@ -187,6 +187,7 @@ enum ContinuedStitchRunner {
             do {
                 var options = job.options
                 options.compute = .metal
+                options.maxOutputPixels = await PanoGate.shared.maxOutputPixels
                 let request = StitchRequest(images: job.imageURLs.map { PanoSourceImage(url: $0) },
                                             options: options,
                                             outputDirectory: job.directory.appendingPathComponent("out", isDirectory: true))
@@ -196,6 +197,9 @@ enum ContinuedStitchRunner {
                 }
                 guard let pano = results.first else { throw PanoError.invalidInput("The engine produced no panorama.") }
                 let destination = try await deliver(pano.outputURL)
+                // Counted once it's delivered. The free tier was checked when the shortcut started;
+                // a paused job always finishes, even if another panorama was kept since.
+                await PanoGate.shared.keep(PanoSetID.make(for: job.imageURLs))
                 await notify(title: String(localized: "Panorama ready"), body: destination)
                 try? FileManager.default.removeItem(at: job.directory)
             } catch is CancellationError {
@@ -405,6 +409,7 @@ enum ContinuedStitchRunner {
                 // it survives backgrounding and finishes under the pill.
                 var options = job.options
                 options.compute = gpuGranted ? .metal : .cpu
+                options.maxOutputPixels = await PanoGate.shared.maxOutputPixels
                 let request = StitchRequest(images: job.imageURLs.map { PanoSourceImage(url: $0) },
                                             options: options,
                                             outputDirectory: job.directory.appendingPathComponent("out", isDirectory: true))
@@ -423,6 +428,9 @@ enum ContinuedStitchRunner {
                 }
                 try Task.checkCancellation()
                 let destination = try await deliver(pano.outputURL)
+                // Counted once it's delivered. The free tier was checked when the shortcut started;
+                // a paused job always finishes, even if another panorama was kept since.
+                await PanoGate.shared.keep(PanoSetID.make(for: job.imageURLs))
                 box.task.progress.completedUnitCount = 1000
                 await notify(title: String(localized: "Panorama ready"),
                              body: destination)

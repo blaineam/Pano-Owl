@@ -1,0 +1,77 @@
+{
+  "identifier": "9C1A7E52",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "79.99",
+      "familyShareable": false,
+      "internalID": "6900000003",
+      "localizations": [
+        {
+          "description": "Unlimited panoramas at full size, for good",
+          "displayName": "Pano Owl Lifetime",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.blainemiller.OwlPano.lifetime",
+      "referenceName": "Pano Owl Lifetime",
+      "type": "NonConsumable"
+    }
+  ],
+  "settings": {},
+  "subscriptionGroups": [
+    {
+      "id": "21900001",
+      "localizations": [],
+      "name": "Pano Owl Pro",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "29.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "6900000002",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Unlimited panoramas at full size",
+              "displayName": "Pano Owl Yearly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com.blainemiller.OwlPano.pro.yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Pano Owl Yearly",
+          "subscriptionGroupID": "21900001",
+          "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "3.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "6900000001",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "Unlimited panoramas at full size",
+              "displayName": "Pano Owl Monthly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "com.blainemiller.OwlPano.pro.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Pano Owl Monthly",
+          "subscriptionGroupID": "21900001",
+          "type": "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}
