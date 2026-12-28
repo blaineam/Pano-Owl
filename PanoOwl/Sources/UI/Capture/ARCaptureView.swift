@@ -262,6 +262,7 @@ struct ARCaptureView: View {
                       systemImage: "calendar")
                     .font(.caption).foregroundStyle(.white.opacity(0.85))
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("capture.planNotice")
             }
             if cam.lastWasBlurry {

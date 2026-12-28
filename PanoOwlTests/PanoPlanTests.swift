@@ -125,4 +125,25 @@ struct PanoPlanTests {
         #expect(PanoSetID.make(for: []) == nil)
         #expect(PanoSetID.make(for: [dir.appendingPathComponent("missing")]) == nil)
     }
+
+    @Test("A purchase is remembered and lifts both limits")
+    func paidStaysPaid() {
+        let w = World("2026-12-10T12:00:00-08:00"), gate = w.gate()
+        #expect(gate.maxOutputPixels == PanoPlan.freeMaxPixels)
+        gate.apply(isPro: true)
+        #expect(gate.maxOutputPixels == nil && gate.canStitch(nil) && gate.keep("a") && gate.freeLeft == 1)
+        #expect(w.gate().isPro, "the next launch knows it before the App Store answers")
+        gate.apply(isPro: false)
+        #expect(!w.gate().isPro)
+    }
+
+    @Test("The plans screen names the app and its three reasons, and the wording names the month")
+    func plansWording() {
+        let content = PanoPlans.content
+        #expect(content.appName == "Pano Owl")
+        #expect(content.features.count == 3)
+        #expect(!PanoPlans.theme.accent.isEmpty)
+        #expect(!PanoPlan.monthText().isEmpty && !PanoPlan.resetText().isEmpty)
+        #expect(PanoGate.usedText().contains(PanoPlan.resetText()))
+    }
 }

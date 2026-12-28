@@ -63,6 +63,7 @@ final class AppShellUITests: PanoUITestCase {
     func testAboutShowsVersionEngineAndBackend() {
         launch()
         tab("About")
+        reveal(el("about.version"), in: app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : nil)
         let version = wait(el("about.version"))
         XCTAssertNotNil(str(version).range(of: #"^(Version, )?\d+\.\d+(\.\d+)? \(\d+\)$"#, options: .regularExpression),
                         "version row: \(str(version))")
@@ -77,7 +78,9 @@ final class AppShellUITests: PanoUITestCase {
     func testSupportAndRatingRowsPresent() {
         launch()
         tab("About")
+        // Below the plan rows now: a phone's list only has them once they are scrolled to.
         for row in ["Report an Issue", "Suggest a Feature", "Ask a Question"] {
+            reveal(app.buttons[row], in: app.collectionViews.firstMatch.exists ? app.collectionViews.firstMatch : nil)
             wait(app.buttons[row])
         }
         let enjoying = anyElement(containing: "Enjoying Pano Owl")

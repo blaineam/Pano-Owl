@@ -294,6 +294,8 @@ targets:
       - target: PanoOwl
     settings:
       base:
+        # StoreKitTest's own header carries a deprecation warning that the project-wide warnings-as-errors would turn into a failure.
+        SWIFT_TREAT_WARNINGS_AS_ERRORS: NO
         PRODUCT_BUNDLE_IDENTIFIER: com.blainemiller.OwlPanoUITests
         # XCUIElement APIs are main-actor annotated; Swift 5 / minimal checking, as the
         # other apps' UI-test bundles do.

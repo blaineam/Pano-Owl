@@ -37,6 +37,7 @@ final class StitchUITests: PanoUITestCase {
         let hint = el("stitch.geometryHint")
         XCTAssertEqual(str(hint), "Worked out from the frames. Override it if a flat subject comes out doubled.")
 
+        reveal(el("stitch.geometry"))   // lower in the window since the plan card: a click below the edge misses
         tapSegment("Pivot", in: "stitch.geometry")
         wait(hint, text: "BEGINSWITH", "Pivot = you turned on the spot.")
         tapSegment("Flat scan", in: "stitch.geometry")
