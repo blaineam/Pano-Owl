@@ -1,4 +1,5 @@
 import SwiftUI
+import MillerSuite
 import PanoCore
 
 /// Hands captured frames from the Capture tab to the Stitch tab. Setting `pendingURLs`
@@ -70,6 +71,11 @@ struct RootView: View {
                 .tag(Tab.about)
         }
         .environment(handoff)
+        .suiteOffer(PlansOffer.center) { PanoPlansSheet() }
+        // Back in the library after a stitch. The capture tab is never a calm moment.
+        .onChange(of: selection) { _, tab in
+            if tab == .library { PlansOffer.center.calmMoment() } else { PlansOffer.center.startedSomething() }
+        }
         .onChange(of: handoff.pendingURLs) { _, urls in
             if urls != nil { selection = .stitch }   // jump to Stitch when capture hands off
         }

@@ -69,6 +69,7 @@ struct PanoPlansSheet: View {
 
     var body: some View {
         SuitePaywallView(model: model, content: PanoPlans.content, theme: PanoPlans.theme)
+            .onAppear { PlansOffer.center.plansOpened() }
             .task {
                 model.onPurchased = {
                     await PanoSuite.shared.refresh()
@@ -152,5 +153,30 @@ struct PlanSection: View {
         } footer: {
             Text(gate.isPro ? String(localized: "No limits on panoramas or export size.") : SuiteCopy.supportNote)
         }
+    }
+}
+
+/// Offers the plans on its own, once, after the first finished panorama was seen and put away, and
+/// then rarely (`SuiteOfferPolicy` has the rules). Never to someone who paid.
+@MainActor
+enum PlansOffer {
+    static let center = makeCenter()
+
+    private static func makeCenter() -> SuiteOfferCenter {
+        let center = SuiteOfferCenter(
+            policy: SuiteOfferPolicy(appID: PanoSuiteConfig.bundleID, rules: .utility),
+            productIDs: PanoSuiteConfig.subscriptionIDs + [PanoSuiteConfig.lifetimeID],
+            ownership: {
+                await PanoSuite.shared.refresh()
+                guard PanoSuite.shared.isSettled else { return .unknown }
+                return await .check(alreadyPaid: PanoGate.shared.isPro)
+            })
+        // Launch arguments that stage a screen for pictures.
+        let staged = ProcessInfo.processInfo.arguments.contains { $0 == "-PanoOwlTab" || $0 == "-PanoOwlDemo" }
+        center.isEnabled = !staged
+        #if DEBUG
+        if UITestMode.isActive { center.isEnabled = false }
+        #endif
+        return center
     }
 }

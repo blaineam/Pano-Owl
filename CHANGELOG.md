@@ -6,6 +6,8 @@ semantic versioning.
 
 ## [2.7.0] — Unreleased
 
+The plans are offered once, after the first finished panorama, back in the library or on New. Later offers are at least 30 and 90 days apart, and never near a review request.
+
 Free to use, with Pano Owl Pro.
 
 ### Added

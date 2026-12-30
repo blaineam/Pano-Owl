@@ -40,7 +40,14 @@ struct StitchView: View {
             }
             .navigationTitle("Stitch")
             // Only on a finished stitch — .failed and .cancelled must never ask.
-            .requestReviewAfterSuccess(rating, when: didFinishStitch)
+            .requestReviewAfterSuccess(rating, when: didFinishStitch && PlansOffer.center.mayAskForReview)
+            .onChange(of: didFinishStitch) { _, finished in
+                if finished {
+                    PlansOffer.center.finishedSomething()
+                } else if model.phase == .idle {
+                    PlansOffer.center.calmMoment()   // "New": the panorama was put away
+                }
+            }
             .keepAwake(model.isBusy)
             // Consume a capture hand-off both on change AND on appear — the change can
             // land while the Stitch tab is offscreen (so its onChange never fires).
