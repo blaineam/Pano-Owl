@@ -1,122 +1,62 @@
-# Pano Owl
+<p align="center">
+  <a href="https://wemiller.com/apps/pano-owl/"><img src="docs/readme/icon.png" width="128" height="128" alt="Pano Owl's app icon"></a>
+</p>
 
-**The one-stop shop for panoramas — capture, stitch, correct, and view in 360°,
-built on a modern SwiftUI + Metal pipeline.**
+<h1 align="center">Pano Owl</h1>
 
-Pano Owl 2.0 is a ground-up rebuild of the original OpenCV/UIKit app. It keeps a
-proven native core for the hard geometry (feature matching, bundle adjustment,
-seam finding) and moves every per-pixel stage — projection warp, exposure, HDR,
-deghosting, multi-band blend, tone-map — onto the GPU with Metal. A tile-based,
-out-of-core compositor lets it stitch multi-gigapixel panoramas within a mobile
-memory budget while preserving the bit depth of RAW sources.
+<p align="center"><b>Stitch any panorama, in 360.</b></p>
 
-## Highlights (v2.0 target)
+<p align="center">
+  <a href="https://apps.apple.com/app/id1560273409"><img src="docs/readme/app-store.png" height="44" alt="Get Pano Owl on the App Store"></a>&nbsp;
+  <a href="https://wemiller.com/apps/pano-owl/"><img src="docs/readme/website.png" height="44" alt="See more on the website"></a>
+</p>
 
-- **Reliable N-image stitching** — planar, cylindrical, and 360° spherical
-  projections; rotational (pivot) and planar (scan) capture; grid layouts up to
-  full 360×180; multiple panoramas detected from one mixed set.
-- **HDR + deghosting**, exposure compensation, and **16-bit / RAW depth** kept
-  end to end.
-- **Guided capture** — motion-tracked target reticles, on-device blur detection
-  with re-shoot guidance, telephoto high-res pans, and capture-now / stitch-later.
-  Optionally auto-save each unstitched frame (ProRAW DNG or HEIC) to Photos as
-  you shoot it.
-- **GPS + compass/heading** captured and written as **GPano / GSpherical XMP** so
-  panoramas orient correctly in HTML5 web viewers, the Photos app, and on Apple
-  Vision Pro.
-- **In-app 360 viewer**, Photos import, drag-to-correct distortion, auto horizon
-  leveling, and auto + adjustable crop. **Video → panorama** keyframe extraction.
-- **Shortcuts (App Intents, v2.1)** — `Stitch Panorama` runs the real engine
-  from the Shortcuts app, plus `Get Export Presets` and curated
-  `Get/Set Setting`. Stitching runs ENTIRELY in the background — the shortcut
-  submits an iOS 26 continued-processing task (system progress pill,
-  background-GPU entitlement so Metal keeps running) and finishes instantly,
-  without ever opening Pano Owl; the panorama lands in your Photos library +
-  Files, announced by a notification. Run it from inside Pano Owl with a
-  small photo set to get the finished file returned directly for chaining.
-- **visionOS-ready exports (v2.1)** — the full GPano set (projection,
-  Full/CroppedArea dims, complete pose) embedded via a lossless metadata
-  rewrite that preserves EXIF and GPS, so Photos, web viewers, and visionOS
-  panorama environments recognize every export as a 360.
+<p align="center">
+  <img src="docs/readme/hero.webp" width="100%" alt="Pano Owl on three iPhones and an iPad: guided capture aiming at a dot between tall trees, a panorama in the 360 viewer, the stitching options, and a library of panoramas">
+</p>
 
-## Architecture
+An owl can turn its head most of the way around. You can't, so here's an app for that. Pano Owl helps you photograph everything around you, stitches the pictures into one big panorama, and then lets you step back inside it.
 
-| Layer | What it does |
-|-------|--------------|
-| `PanoOwl/` | SwiftUI app (iOS + iPadOS). Thin — imports only `PanoKit`. |
-| `PanoKit/` | Platform-agnostic engine (SwiftPM). `PanoCore` façade over `PanoStitch`, `PanoMetal`, `PanoVision`, `PanoMetadata`, `PanoCapture`, `PanoViewer`. |
-| `CVBridge` | Narrow C API over a lean `opencv2.xcframework`. OpenCV never leaks past here. |
-| `CVPrebuilt/` | Reproducible recipe for the lean OpenCV binary. |
+It works on iPhone and iPad, from a quick two-photo sweep to a full 360 with a billion pixels. All of the stitching happens on your device.
 
-Keeping the engine UIKit-free means the planned **macOS** (and later visionOS)
-targets are additive, not a rewrite.
+## What the owl can do
 
-## Build
+- **Aims for you.** Point at the dot, and Pano Owl takes the picture by itself. If you move too much, it throws that frame away and lets you try again.
+- **Stitches nearly anything.** Photos, frames from a video, a mixed pile of several panoramas, or a slow slide along a wall. Choose flat, cylindrical or a full sphere.
+- **Handles tricky scenes.** It blends bright and dark exposures into one, and keeps people who walk past from turning into ghosts.
+- **Keeps the detail.** Huge panoramas are built piece by piece, so your device's memory doesn't set the size.
+- **Tidies up.** Straighten the horizon, drag the corners, or let auto-crop find the largest clean rectangle.
+- **Lets you look around.** Drag or move your device to explore a finished 360. Photos, web viewers and Apple Vision Pro recognize it as one too.
 
-The lean `opencv2.xcframework` that `CVBridge` links is **gitignored** (~60 MB),
-so a fresh clone has to build it once — roughly 20 minutes, and only again when
-`OPENCV_VERSION` changes:
+## Get it
 
-```bash
-./CVPrebuilt/build-opencv-xcframework.sh   # vendors into PanoKit/Vendor + cv_headers
-```
+[Pano Owl is on the App Store](https://apps.apple.com/app/id1560273409) for iPhone and iPad, with iOS or iPadOS 26 or later. You buy it once, and everything is included.
 
-Then:
+## Build it yourself
 
-```bash
-xcodegen generate                 # project.yml is the source of truth
+You need a Mac with Apple silicon, a current version of Xcode, and a cup of coffee: the first build makes its own small copy of OpenCV, which takes about 20 minutes. You only do that once.
+
+```sh
+brew install xcodegen cmake ninja
+git clone https://github.com/blaineam/pano-owl.git
+cd pano-owl
+./CVPrebuilt/build-opencv-xcframework.sh
+xcodegen generate
 open PanoOwl.xcodeproj
-# or:
-xcodebuild -scheme PanoOwl -destination 'generic/platform=iOS Simulator' build
 ```
 
-Engine tests:
+Choose the PanoOwl scheme and your own team under Signing, then press Run.
 
-```bash
-cd PanoKit && swift test --no-parallel
-```
+Wondering how it fits a gigapixel into a phone? [How Pano Owl works](docs/HOW-IT-WORKS.md) shows you around.
 
-`--no-parallel` is required, not a preference: a dozen suites measure
-`phys_footprint`, which is per-process, while Swift Testing runs suites
-concurrently — so in parallel a neighbour's allocation lands inside another
-test's measurement window and fails it. See the note in `soren.config.mjs`.
+## Lend a wing
 
-App and UI tests run through Soren (`node ../_shared/soren/soren.mjs run "Pano Owl" <suite>`):
-`ios` / `macos-unit` are the app unit bundles, `ui` / `ui-ipad` / `ui-macos` the XCUITest
-suites, and `all-iphone` runs unit + UI together for the merged coverage figure. The UI
-tests launch the app with the DEBUG-only `-UITestMode` argument
-(`PanoOwl/Sources/App/UITestMode.swift`): scratch storage per launch, a generated photo
-library, Photos writes recorded instead of made, and "From Files" fed generated frames
-that the real engine stitches. `-UITestScenario` seeds the rest (the quality gate, the
-capture and Shortcuts recoveries, the Capture tab's overlay on a simulator without ARKit).
-The Mac UI tests drive `PanoOwlMacUITestHost`, the Mac app under its own bundle id, so a
-test run never touches an installed Pano Owl's data.
-
-## App Store screenshots
-
-```bash
-./Tools/capture_screenshots.sh            # iPhone + iPad, English + the eight other languages
-zsh ../_shared/update-screenshots.sh --skip-capture --no-upload   # frame + review
-node ../_shared/rocket/rocket.mjs shots "Pano Owl" --upload          # capture, frame, upload
-```
-
-The rig runs on its own simulators, sets each one's system language, and uses
-the no-PII demo mode: `-PanoOwlDemo capture` shows the Capture screen over
-bundled imagery, so no camera is needed. Every language gets all four scenes.
-
-Bundle id `com.blainemiller.OwlPano` is preserved from v1 — this ships as the
-next major App Store version, not a new listing.
-
-## Status
-
-Shipping. The OpenCV backend is linked (`PANO_CV_STUB=0`) and the full engine —
-registration, bundle adjustment, multi-band blending, HDR, the out-of-core
-compositor and the reference-free quality gate — is live; see `CHANGELOG.md` for
-what landed when. The **About** tab reports the engine state at runtime.
+Bugs, ideas and pull requests are all welcome. [Open an issue](https://github.com/blaineam/pano-owl/issues), or read [how to contribute](CONTRIBUTING.md) first. We keep things friendly here, and the [code of conduct](CODE_OF_CONDUCT.md) says how. For a security problem, please use **Report a vulnerability** on the Security tab.
 
 ## License
 
-Pano Owl is free software under the [GNU AGPL, version 3 or later](LICENSE). Copyright (C) Blaine Miller.
-The name, icon and artwork are not part of that license: see [TRADEMARKS.md](TRADEMARKS.md).
-Third-party parts keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-Outside contributions need the [contributor agreement](CLA.md).
+Pano Owl's code is free software under the [GNU AGPL, version 3 or later](LICENSE). Read it, learn from it, change it and share it, as long as you pass the same freedoms on.
+
+The name, icon and artwork stay with Pano Owl, and [TRADEMARKS.md](TRADEMARKS.md) explains what that means for a fork. Parts made by other people keep [their own licenses](THIRD-PARTY-NOTICES.md).
+
+<p align="center"><sub>Made by <a href="https://wemiller.com">Blaine Miller</a>, along with <a href="https://wemiller.com/apps/">a whole family of apps</a>.</sub></p>
