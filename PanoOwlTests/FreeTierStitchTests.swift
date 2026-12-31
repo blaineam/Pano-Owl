@@ -138,15 +138,4 @@ struct FreeTierStitchTests {
         #expect(build >= first, "build \(build) would count its own free users as buyers (cutoff \(first))")
         #expect(PanoSuiteConfig.earlierBuyers.stillPaid == false)
     }
-
-    @Test("Plans use this app's product ids and keep to the brand colours")
-    func plans() {
-        for id in PanoSuiteConfig.subscriptionIDs + [PanoSuiteConfig.lifetimeID] {
-            #expect(id.hasPrefix("com.blainemiller.OwlPano."))
-        }
-        #expect(PanoPlans.theme.forbiddenColors.isEmpty)
-        #expect(PanoPlans.content.termsURL != nil && PanoPlans.content.privacyURL != nil)
-        #expect(Bundle.main.url(forResource: "AppleRootCA-G3", withExtension: "cer") != nil,
-                "without Apple's root certificate no Suite plan is ever recognised")
-    }
 }

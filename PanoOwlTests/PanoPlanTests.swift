@@ -137,12 +137,8 @@ struct PanoPlanTests {
         #expect(!w.gate().isPro)
     }
 
-    @Test("The plans screen names the app and its three reasons, and the wording names the month")
+    @Test("The plan wording names the month")
     func plansWording() {
-        let content = PanoPlans.content
-        #expect(content.appName == "Pano Owl")
-        #expect(content.features.count == 3)
-        #expect(!PanoPlans.theme.accent.isEmpty)
         #expect(!PanoPlan.monthText().isEmpty && !PanoPlan.resetText().isEmpty)
         #expect(PanoGate.usedText().contains(PanoPlan.resetText()))
     }

@@ -91,40 +91,122 @@ final class PlansUITests: PanoUITestCase {
         picture("about-pro")
     }
 
+    /// Someone who bought the app before it was free is thanked, and only offered the bigger plans.
+    func testEarlierBuyerIsThankedAndOnlyOfferedBundles() {
+        launch(["earlier-buyer"])
+        tab("About")
+        XCTAssertEqual(str(wait(el("about.plan"))), "You have Pano Owl Pro")
+        button("about.seePlans").hit()
+        wait(el("SuiteShowcaseHeadline"))
+        wait(el("SuiteOffer.\(Self.id)suite.suite.yearly"))
+        for id in Self.ownPlans { XCTAssertFalse(el("SuiteOffer.\(id)").exists, "\(id) is already theirs") }
+        wait(text(containing: "Thank you for buying Pano Owl"))
+        picture("earlier-buyer")
+        button("SuiteShowcaseClose").hit()
+        waitGone(el("SuiteShowcaseHeadline"))
+    }
+
     func testAboutLeadsToThePlans() {
         launch(["free"])
         tab("About")
         XCTAssertTrue(str(wait(el("about.plan"))).contains("is ready to use"))
         picture("about-free")
         button("about.seePlans").hit()
-        wait(text("Every panorama, at full size"))
+        wait(el("SuiteShowcaseHeadline"))
+        wait(el("SuiteOffer.\(Self.id)pro.yearly"))
+        #if os(iOS)
+        XCTAssertTrue(el("SuiteOffer.\(Self.id)pro.yearly").isSelected, "Pano Owl's own yearly plan comes first")
+        #endif
+        for id in Self.ownPlans { XCTAssertTrue(el("SuiteOffer.\(id)").exists, id) }
+        XCTAssertTrue(str(el("SuiteRenewalLine")).contains("$29.99 per year"), str(el("SuiteRenewalLine")))
+        for id in ["SuiteShowcaseRestore", "SuiteShowcaseTerms", "SuiteShowcasePrivacy", "SuiteBundle.suite", "SuiteBundle.ultimate"] {
+            XCTAssertTrue(el(id).exists, id)
+        }
+        let note = str(el("SuiteSupportNote"))
+        XCTAssertTrue(note.contains("completely optional") && note.contains("the app keeps working either way"), note)
+        picture("plans-screen")
+        button("SuiteShowcaseClose").hit()
+        waitGone(el("SuiteShowcaseHeadline"))
     }
 
+    fileprivate static let id = "com.blainemiller.OwlPano."
+    fileprivate static let ownPlans = ["pro.monthly", "pro.yearly", "lifetime"].map { id + $0 }
+    fileprivate static let bundlePlans = ["suite.monthly", "suite.yearly", "ultimate.monthly", "ultimate.yearly", "ultimate.lifetime"]
+        .map { id + "suite." + $0 }
+
     #if os(iOS)
-    /// The plans screen with real product data (the local StoreKit configuration), a purchase, and
-    /// the app unlocking.
-    func testPlansAndPurchase() throws {
+    /// One picture for each purchase in App Store Connect, opened on that purchase (attachments `review-<product id>`).
+    func testReviewPictureOfEveryPurchase() {
+        for id in Self.ownPlans + Self.bundlePlans {
+            launch(["free"], extra: ["-PanoOwlPlans", id])
+            let tile = wait(el("SuiteOffer.\(id)"))
+            XCTAssertTrue(tile.isSelected, "\(id) must be the selected purchase")
+            Thread.sleep(forTimeInterval: 3)   // the sheet and its pictures settle
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "review-\(id)"
+            shot.lifetime = .keepAlways
+            add(shot)
+            app.terminate()
+        }
+    }
+
+    private func storeSession() throws -> SKTestSession {
         let session = try SKTestSession(configurationFileNamed: "PanoOwl")
         session.resetToDefaultState()
         session.clearTransactions()
         session.disableDialogs = true
+        return session
+    }
 
+    private func openPlansFromAbout() {
         launch(["store"])
         tab("About")
-        button("about.seePlans").hit()
-        for (name, price) in [("Pano Owl Monthly", "$3.99"), ("Pano Owl Yearly", "$29.99"), ("Lifetime", "$79.99")] {
-            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
-            wait(row)
-            XCTAssertTrue(row.label.contains(price), "\(name): \(row.label)")
+        wait(button("about.seePlans")).hit()
+        wait(el("SuiteShowcaseHeadline"))
+    }
+
+    /// The plans screen with real product data (the local StoreKit configuration), a purchase, and
+    /// the app unlocking.
+    func testPlansAndPurchase() throws {
+        let session = try storeSession()
+        openPlansFromAbout()
+        for (id, price) in zip(Self.ownPlans, ["$3.99", "$29.99", "$79.99"]) {
+            let tile = wait(el("SuiteOffer.\(id)"))
+            XCTAssertTrue(tile.label.contains(price), "\(id): \(tile.label)")
         }
         wait(el("SuiteRenewalLine"))
-        XCTAssertTrue(app.buttons["Restore purchases"].exists)
-        picture("plans-screen")
+        picture("store-prices")
 
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lifetime'")).firstMatch.hit()
-        app.buttons["Unlock for good"].hit()
+        el("SuiteOffer.\(Self.id)lifetime").hit()
+        wait(button("SuiteShowcaseBuy"), text: "CONTAINS", "$79.99")
+        button("SuiteShowcaseBuy").hit()
         wait(el("about.plan"), text: "==", "You have Pano Owl Pro", 30)
+        waitGone(el("SuiteShowcaseHeadline"))
         picture("unlocked")
+        _ = session
+    }
+
+    /// A Miller Suite plan bought here opens Pano Owl, and then only Ultimate is still for sale.
+    func testBuyingMillerSuiteUnlocksPanoOwl() throws {
+        let session = try storeSession()
+        openPlansFromAbout()
+        let suite = wait(button("SuiteBundle.suite"))
+        reveal(suite, in: el("SuiteShowcasePage"))
+        suite.hit()
+        let yearly = wait(el("SuiteOffer.\(Self.id)suite.suite.yearly"))
+        XCTAssertTrue(yearly.isSelected)
+        XCTAssertTrue(yearly.label.contains("$119.99"), yearly.label)
+        picture("suite-plans")
+        button("SuiteShowcaseBuy").hit()
+        wait(el("about.plan"), text: "==", "You have Pano Owl Pro", 30)
+        waitGone(el("SuiteShowcaseHeadline"))
+
+        button("about.seePlans").hit()
+        wait(el("SuiteOffer.\(Self.id)suite.ultimate.yearly"))
+        XCTAssertFalse(el("SuiteBundle.suite").exists)
+        for id in Self.ownPlans { XCTAssertFalse(el("SuiteOffer.\(id)").exists, id) }
+        picture("after-suite")
+        _ = session
     }
     #endif
 }
