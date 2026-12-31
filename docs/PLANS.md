@@ -29,11 +29,36 @@ Suite or Ultimate plan bought in any app; or having bought Pano Owl before it wa
 ## Where it lives
 
 `Suite/PanoPlan.swift` rules, no StoreKit · `Suite/PanoSuite.swift` who has paid ·
-`Suite/PanoPlansView.swift` screens · `Packages/MillerSuite` shared purchase code (copied by
-`Scripts/sync-miller-suite.sh`, don't edit).
+`Suite/PanoPlansView.swift` notices, and the plans screen's store · `Suite/PaywallContent.swift` what the plans
+screen shows (pictures in `Resources/Pano Owl paywall.xcassets` and `Bundle icons.xcassets`) ·
+`Packages/MillerSuite` shared purchase code and the screen itself (copied by `Scripts/sync-miller-suite.sh`, don't edit).
 
 `PanoOwl/Resources/Suite/MillerSuiteRegistry.json` (which apps the Suite covers) is private and
-git-ignored. Without it the app builds and its own plans work, but a Suite plan unlocks nothing.
+git-ignored. Without it the app builds and plans bought in Pano Owl work, but a Suite plan bought in another app
+unlocks nothing and the bundle pictures show only Pano Owl's icon. Don't submit such a build.
+
+## The plans screen
+
+The shared `SuiteShowcaseView`. Everything the app sells is on it, with the App Store's own prices:
+
+| Purchase | Product id (`com.blainemiller.OwlPano.…`) |
+|---|---|
+| Pano Owl Pro | `pro.monthly`, `pro.yearly` (selected at first), `lifetime` |
+| Miller Suite | `suite.suite.monthly`, `suite.suite.yearly` |
+| Ultimate | `suite.ultimate.monthly`, `suite.ultimate.yearly`, `suite.ultimate.lifetime` |
+
+`PanoOwned` decides what is still for sale. Earlier buyers and lifetime owners see only the bundles, a Suite
+member sees only Ultimate, and with Ultimate the button in About goes away.
+
+A debug build opens the screen on one purchase with `-UITestMode YES -UITestScenario free -PanoOwlPlans <product id>`
+(listed prices, nothing can be bought). `PlansUITests/testReviewPictureOfEveryPurchase` makes one App Review picture
+for each purchase that way.
+
+## Sharing with the other apps
+
+`MillerSuiteIdentifier` in both Info.plists names the shared keychain groups and the iCloud container; the
+entitlements list them. `MillerSuiteCloudKit` is only in the iPhone and iPad Info.plist. The Mac UI-test host has neither
+iCloud nor keychain groups and shares nothing.
 
 ## Release day, in this order
 

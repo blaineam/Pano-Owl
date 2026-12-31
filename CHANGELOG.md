@@ -21,8 +21,18 @@ Free to use, with Pano Owl Pro.
 - Shortcuts follow the same rules, and say when the free panorama is used before
   doing any work.
 
+- A new plans screen: a picture of each thing Pro adds, the price and renewal terms always in
+  view, and Miller Suite and Ultimate (also as a one-time purchase) below Pano Owl's own plans.
+  It never offers something you already have.
+
 ### Changed
-- Everyone who bought Pano Owl before 2.7.0 keeps everything.
+- Everyone who bought Pano Owl before 2.7.0 keeps everything, and is thanked on the plans screen.
+- With Pro, About still leads to the plans, for Miller Suite and Ultimate.
+- Suite purchases are shared with the owner's other apps the standard way (MillerSuite at ark
+  1ec8b2b): both shared keychain groups and your private iCloud database. TestFlight and App
+  Review purchases unlock too, also on a Mac, and a refunded plan stops counting.
+- A plan bought in Pano Owl opens Pano Owl even if the shared record can't be read.
+- The support note has its new wording, in all nine languages.
 
 ## [2.6.1] — 2026-12-09
 
