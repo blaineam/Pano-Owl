@@ -212,7 +212,7 @@ final class PlansUITests: PanoUITestCase {
 }
 
 #if os(iOS)
-/// Run-only additions (not committed): every purchase buys and unlocks, and comes back after a relaunch and Restore.
+/// Every purchase buys and unlocks, and comes back after a relaunch and Restore.
 extension PlansUITests {
     private func sweepSession() throws -> SKTestSession {
         let session = try SKTestSession(configurationFileNamed: "PanoOwl")
@@ -236,7 +236,7 @@ extension PlansUITests {
             _ = session
         }
     }
-    func testSweepRestore() async throws {
+    @MainActor func testSweepRestore() async throws {   // async, so it needs saying: the app is launched on the main thread
         let session = try sweepSession()
         for id in [Self.ownPlans[2], Self.bundlePlans[4]] {
             session.clearTransactions()
