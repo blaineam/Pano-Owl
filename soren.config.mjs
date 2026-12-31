@@ -209,7 +209,8 @@ export default {
       xcodegen: true,
       destination: 'platform=macOS',
       extraArgs: ['CODE_SIGNING_ALLOWED=YES', 'CODE_SIGN_IDENTITY=-', '-parallel-testing-enabled', 'NO'],
-      description: 'macOS UI tests (XCUITest, -UITestMode, isolated bundle id)',
+      vm: true, // in the QA VM: on this Mac the test app cannot come to the front while the screen is locked or in use. If every control reads Disabled, a leftover system permission dialog (e.g. Photos, from another app's suite) is covering the guest: `ssh admin@<guest> 'killall UserNotificationCenter; tccutil reset Photos'`
+      description: 'macOS UI tests (XCUITest, -UITestMode, isolated bundle id, in the QA VM)',
       tags: ['regression', 'ui'],
     },
 
