@@ -160,13 +160,117 @@ struct PanoExporter {
                                           sphere: sphere, heading: heading), into: url)
     }
 
-    /// Write GPS (lat/lon/alt) EXIF into the file. Reliable for HEIC/JPEG; PNG GPS
-    /// support is best-effort. Re-encodes via ImageIO, so it MERGES the source's
-    /// existing properties (EXIF/TIFF/etc.) instead of stripping them — and must
-    /// run BEFORE `injectGPano` (which is a lossless metadata-only rewrite).
+    /// Write GPS (lat/lon/alt/heading) EXIF into the file via a **lossless
+    /// metadata-only rewrite** — the same `CGImageDestinationCopyImageSource`
+    /// trick as `injectGPano`, so the pixels are copied byte-for-byte instead of
+    /// decoded and re-encoded.
+    ///
+    /// This used to be a full ImageIO re-encode (`CreateImageAtIndex` +
+    /// `AddImage` + `Finalize`), which realized the whole panorama a second time:
+    /// `FootprintProbe` measured a single encode of the 12449×8091 (100 MP)
+    /// canvas transiently allocating ~1.6 GB inside `CGImageDestinationFinalize`,
+    /// so every geotagged export paid that peak TWICE (once in
+    /// `OutOfCoreCompositor.encodeRaw`, once here) — plus a second lossy HEIC
+    /// generation. The metadata copy has no such peak.
+    ///
+    /// The `merge` flag is load-bearing and container-dependent: with
+    /// `kCGImageDestinationMergeMetadata: true` the HEIC writer silently DROPS
+    /// `exif:`-namespace tags (GPano's own namespace survives merge fine, which
+    /// is why `injectGPano` can use it), and the file comes back with no GPS
+    /// dictionary at all. Replace mode writes them. To make replace safe we seed
+    /// the metadata from the source's own tags, so replacing loses nothing —
+    /// including a GPano packet written earlier.
+    ///
+    /// The readback is verified; if a container ever refuses the metadata path
+    /// entirely we fall back to the old re-encode rather than silently dropping
+    /// the geotag. Verified against HEIC/JPEG/PNG, so the fallback is cold in
+    /// practice — it exists for platform/format drift.
     static func injectGPS(_ geo: PanoGeoTag, into url: URL) {
-        guard let lat = geo.latitude, let lon = geo.longitude,
-              let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let lat = geo.latitude, let lon = geo.longitude else { return }
+        if writeGPSMetadata(lat: lat, lon: lon, geo: geo, into: url),
+           readsBackGPS(lat: lat, from: url) { return }
+        reencodeWithGPS(lat: lat, lon: lon, geo: geo, into: url)
+    }
+
+    /// EXIF GPS coordinates travel through XMP as `"DDD,MM.mmmK"` (degrees, decimal
+    /// minutes, hemisphere letter) — ImageIO's own writer emits exactly this form,
+    /// and it's what its XMP→EXIF mapping parses back into the GPS dictionary.
+    private static func gpsDMS(_ v: Double, positive: String, negative: String) -> String {
+        let a = abs(v)
+        let degrees = Int(a)
+        let minutes = (a - Double(degrees)) * 60
+        return "\(degrees),\(String(format: "%.6f", minutes))\(v >= 0 ? positive : negative)"
+    }
+
+    /// Scalar EXIF GPS fields are rationals in XMP (`"50/1"`). A fixed 1000
+    /// denominator keeps sub-metre altitude and fractional headings exact enough.
+    private static func gpsRational(_ v: Double) -> String {
+        let den = 1000.0
+        return "\(Int((abs(v) * den).rounded()))/\(Int(den))"
+    }
+
+    /// The metadata-only path. Returns false only if ImageIO refused the copy.
+    private static func writeGPSMetadata(lat: Double, lon: Double,
+                                         geo: PanoGeoTag, into url: URL) -> Bool {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let type = CGImageSourceGetType(src) else { return false }
+        // Seed from the file's existing tags so the replace-mode write below is
+        // additive in effect: GPano, EXIF dims, everything already there survives.
+        let md = CGImageSourceCopyMetadataAtIndex(src, 0, nil)
+            .flatMap { CGImageMetadataCreateMutableCopy($0) } ?? CGImageMetadataCreateMutable()
+        CGImageMetadataRegisterNamespaceForPrefix(md, kCGImageMetadataNamespaceExif,
+                                                  kCGImageMetadataPrefixExif, nil)
+        func set(_ key: String, _ value: String) {
+            CGImageMetadataSetValueWithPath(md, nil, "exif:\(key)" as CFString, value as CFString)
+        }
+        set("GPSLatitude", gpsDMS(lat, positive: "N", negative: "S"))
+        set("GPSLatitudeRef", lat >= 0 ? "N" : "S")
+        set("GPSLongitude", gpsDMS(lon, positive: "E", negative: "W"))
+        set("GPSLongitudeRef", lon >= 0 ? "E" : "W")
+        if let alt = geo.altitude {
+            // GPSAltitude is unsigned; the ref carries the sign (0 above sea level, 1 below).
+            set("GPSAltitude", gpsRational(alt))
+            set("GPSAltitudeRef", alt >= 0 ? "0" : "1")
+        }
+        if let h = geo.headingDegrees {
+            set("GPSImgDirection", gpsRational(h))
+            set("GPSImgDirectionRef", "T")   // true north, not magnetic
+        }
+
+        let tmp = url.deletingLastPathComponent()
+            .appendingPathComponent(".gps-\(UUID().uuidString).\(url.pathExtension)")
+        guard let dst = CGImageDestinationCreateWithURL(tmp as CFURL, type, 1, nil) else { return false }
+        let options: [CFString: Any] = [
+            kCGImageDestinationMergeMetadata: false,   // see note above: merge drops exif: on HEIC
+            kCGImageDestinationMetadata: md,
+        ]
+        guard CGImageDestinationCopyImageSource(dst, src, options as CFDictionary, nil) else {
+            try? FileManager.default.removeItem(at: tmp)
+            return false
+        }
+        guard (try? FileManager.default.replaceItemAt(url, withItemAt: tmp)) != nil else {
+            try? FileManager.default.removeItem(at: tmp)
+            return false
+        }
+        return true
+    }
+
+    /// Cheap confirmation that the XMP→EXIF mapping actually produced a GPS
+    /// dictionary — reads properties only, never decodes pixels.
+    private static func readsBackGPS(lat: Double, from url: URL) -> Bool {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let gps = props[kCGImagePropertyGPSDictionary] as? [CFString: Any],
+              let readLat = gps[kCGImagePropertyGPSLatitude] as? Double else { return false }
+        return abs(readLat - abs(lat)) < 0.001
+    }
+
+    /// Fallback only: the old full re-encode. Realizes the whole image (see the
+    /// footprint note on `injectGPS`) and drops any XMP already in the file, so
+    /// it stays the last resort and must run before `injectGPano`.
+    private static func reencodeWithGPS(lat: Double, lon: Double,
+                                        geo: PanoGeoTag, into url: URL) {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
               let type = CGImageSourceGetType(src),
               let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
         var gps: [CFString: Any] = [
