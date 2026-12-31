@@ -41,7 +41,7 @@ LEVELS = [1, 4, 16]
 
 
 def sh(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True)
+    return subprocess.run(cmd, capture_output=True, text=True)  # nosemgrep: dangerous-subprocess-use-audit (fixed commands, no shell)
 
 
 def have_magick():
