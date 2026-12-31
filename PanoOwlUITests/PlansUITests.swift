@@ -245,7 +245,8 @@ extension PlansUITests {
             wait(el("SuiteShowcaseHeadline"))
             _ = try await session.buyProduct(identifier: id)
             let restore = el("SuiteShowcaseRestore")
-            if restore.exists { restore.hit() }
+            // The app may hear of the purchase by itself and close the plans; Restore is tapped while it is there.
+            if !restore.waitForNonExistence(timeout: 5) { restore.hit() }
             wait(el("about.plan"), text: "==", "You have Pano Owl Pro", 30)
             app.terminate()
         }

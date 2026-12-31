@@ -173,6 +173,11 @@ final class LibraryModel {
             authorized = true; assetIDs = []; return
         }
         #if DEBUG
+        // Unit tests run inside the app: a Photos sheet raised there stays on screen after the run and
+        // covers whatever the next test clicks.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            authorized = false; assetIDs = []; return
+        }
         // UI tests: a fixed fake library, and never the system permission sheet.
         if UITestMode.isActive {
             authorized = !UITestMode.has(.photosDenied)
