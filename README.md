@@ -113,3 +113,10 @@ Shipping. The OpenCV backend is linked (`PANO_CV_STUB=0`) and the full engine â€
 registration, bundle adjustment, multi-band blending, HDR, the out-of-core
 compositor and the reference-free quality gate â€” is live; see `CHANGELOG.md` for
 what landed when. The **About** tab reports the engine state at runtime.
+
+## License
+
+Pano Owl is free software under the [GNU AGPL, version 3 or later](LICENSE). Copyright (C) Blaine Miller.
+The name, icon and artwork are not part of that license: see [TRADEMARKS.md](TRADEMARKS.md).
+Third-party parts keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Outside contributions need the [contributor agreement](CLA.md).

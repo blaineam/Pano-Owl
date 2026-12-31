@@ -42,3 +42,8 @@ CVPrebuilt/build.log
 PanoOwlTests/Resources/Kitchen/
 
 soren-artifacts/
+
+# Test photos live outside the repository (docs/corpus.md)
+PanoOwlCorpus/
+xcuserdata/
+.claude/settings.local.json
