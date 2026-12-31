@@ -1,0 +1,14 @@
+{
+  "versions": [{"file": "project.yml", "match": "MARKETING_VERSION: \"([\\d.]+)\""}],
+  "workflows": ["apple-release.yml"],
+  "stages": "pipeline",
+  "storeText": {"apple": ["appstore-metadata*.md"]},
+  "apple": {
+    "bundleId": "com.blainemiller.OwlPano",
+    "platforms": ["IOS"],
+    "builder": "xcode-cloud",
+    "manualRelease": true,
+    "project": "PanoOwl.xcodeproj",
+    "scheme": "PanoOwl"
+  }
+}
