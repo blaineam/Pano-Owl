@@ -145,6 +145,18 @@ struct FreePlanCard: View {
     }
 }
 
+/// The way to the plans from the library's top corner, in the screen's own colors. Quiet once something is owned, and until the App Store has answered,
+/// so someone who paid never sees it bright.
+struct PlansCornerButton: View {
+    @State private var gate = PanoGate.shared
+    @State private var showPlans = false
+
+    var body: some View {
+        SuitePlansButton(owned: !gate.showsLimits, colors: [PanoTheme.violet, PanoTheme.royalBlue]) { showPlans = true }
+            .sheet(isPresented: $showPlans) { PanoPlansSheet() }
+    }
+}
+
 /// About tab: which plan this is, and how to change it.
 struct PlanSection: View {
     @State private var gate = PanoGate.shared

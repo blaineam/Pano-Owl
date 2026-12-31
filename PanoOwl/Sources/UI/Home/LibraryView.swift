@@ -34,6 +34,7 @@ struct LibraryView: View {
             }
             .navigationTitle("Pano Owl")
             .toolbar {
+                ToolbarItem(placement: .primaryAction) { PlansCornerButton() }
                 ToolbarItem(placement: .primaryAction) {
                     Button { presentFiles() } label: { Label("Open from Files", systemImage: "folder") }
                         .accessibilityIdentifier("library.openFiles")
