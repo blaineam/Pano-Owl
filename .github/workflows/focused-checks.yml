@@ -1,6 +1,6 @@
 # What the new paywall changed, on GitHub's Macs: it builds, opens over the last release's data, sells and restores every
 # purchase, and earlier buyers keep everything. No secrets. Prices in PanoOwl.storekit are for tests.
-name: focused checks
+name: full checks
 on:
   push: { branches: [pano-checks-planfix] }
   workflow_dispatch:
@@ -14,7 +14,7 @@ env:
 jobs:
   app:
     runs-on: xcode-27
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,11 +45,11 @@ jobs:
       - name: Free panorama, earlier buyers, plans (iPhone)
         run: |
           xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwl -destination "platform=iOS Simulator,id=$IPHONE" \
-            -only-testing:PanoOwlTests/FreeTierStitchTests -only-testing:PanoOwlTests/PlansScreenTests -only-testing:PanoOwlTests/PanoPlanTests -only-testing:PanoOwlTests/PendingCaptureStoreTests -only-testing:PanoOwlUITests/PlansUITests $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd" $ADHOC
+            $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd" $ADHOC
       - name: Plans (iPad)
         run: |
           xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwl -destination "platform=iOS Simulator,id=$IPAD" \
-            -only-testing:PanoOwlUITests/PlansUITests $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd" $ADHOC
+            -only-testing:PanoOwlUITests $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd" $ADHOC
       - name: Opens over the last release's data
         run: |
           build() { xcodebuild build -project PanoOwl.xcodeproj -scheme PanoOwl -destination "platform=iOS Simulator,id=$IPHONE" $TRUST $ADHOC -derivedDataPath "$1"; }
@@ -74,8 +74,17 @@ jobs:
       - name: Plan rules on the Mac
         if: ${{ !cancelled() }}
         run: |
-          xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwlMac -destination 'platform=macOS' $TRUST -derivedDataPath "$RUNNER_TEMP/dd-mac" CODE_SIGNING_ALLOWED=NO \
-            -only-testing:PanoOwlMacTests/PlansScreenTests -only-testing:PanoOwlMacTests/PanoPlanTests -only-testing:PanoOwlMacTests/PendingCaptureStoreTests
+          xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwlMac -destination 'platform=macOS' $TRUST -derivedDataPath "$RUNNER_TEMP/dd-mac" CODE_SIGNING_ALLOWED=NO
       - name: Builds for the Mac
         run: |
           xcodebuild build -project PanoOwl.xcodeproj -scheme PanoOwlMac -destination 'platform=macOS' $TRUST -derivedDataPath "$RUNNER_TEMP/dd-mac" CODE_SIGNING_ALLOWED=NO
+      - name: Engine tests
+        if: ${{ !cancelled() }}
+        run: swift test --package-path PanoKit --no-parallel
+      - name: Quality-check tool tests
+        if: ${{ !cancelled() }}
+        run: swift test --package-path Tools/panocheck
+      - name: Mac screens
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwlMacUITests -destination 'platform=macOS' $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd-mac" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
