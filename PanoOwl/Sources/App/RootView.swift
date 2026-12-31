@@ -42,6 +42,10 @@ struct RootView: View {
         return false
     }
     @State private var showDemo = RootView.demoViewer
+    #if DEBUG
+    /// `-PanoOwlPlans <product id>`: the App Review picture of one purchase.
+    @State private var showCapturePlans = PlansCapture.focus != nil
+    #endif
     /// Shortcuts-initiated stitch running in this process (continued task or
     /// inline) — the owl progress screen overlays the tabs while it works.
     @State private var intentActivity = IntentStitchActivity.shared
@@ -72,6 +76,9 @@ struct RootView: View {
         }
         .environment(handoff)
         .suiteOffer(PlansOffer.center) { PanoPlansSheet() }
+        #if DEBUG
+        .sheet(isPresented: $showCapturePlans) { PanoPlansSheet() }
+        #endif
         // Back in the library after a stitch. The capture tab is never a calm moment.
         .onChange(of: selection) { _, tab in
             if tab == .library { PlansOffer.center.calmMoment() } else { PlansOffer.center.startedSomething() }

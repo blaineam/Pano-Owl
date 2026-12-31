@@ -10,7 +10,7 @@
 	<key>com.apple.developer.background-tasks.continued-processing.gpu</key>
 	<true/>
 	<!-- Miller Suite: a plan bought in one app unlocks the others, on this device -->
-	<!-- (keychain group) and on the person's other devices (their own iCloud).   -->
+	<!-- (keychain groups) and on the person's other devices (their own iCloud).  -->
 	<key>com.apple.developer.icloud-container-identifiers</key>
 	<array>
 		<string>iCloud.com.blainemiller.suite</string>
@@ -21,6 +21,9 @@
 	</array>
 	<key>keychain-access-groups</key>
 	<array>
+		<!-- The app's own group stays first: items saved without a group go there. -->
+		<string>$(AppIdentifierPrefix)com.blainemiller.OwlPano</string>
+		<string>$(AppIdentifierPrefix)com.blainemiller.suite</string>
 		<string>$(AppIdentifierPrefix)com.blainemiller.suite.entitlement</string>
 	</array>
 </dict>

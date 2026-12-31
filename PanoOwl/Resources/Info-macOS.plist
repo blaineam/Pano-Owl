@@ -34,5 +34,10 @@
 	<string>Pano Owl saves finished panoramas back to your photo library with full quality and metadata.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Pano Owl imports your photos to stitch them into panoramas and opens existing panoramas to view in 360.</string>
+	<!-- Miller Suite: MillerSuite derives the shared keychain groups and iCloud container from this. -->
+	<key>MillerSuiteIdentifier</key>
+	<string>com.blainemiller.suite</string>
+	<!-- No MillerSuiteCloudKit here: a Mac reads its signed entitlements instead, and the UI-test host -->
+	<!-- shares this file without having iCloud. -->
 </dict>
 </plist>

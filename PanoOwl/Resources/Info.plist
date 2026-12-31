@@ -80,5 +80,11 @@
 	<string>Pano Owl can tag your panoramas with the capture location and compass heading so web and Vision Pro viewers orient them correctly.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Pano Owl uses motion sensors to guide your capture sweep and to record the orientation of each panorama.</string>
+	<!-- Miller Suite: MillerSuite derives the shared keychain groups and iCloud container from this. -->
+	<key>MillerSuiteIdentifier</key>
+	<string>com.blainemiller.suite</string>
+	<!-- Goes with the iCloud entitlement: CKContainer stops the app in a build that lacks it. -->
+	<key>MillerSuiteCloudKit</key>
+	<true/>
 </dict>
 </plist>

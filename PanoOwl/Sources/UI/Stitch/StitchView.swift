@@ -134,7 +134,7 @@ struct StitchView: View {
             VStack(spacing: 8) {
                 Text(PanoGate.usedText()).accessibilityIdentifier("stitch.locked.message")
                 Text("Your photos are untouched. With a plan you can stitch them right now.")
-                Text("Bought Pano Owl before it was free? Open the plans and tap Restore purchases.")
+                Text("Bought Pano Owl before it was free? Open the plans and tap Restore.")
                     .font(.caption)
             }
         } actions: {

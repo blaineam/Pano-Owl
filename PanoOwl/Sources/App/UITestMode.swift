@@ -64,6 +64,8 @@ enum UITestMode {
         case free
         /// The free tier with this month's panorama already kept (from another set).
         case freeUsed = "free-used"
+        /// Bought Pano Owl before it was free: Pro, and thanked on the plans screen.
+        case earlierBuyer = "earlier-buyer"
         /// The free tier, asking the real purchase code: for the plans screen against a local
         /// StoreKit configuration.
         case store
@@ -132,6 +134,8 @@ enum UITestMode {
     private static func seed() {
         PanoGate.shared.apply(isPro: !(has(.free) || has(.freeUsed) || has(.store)))
         if has(.freeUsed) { PanoGate.shared.keep("uitest-earlier-set") }
+        if has(.earlierBuyer) { PanoSuite.shared.seedForUITest(PanoOwned(boughtEarlier: true)) }
+        else if PanoGate.shared.isPro { PanoSuite.shared.seedForUITest(PanoOwned(products: [PanoSuiteConfig.lifetimeID])) }
         if has(.resume) { seedPendingCapture() }
         if has(.intentOverlay) {
             IntentStitchActivity.shared.begin(photoCount: 6)

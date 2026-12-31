@@ -1,86 +1,104 @@
 import SwiftUI
 import MillerSuite
 
-/// The plans screen and the notices that lead to it. Prices always come from the App Store.
+/// The plans screen's store and the words around it. What it shows is in PaywallContent.swift.
+/// Buying stays in the shared `SuitePaywallModel`, and `PanoSuite` answers what is already owned.
+@MainActor
 enum PanoPlans {
-    /// Pano Owl's violet to royal blue, lightened until it reads on the dark ground: the accent is
-    /// 5.2:1 or better there, and the dark label on the button 6.3:1.
-    static let theme = SuiteTheme(
-        background: ["#120B2B", "#16173F"],
-        surface: "#231A47",
-        surfaceStroke: "#3D3170",
-        accent: ["#9B7DFF", "#6D8BFF"],
-        textPrimary: "#F5F2FF",
-        textSecondary: "#B9B0DB",
-        onAccent: "#0D0824",
-        cornerRadius: 16,
-        surfaceStyle: .solid)
-
-    @MainActor static var content: SuitePaywallContent {
-        SuitePaywallContent(
-            appName: "Pano Owl",
-            headline: String(localized: "Every panorama, at full size"),
-            covers: String(localized: "Get Pano Owl Pro, or have it included with Miller Suite or Ultimate."),
-            features: [
-                .init(title: String(localized: "Unlimited panoramas"),
-                      detail: String(localized: "Keep as many as you like. Free includes one each month."),
-                      symbol: "infinity"),
-                .init(title: String(localized: "Full-size export"),
-                      detail: String(localized: "Save every pixel your photos hold. Free panoramas are up to 100 MP."),
-                      symbol: "arrow.up.left.and.arrow.down.right"),
-                .init(title: String(localized: "Shortcuts too"),
-                      detail: String(localized: "The Stitch Panorama action runs as often as you want, at full size."),
-                      symbol: "square.stack.3d.up"),
-            ],
-            hero: AnyViewBox(PlansHero()),
-            termsURL: PanoSuiteConfig.termsURL,
-            privacyURL: PanoSuiteConfig.privacyURL)
+    /// Wording Blaine approved; the same in every app.
+    static var supportNote: String {
+        String(localized: "Paid features are completely optional. This is one of more than 24 apps that one person makes as a hobby project, not as a full-time job. Your support funds new features and the fixes each new device and software update requires. If you find it useful, it is appreciated, and the app keeps working either way.")
     }
-}
 
-/// iPad and Mac: three overlapping frames settling into one wide panorama.
-private struct PlansHero: View {
-    var body: some View {
-        ZStack {
-            PanoTheme.backgroundGradient
-            HStack(spacing: -34) {
-                ForEach(0..<3, id: \.self) { i in
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(.white.opacity(0.10 + Double(i) * 0.05))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.45), lineWidth: 1.5))
-                        .frame(width: 118, height: 132)
-                        .rotationEffect(.degrees(Double(i - 1) * 5))
-                }
-            }
-            Image(systemName: "pano")
-                .font(.system(size: 54, weight: .light))
-                .foregroundStyle(.white)
-        }
+    static func content(for owned: PanoOwned) -> SuiteShowcaseContent {
+        .panoOwl(thanks: owned.boughtEarlier
+                 ? String(localized: "Thank you for buying Pano Owl when it was a paid app. You keep everything.") : nil)
+    }
+
+    /// Pano Owl Pro (monthly, yearly, lifetime), Miller Suite and Ultimate, with the App Store's own prices.
+    static func store(owned: @escaping @MainActor () -> PanoOwned = { PanoSuite.shared.owned },
+                      refresh: @escaping @MainActor () async -> Void = { await PanoSuite.shared.refreshAfterPurchase() })
+        -> SuiteModelShowcaseStore {
+        let model = SuitePaywallModel(bundleID: PanoSuiteConfig.bundleID, family: .utility,
+                                      lifetimeProductID: PanoSuiteConfig.lifetimeID,
+                                      ownSubscriptionIDs: PanoSuiteConfig.subscriptionIDs, ownName: "Pano Owl")
+        model.onPurchased = refresh
+        return SuiteModelShowcaseStore(model: model) { id, tier in owned().has(id, tier: tier) }
+    }
+
+    fileprivate static func storeForThisLaunch() -> any SuiteShowcaseStore {
+        #if DEBUG
+        if PlansCapture.usesListedPrices { return CapturePlansStore() }
+        #endif
+        return store()
+    }
+
+    fileprivate static var focus: String? {
+        #if DEBUG
+        return PlansCapture.focus
+        #else
+        return nil
+        #endif
     }
 }
 
 /// The plans, as a sheet. Closes itself once something is unlocked.
 struct PanoPlansSheet: View {
-    @State private var model = SuitePaywallModel(bundleID: PanoSuiteConfig.bundleID, family: .utility,
-                                                 lifetimeProductID: PanoSuiteConfig.lifetimeID,
-                                                 ownSubscriptionIDs: PanoSuiteConfig.subscriptionIDs,
-                                                 ownName: "Pano Owl")
+    @State private var store = PanoPlans.storeForThisLaunch()
+    @State private var suite = PanoSuite.shared
+    @State private var gate = PanoGate.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        SuitePaywallView(model: model, content: PanoPlans.content, theme: PanoPlans.theme)
-            .onAppear { PlansOffer.center.plansOpened() }
-            .task {
-                model.onPurchased = {
-                    await PanoSuite.shared.refresh()
-                    if PanoGate.shared.isPro { dismiss() }
-                }
-            }
-            #if os(macOS)
-            .frame(minWidth: 760, idealWidth: 860, minHeight: 620, idealHeight: 700)
-            #endif
+        SuiteShowcaseView(store: store, content: PanoPlans.content(for: suite.owned), style: .panoOwl, focus: PanoPlans.focus) { _ in
+            dismiss()
+        }
+        .onAppear { PlansOffer.center.plansOpened() }
+        .task { await suite.refresh() }
+        // Restored, or unlocked by a purchase in another app while this was open.
+        .onChange(of: gate.isPro) { _, isPro in if isPro { dismiss() } }
     }
 }
+
+#if DEBUG
+/// App Review pictures and UI tests: `-PanoOwlPlans <product id>` opens the plans at launch with that purchase selected.
+enum PlansCapture {
+    static let focus: String? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-PanoOwlPlans"), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }()
+    /// The simulator has no App Store catalogue, so these launches show the listed prices and can't buy anything.
+    /// UI tests with the `store` scenario use a local StoreKit configuration instead.
+    static var usesListedPrices: Bool { UITestMode.has(.store) ? false : focus != nil || UITestMode.isActive }
+}
+
+@MainActor @Observable
+final class CapturePlansStore: SuiteShowcaseStore {
+    private static let listed: [(id: String, price: String)] = [
+        (PanoSuiteConfig.monthlyID, "3.99"), (PanoSuiteConfig.yearlyID, "29.99"), (PanoSuiteConfig.lifetimeID, "79.99"),
+        ("com.blainemiller.OwlPano.suite.suite.monthly", "14.99"), ("com.blainemiller.OwlPano.suite.suite.yearly", "119.99"),
+        ("com.blainemiller.OwlPano.suite.ultimate.monthly", "17.99"), ("com.blainemiller.OwlPano.suite.ultimate.yearly", "149.99"),
+        ("com.blainemiller.OwlPano.suite.ultimate.lifetime", "499.99"),
+    ]
+
+    var offers: [SuiteShowcaseOffer] {
+        let owned = PanoSuite.shared.owned
+        return Self.listed.map { id, price in
+            let tier = SuiteProductID.parse(id)?.tier
+            let (name, term): (String, SuiteShowcaseOffer.Term) = id.hasSuffix("monthly") ? ("Monthly", .monthly(trialDays: nil))
+                : id.hasSuffix("yearly") ? ("Yearly", .yearly(trialDays: nil)) : ("Lifetime", .once)
+            return SuiteShowcaseOffer(id: id, name: name, displayPrice: "$" + price, price: Decimal(string: price) ?? 0, term: term,
+                                      owned: owned.has(id, tier: tier), bundle: tier)
+        }
+    }
+    var busy: Bool { false }
+    var message: String? { nil }
+    func load() async {}
+    func buy(_ id: String) async -> SuiteShowcaseOutcome { .cancelled }
+    func restore() async {}
+}
+#endif
 
 extension PanoGate {
     /// Whether to show anything about limits: never to someone who paid, and not before we know.
@@ -130,6 +148,7 @@ struct FreePlanCard: View {
 /// About tab: which plan this is, and how to change it.
 struct PlanSection: View {
     @State private var gate = PanoGate.shared
+    @State private var suite = PanoSuite.shared
     @State private var showPlans = false
 
     var body: some View {
@@ -144,6 +163,10 @@ struct PlanSection: View {
                      ? String(localized: "Your free panorama for \(PanoPlan.monthText()) is ready to use.")
                      : PanoGate.usedText())
                     .accessibilityIdentifier("about.plan")
+            }
+            // One button for both cases, so the sheet it carries survives the moment of the purchase.
+            // With Pro it still leads to the bigger plans, until there is nothing left to buy.
+            if gate.isPro ? !suite.owned.ownsEverything : gate.showsLimits {
                 Button("See Plans") { showPlans = true }
                     .accessibilityIdentifier("about.seePlans")
                     .sheet(isPresented: $showPlans) { PanoPlansSheet() }
@@ -151,7 +174,7 @@ struct PlanSection: View {
         } header: {
             Text("Plan")
         } footer: {
-            Text(gate.isPro ? String(localized: "No limits on panoramas or export size.") : SuiteCopy.supportNote)
+            Text(gate.isPro ? String(localized: "No limits on panoramas or export size.") : PanoPlans.supportNote)
         }
     }
 }
@@ -165,7 +188,7 @@ enum PlansOffer {
     private static func makeCenter() -> SuiteOfferCenter {
         let center = SuiteOfferCenter(
             policy: SuiteOfferPolicy(appID: PanoSuiteConfig.bundleID, rules: .utility),
-            productIDs: PanoSuiteConfig.subscriptionIDs + [PanoSuiteConfig.lifetimeID],
+            productIDs: PanoSuiteConfig.productIDs,
             ownership: {
                 await PanoSuite.shared.refresh()
                 guard PanoSuite.shared.isSettled else { return .unknown }
@@ -175,7 +198,7 @@ enum PlansOffer {
         let staged = ProcessInfo.processInfo.arguments.contains { $0 == "-PanoOwlTab" || $0 == "-PanoOwlDemo" }
         center.isEnabled = !staged
         #if DEBUG
-        if UITestMode.isActive { center.isEnabled = false }
+        if UITestMode.isActive || PlansCapture.focus != nil { center.isEnabled = false }
         #endif
         return center
     }

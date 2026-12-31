@@ -1,9 +1,11 @@
 import Foundation
 import Observation
 import StoreKit
-import Security
 import CryptoKit
 import MillerSuite
+#if DEBUG
+import os
+#endif
 
 // Who has paid. `PanoGate` (PanoPlan.swift) holds the answer and the free tier's rules; this file
 // asks the App Store and the Miller Suite and tells it.
@@ -16,6 +18,10 @@ enum PanoSuiteConfig {
     static let yearlyID = "com.blainemiller.OwlPano.pro.yearly"
     static let lifetimeID = "com.blainemiller.OwlPano.lifetime"
     static let subscriptionIDs = [monthlyID, yearlyID]
+    /// Miller Suite monthly and yearly, and Ultimate monthly, yearly and lifetime, as this app sells them.
+    static let bundleIDs = StoreKitSuiteSource.productIDs(bundleID: bundleID, family: .utility)
+    /// Every purchase on the plans screen.
+    static let productIDs = subscriptionIDs + [lifetimeID] + bundleIDs
 
     /// People who bought Pano Owl while it cost money keep everything, forever. All three values
     /// name the release that goes out with the free price:
@@ -30,13 +36,47 @@ enum PanoSuiteConfig {
         freeSince: Date(timeIntervalSince1970: 1_798_416_000),   // 2026-12-28 00:00 UTC
         stillPaid: false)
 
-    static let keychainGroup = "com.blainemiller.suite.entitlement"
-    static let keychainService = "suite"
-    static let cloudContainer = "iCloud.com.blainemiller.suite"
-
-    static let termsURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")
-    static let privacyURL = URL(string: "https://wemiller.com/privacy/")
+    static let termsURL = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
+    static let privacyURL = URL(string: "https://wemiller.com/privacy/")!
     static let manageSubscriptionsURL = URL(string: "https://apps.apple.com/account/subscriptions")!
+
+    /// The list of apps the Suite covers is private and added at build time.
+    static let registryJSON = Bundle.main.url(forResource: "MillerSuiteRegistry", withExtension: "json")
+        .flatMap { try? Data(contentsOf: $0) }
+
+    /// Pano Owl itself always counts, so a plan bought here opens it even in a build without the list.
+    /// Plans bought in the other apps need the list.
+    static func catalog(registryJSON: Data?) -> SuiteCatalog {
+        var catalog = registryJSON.flatMap { try? SuiteCatalog(registryJSON: $0) } ?? SuiteCatalog()
+        if catalog.families[bundleID] == nil { catalog.families[bundleID] = .utility }
+        return catalog
+    }
+}
+
+/// What this person already has, so the plans screen never sells it to them again.
+struct PanoOwned: Equatable, Sendable {
+    /// Bought Pano Owl while it cost money.
+    var boughtEarlier = false
+    /// Unlocked, but the App Store can't say right now what for.
+    var unconfirmed = false
+    /// Active product ids: this app's own, and the Miller Suite plan it shares with the other apps.
+    var products: Set<String> = []
+
+    private var plans: [SuiteProductID] { products.compactMap(SuiteProductID.parse) }
+    /// A Miller Suite or Ultimate plan. Player Won covers games only.
+    var hasBundle: Bool { plans.contains { $0.tier.covers(.utility) } }
+    /// Ultimate includes every app and game, so there is nothing left to sell.
+    var ownsEverything: Bool { plans.contains { $0.tier == .ultimate } }
+
+    func has(_ productID: String, tier: SuiteTier?) -> Bool {
+        if ownsEverything { return true }
+        // With only the smaller plan, Ultimate stays for sale.
+        if let tier { return plans.contains { $0.tier == tier } }
+        if boughtEarlier || unconfirmed || hasBundle || products.contains(PanoSuiteConfig.lifetimeID) { return true }
+        // From yearly there is no step down to monthly.
+        if productID == PanoSuiteConfig.monthlyID, products.contains(PanoSuiteConfig.yearlyID) { return true }
+        return products.contains(productID)
+    }
 }
 
 /// Pano Owl's own reasons to be unlocked: bought before it went free, or Pano Owl Pro.
@@ -51,13 +91,20 @@ struct PanoOwnEntitlement: SuiteAppEntitlement {
 
     func hasOwnEntitlement() async -> Bool {
         if await Self.boughtEarlier() == .yes { return true }
+        return await !Self.activeProducts().isEmpty
+    }
+
+    /// What was bought in this app and still counts: Pano Owl Pro, or a Suite or Ultimate plan. The
+    /// plans are also here, so one bought in Pano Owl opens it whatever the shared record says.
+    static func activeProducts() async -> Set<String> {
+        var active: Set<String> = []
         for await result in StoreKit.Transaction.currentEntitlements {
-            guard case .verified(let tx) = result, ownProductIDs.contains(tx.productID),
+            guard case .verified(let tx) = result, PanoSuiteConfig.productIDs.contains(tx.productID),
                   tx.revocationDate == nil else { continue }
             if let end = tx.expirationDate, end < .now { continue }
-            return true
+            active.insert(tx.productID)
         }
-        return false
+        return active
     }
 }
 
@@ -74,6 +121,7 @@ final class PanoSuite {
     /// False until the App Store has answered once (or didn't in time). Limits aren't shown before
     /// that, so someone who paid never sees them flash by after an update.
     private(set) var isSettled = false
+    private(set) var owned = PanoOwned()
 
     @ObservationIgnored private let gate = PanoGate.shared
     @ObservationIgnored private var access: SuiteAccess?
@@ -99,28 +147,20 @@ final class PanoSuite {
             trust = NoTrust()
         }
 
-        // The list of apps the Suite covers is private and added at build time. Without it the
-        // Suite covers nothing here; Pano Owl's own plans still work.
-        let catalog: SuiteCatalog
-        if let url = Bundle.main.url(forResource: "MillerSuiteRegistry", withExtension: "json"),
-           let data = try? Data(contentsOf: url), let loaded = try? SuiteCatalog(registryJSON: data) {
-            catalog = loaded
-        } else {
-            catalog = SuiteCatalog()
+        let catalog = PanoSuiteConfig.catalog(registryJSON: PanoSuiteConfig.registryJSON)
+        #if DEBUG
+        // UI tests never touch the shared keychain or iCloud.
+        if UITestMode.isActive {
+            access = SuiteAccess(verifier: .forThisBuild(trust: trust, allowedBundleIDs: catalog.sellingBundleIDs),
+                                 stores: [], own: StoreKitSuiteSource(bundleID: PanoSuiteConfig.bundleID), catalog: catalog)
+            return
         }
-
-        let verifier = SuiteVerifier(trust: trust,
-                                     allowedBundleIDs: catalog.sellingBundleIDs.union([PanoSuiteConfig.bundleID]),
-                                     acceptedEnvironments: SuiteEnvironment.forThisBuild)
-        var stores: [SuiteEntitlementStore] = [KeychainEntitlementStore(accessGroup: Self.keychainAccessGroup(),
-                                                                        service: PanoSuiteConfig.keychainService)]
-        // CloudKit stops the app outright when the build isn't signed for the container, which no
-        // simulator build is.
-        #if !targetEnvironment(simulator)
-        stores.append(CloudKitEntitlementStore(containerID: PanoSuiteConfig.cloudContainer))
+        for problem in SuiteSharing.configurationProblems() {
+            Logger(subsystem: PanoSuiteConfig.bundleID, category: "suite").warning("\(problem, privacy: .public)")
+        }
         #endif
-        access = SuiteAccess(verifier: verifier, stores: stores,
-                             own: StoreKitSuiteSource(bundleID: PanoSuiteConfig.bundleID), catalog: catalog)
+        // MillerSuite picks the shared places and environments, the same ones in every app.
+        access = .standard(bundleID: PanoSuiteConfig.bundleID, catalog: catalog, trust: trust)
     }
 
     /// Call once at launch: asks now, and again whenever a purchase changes anywhere.
@@ -143,18 +183,29 @@ final class PanoSuite {
         if let refreshing { await refreshing.value; return }
         let gate = gate
         let task = Task {
-            _ = await access.refresh()
+            let shared = await access.refresh()
             var pro = await access.isUnlocked(for: PanoOwnEntitlement())
-            if !pro, await PanoOwnEntitlement.boughtEarlier() == .unknown {
+            let earlier = await PanoOwnEntitlement.boughtEarlier()
+            var owned = PanoOwned(boughtEarlier: earlier == .yes, products: await PanoOwnEntitlement.activeProducts())
+            if let shared { owned.products.insert(shared.productID) }
+            if !pro, earlier == .unknown {
                 // The purchase record couldn't be read (offline, App Store down). That isn't a no.
                 pro = gate.isPro || Self.installPredatesFreeTier
+                owned.unconfirmed = pro
             }
+            self.owned = owned
             gate.apply(isPro: pro)
+            self.refreshing = nil
+            self.isSettled = true
         }
         refreshing = task
         await task.value
-        refreshing = nil
-        isSettled = true
+    }
+
+    /// After a purchase or a restore. A pass that was already under way may have looked before it.
+    func refreshAfterPurchase() async {
+        if let refreshing { await refreshing.value }
+        await refresh()
     }
 
     /// Wait for the first answer, but not forever: a stitch shouldn't hang on a slow connection.
@@ -182,27 +233,10 @@ final class PanoSuite {
         return made.map { $0 < since } ?? false
     }()
 
-    /// The shared keychain group with its team prefix, read off an item in the app's own group so
-    /// no build setting has to be threaded through. `nil` when the build has no keychain access.
-    private static func keychainAccessGroup() -> String? {
-        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                   kSecAttrService as String: "PanoSuitePrefixProbe",
-                                   kSecAttrAccount as String: "probe"]
-        var query = base
-        query[kSecReturnAttributes as String] = true
-        var out: CFTypeRef?
-        var status = SecItemCopyMatching(query as CFDictionary, &out)
-        if status == errSecItemNotFound {
-            var add = base
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            add[kSecReturnAttributes as String] = true
-            status = SecItemAdd(add as CFDictionary, &out)
-        }
-        guard status == errSecSuccess, let attributes = out as? [String: Any],
-              let group = attributes[kSecAttrAccessGroup as String] as? String,
-              let team = group.split(separator: ".").first, !team.isEmpty else { return nil }
-        return "\(team).\(PanoSuiteConfig.keychainGroup)"
-    }
+    #if DEBUG
+    /// UI tests only: stage what someone owns.
+    func seedForUITest(_ value: PanoOwned) { owned = value }
+    #endif
 }
 
 extension PanoGate {

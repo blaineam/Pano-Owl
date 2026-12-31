@@ -126,6 +126,8 @@ targets:
     sources:
       - path: PanoOwl/Sources
       - path: PanoOwl/Resources/Assets.xcassets
+      - path: "PanoOwl/Resources/Pano Owl paywall.xcassets"
+      - path: "PanoOwl/Resources/Bundle icons.xcassets"
       - path: PanoOwl/Resources/Localizable.xcstrings
       - path: PanoOwl/Resources/InfoPlist.xcstrings
       - path: PanoOwl/Resources/AppShortcuts.xcstrings
@@ -148,7 +150,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         MARKETING_VERSION: "2.7.0"
-        CURRENT_PROJECT_VERSION: "150"
+        CURRENT_PROJECT_VERSION: "151"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_PREVIEWS: YES
@@ -172,6 +174,8 @@ targets:
           - "UI/Capture/CaptureConfig.swift"
           - "UI/Capture/DemoCaptureView.swift"
       - path: PanoOwl/Resources/Assets.xcassets
+      - path: "PanoOwl/Resources/Pano Owl paywall.xcassets"
+      - path: "PanoOwl/Resources/Bundle icons.xcassets"
       - path: PanoOwl/Resources/AppIcon.icns
       - path: PanoOwl/Resources/Localizable.xcstrings
       - path: PanoOwl/Resources/InfoPlist.xcstrings
@@ -196,7 +200,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         MARKETING_VERSION: "2.7.0"
-        CURRENT_PROJECT_VERSION: "150"
+        CURRENT_PROJECT_VERSION: "151"
         MACOSX_DEPLOYMENT_TARGET: "15.0"
         # APPLE SILICON ONLY, declared rather than discovered. Xcode Cloud builds
         # macOS with the standard architectures, which includes x86_64, and the
@@ -320,6 +324,8 @@ targets:
           - "UI/Capture/CaptureConfig.swift"
           - "UI/Capture/DemoCaptureView.swift"
       - path: PanoOwl/Resources/Assets.xcassets
+      - path: "PanoOwl/Resources/Pano Owl paywall.xcassets"
+      - path: "PanoOwl/Resources/Bundle icons.xcassets"
       - path: PanoOwl/Resources/AppIcon.icns
       - path: PanoOwl/Resources/Localizable.xcstrings
       - path: PanoOwl/Resources/InfoPlist.xcstrings
@@ -343,7 +349,7 @@ targets:
         INFOPLIST_FILE: PanoOwl/Resources/Info-macOS.plist
         INFOPLIST_KEY_CFBundleDisplayName: Pano Owl UITest
         MARKETING_VERSION: "2.7.0"
-        CURRENT_PROJECT_VERSION: "150"
+        CURRENT_PROJECT_VERSION: "151"
         MACOSX_DEPLOYMENT_TARGET: "15.0"
         ARCHS: arm64
         EXCLUDED_ARCHS[sdk=macosx*]: x86_64
