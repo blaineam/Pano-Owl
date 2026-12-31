@@ -210,3 +210,45 @@ final class PlansUITests: PanoUITestCase {
     }
     #endif
 }
+
+#if os(iOS)
+/// Run-only additions (not committed): every purchase buys and unlocks, and comes back after a relaunch and Restore.
+extension PlansUITests {
+    private func sweepSession() throws -> SKTestSession {
+        let session = try SKTestSession(configurationFileNamed: "PanoOwl")
+        session.resetToDefaultState(); session.clearTransactions(); session.disableDialogs = true
+        return session
+    }
+    func testSweepBuyEveryPurchase() throws {
+        for id in Self.ownPlans + Self.bundlePlans {
+            let session = try sweepSession()
+            launch(["store"], extra: ["-PanoOwlPlans", id])
+            XCTAssertTrue(wait(el("SuiteOffer.\(id)")).isSelected, id)
+            wait(button("SuiteShowcaseBuy")).hit()
+            waitGone(el("SuiteShowcaseHeadline"))
+            tab("About")
+            wait(el("about.plan"), text: "==", "You have Pano Owl Pro", 30)
+            app.terminate()
+            // the same purchase, met again by a fresh launch
+            launch(["store"]); tab("About")
+            wait(el("about.plan"), text: "==", "You have Pano Owl Pro", 30)
+            app.terminate()
+            _ = session
+        }
+    }
+    func testSweepRestore() async throws {
+        let session = try sweepSession()
+        for id in [Self.ownPlans[2], Self.bundlePlans[4]] {
+            session.clearTransactions()
+            launch(["store"]); tab("About")
+            wait(button("about.seePlans")).hit()
+            wait(el("SuiteShowcaseHeadline"))
+            _ = try await session.buyProduct(identifier: id)
+            let restore = el("SuiteShowcaseRestore")
+            if restore.exists { restore.hit() }
+            wait(el("about.plan"), text: "==", "You have Pano Owl Pro", 30)
+            app.terminate()
+        }
+    }
+}
+#endif

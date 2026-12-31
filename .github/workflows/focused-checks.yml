@@ -45,7 +45,7 @@ jobs:
       - name: Free panorama, earlier buyers, plans (iPhone)
         run: |
           xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwl -destination "platform=iOS Simulator,id=$IPHONE" \
-            -only-testing:PanoOwlTests/FreeTierStitchTests -only-testing:PanoOwlTests/PlansScreenTests -only-testing:PanoOwlUITests/PlansUITests $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd" $ADHOC
+            -only-testing:PanoOwlTests/FreeTierStitchTests -only-testing:PanoOwlTests/PlansScreenTests -only-testing:PanoOwlTests/PanoPlanTests -only-testing:PanoOwlTests/PendingCaptureStoreTests -only-testing:PanoOwlUITests/PlansUITests $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd" $ADHOC
       - name: Plans (iPad)
         run: |
           xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwl -destination "platform=iOS Simulator,id=$IPAD" \
@@ -68,6 +68,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: after-update, path: '${{ runner.temp }}/after-update.png', if-no-files-found: ignore }
+      - name: Languages
+        if: ${{ !cancelled() }}
+        run: node --test Scripts/l10n-check.test.mjs
+      - name: Plan rules on the Mac
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwlMac -destination 'platform=macOS' $TRUST -derivedDataPath "$RUNNER_TEMP/dd-mac" CODE_SIGNING_ALLOWED=NO \
+            -only-testing:PanoOwlMacTests/PlansScreenTests -only-testing:PanoOwlMacTests/PanoPlanTests -only-testing:PanoOwlMacTests/PendingCaptureStoreTests
       - name: Builds for the Mac
         run: |
           xcodebuild build -project PanoOwl.xcodeproj -scheme PanoOwlMac -destination 'platform=macOS' $TRUST -derivedDataPath "$RUNNER_TEMP/dd-mac" CODE_SIGNING_ALLOWED=NO
