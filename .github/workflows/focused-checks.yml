@@ -2,7 +2,7 @@
 # purchase, and earlier buyers keep everything. No secrets. Prices in PanoOwl.storekit are for tests.
 name: focused checks
 on:
-  push: { branches: [claude/paywall-checks] }
+  push: { branches: [pano-checks-planfix] }
   workflow_dispatch:
 permissions: { contents: read }
 concurrency:
