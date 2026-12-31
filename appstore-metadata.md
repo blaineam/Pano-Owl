@@ -43,6 +43,9 @@ PERFECT IT
 
 Whether you're capturing a sweeping landscape, a full 360 of a room, or a gigapixel cityscape, Pano Owl makes it effortless.
 
+This uses Apple's Standard Terms of Use (EULA):
+https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+
 ## keywords
 panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,landscape,virtual tour
 
@@ -50,7 +53,7 @@ panorama,360,stitch,equirectangular,photo sphere,hdr,gigapixel,proraw,pano,lands
 Rebuilt on Metal: AR-guided capture at 48 MP or ProRAW, HDR layer stitching, gigapixel output with no resolution cap, true 360° panoramas, immersive viewer.
 
 ## whats_new
-Security and stability: panoramas, TIFF and PNG files, 360 metadata and saved stitch jobs from outside the app are now checked more strictly, so a damaged or crafted file is rejected cleanly instead of crashing Pano Owl or filling up memory.
+A small maintenance update. No new features or changes to how the app works.
 
 ## marketing_url
 https://wemiller.com/apps/pano-owl/

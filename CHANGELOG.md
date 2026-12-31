@@ -4,6 +4,10 @@ All notable changes to Pano Owl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 semantic versioning.
 
+## [2.6.2] - 2026-12-24
+
+Maintenance release: no new features or changes to how the app works.
+
 ## [2.6.1] — 2026-12-09
 
 ### Security
