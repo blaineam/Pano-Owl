@@ -1,0 +1,78 @@
+# The release suites alone, to run them again without repeating the store-build checks.
+name: suites
+on:
+  push:
+    branches: ["ci/suites-run"]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  TRUST: -skipPackagePluginValidation -skipMacroValidation
+  ADHOC: CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+jobs:
+  suites:
+    name: release suites (soren)
+    runs-on: xcode-27
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { path: PanoOwl, persist-credentials: false }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            PanoOwl/PanoKit/Vendor/opencv2.xcframework
+            PanoOwl/PanoKit/Sources/CVBridge/cv_headers
+          key: opencv-suites-${{ hashFiles('PanoOwl/CVPrebuilt/build-opencv-xcframework.sh') }}
+      - name: OpenCV, a test-only Miller Suite list, Xcode project
+        working-directory: PanoOwl
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          for t in xcodegen cmake; do command -v $t >/dev/null || brew install $t; done
+          [ -d PanoKit/Vendor/opencv2.xcframework ] || ./CVPrebuilt/build-opencv-xcframework.sh
+          mkdir -p PanoOwl/Resources/Suite
+          [ -f PanoOwl/Resources/Suite/MillerSuiteRegistry.json ] || echo '{"games":[],"utilities":["com.blainemiller.OwlPano"]}' > PanoOwl/Resources/Suite/MillerSuiteRegistry.json
+          xcodegen generate
+      - name: Siblings and tools
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          fetch() { git init -q "$1"; git -C "$1" fetch -q --depth 1 https://github.com/blaineam/ark "$2"; git -C "$1" checkout -q FETCH_HEAD; }
+          fetch _shared 509b98de5b1749081ad9b46d47b4c30c074ee0a9
+          fetch tools 9a23b9f0643541a58b6b74eb88d420d24113c74d
+      - name: Machine
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          sudo mdutil -a -i off >/dev/null || true
+          [ -d /Applications/Xcode.app ] || sudo ln -s "$(dirname "$(dirname "$(xcode-select -p)")")" /Applications/Xcode.app
+          bash tools/ci/pipeline/install-xcodegen.sh
+          xcrun simctl create "iPhone 17 Pro" "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro" >/dev/null
+          xcrun simctl create "Pano Owl UI iPhone 17 Pro" "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro" >/dev/null
+          xcrun simctl create "Pano Owl UI iPad Pro 13-inch (M5)" "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB" >/dev/null
+      - name: Room for the Mac windows
+        if: ${{ !cancelled() }}
+        working-directory: PanoOwl
+        timeout-minutes: 15
+        run: swift .github/ci/big-display.swift
+      - name: Every suite the release asks for
+        working-directory: PanoOwl
+        env:
+          SOREN_NO_REMOTE: '1'
+          SOREN_NO_HANK: '1'
+          SOREN_VM: '0'
+          SOREN_ADHOC_SIGN: '1'
+          SOREN_BUILD_FIRST: '1'
+        timeout-minutes: 150
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/soren"
+          export SOREN_JSON="$RUNNER_TEMP/soren/results.json" SOREN_JUNIT="$RUNNER_TEMP/soren/junit.xml"
+          node ../tools/soren/soren.mjs ci PanoOwl core ios macos-unit ui ui-ipad ui-macos panocheck l10n
+          jq -e '[.suites[] | select(.skipped == true)] | length == 0' "$SOREN_JSON" >/dev/null || { echo "::error::a suite was skipped"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: soren-results, path: "${{ runner.temp }}/soren/", if-no-files-found: ignore, retention-days: 14 }
