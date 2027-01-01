@@ -2,7 +2,7 @@
 name: mac-ui
 on:
   push:
-    branches: ["ci/mac-ui"]
+    branches: ["ci/mac-ui-diag"]
 permissions:
   contents: read
 defaults:
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tree: [this-build, released]
+        tree: [this-build]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { path: PanoOwl, persist-credentials: false, ref: "${{ matrix.tree == 'released' && 'maint-2.6.2' || github.sha }}" }
@@ -62,8 +62,21 @@ jobs:
           killall UserNotificationCenter || true
           sleep 5
           echo "after:"; swift "$RUNNER_TEMP/windows.swift" || true
-      - name: Mac screens
+      - name: Add log lines to the edit flow (this run only, never committed to the app)
         working-directory: PanoOwl
-        timeout-minutes: 75
+        timeout-minutes: 5
         run: |
-          xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwlMacUITests -destination 'platform=macOS' $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd-mac" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+          set -euo pipefail
+          f=PanoOwl/Sources/UI/Edit/CorrectionView.swift
+          perl -0pi -e 's/applying = true\n(\s+)Task \{\n(\s+)if let final = await model.apply\(\) \{ onApply\(final\) \}/applying = true\n$1NSLog("PODIAG done quarters=%d identity-image=%@", model.correction.rotationQuarters, NSStringFromSize(model.fullImage.size))\n$1Task {\n$2let final = await model.apply()\n$2NSLog("PODIAG apply result=%@", final.map { NSStringFromSize(\$0.size) } ?? "nil")\n$2if let final { onApply(final) }/' $f
+          grep -n PODIAG $f
+      - name: The two edit tests
+        working-directory: PanoOwl
+        timeout-minutes: 40
+        run: |
+          rc=0
+          xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwlMacUITests -destination 'platform=macOS' $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd-mac" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- -only-testing:PanoOwlMacUITests/CorrectionUITests/testDoneAppliesTheEditAndResetsSaved -only-testing:PanoOwlMacUITests/StitchUITests/testAdjustThenRevert > "$RUNNER_TEMP/t.log" 2>&1 || rc=$?
+          grep -E "error: -|Executed [0-9]+ test|error:.*swift|adjust\.(rotateRight|done)" "$RUNNER_TEMP/t.log" | head -60
+          echo "--- app log"
+          log show --last 20m --style compact --predicate 'eventMessage CONTAINS "PODIAG"' | cut -c1-250
+          exit $rc
