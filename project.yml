@@ -124,6 +124,10 @@ targets:
         # for the merged coverage figure.
         - PanoOwlUITests
     sources:
+      - path: PanoOwl/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: PanoOwl/Resources/Acknowledgements.txt
+        buildPhase: resources
       - path: PanoOwl/Sources
       - path: PanoOwl/Resources/Assets.xcassets
       - path: "PanoOwl/Resources/Pano Owl paywall.xcassets"
@@ -164,6 +168,10 @@ targets:
     platform: macOS
     deploymentTarget: "15.0"
     sources:
+      - path: PanoOwl/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: PanoOwl/Resources/Acknowledgements.txt
+        buildPhase: resources
       - path: PanoOwl/Sources
         excludes:
           # Camera capture is iOS-only — but PendingCaptureStore.swift stays in:
@@ -316,6 +324,10 @@ targets:
     platform: macOS
     deploymentTarget: "15.0"
     sources:
+      - path: PanoOwl/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: PanoOwl/Resources/Acknowledgements.txt
+        buildPhase: resources
       - path: PanoOwl/Sources
         excludes:
           - "UI/Capture/ARCaptureController.swift"
