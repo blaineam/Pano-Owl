@@ -34,6 +34,10 @@ Free to use, with Pano Owl Pro.
 - A plan bought in Pano Owl opens Pano Owl even if the shared record can't be read.
 - The support note has its new wording, in all nine languages.
 
+### Fixed
+- Purchases shared between the developer's apps are checked more strictly, and a refunded subscription stops unlocking in the other apps too.
+- The app now carries its privacy manifest and third-party notices.
+
 ## [2.6.1] — 2026-12-09
 
 ### Security
