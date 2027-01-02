@@ -456,7 +456,9 @@ struct ARCaptureView: View {
                     }
                 }
             }
-            .presentationDetents([.medium, .large])
+            // iPad opens at full height: at half height over the capture screen, quick taps on
+            // these switches were sometimes lost.
+            .presentationDetents(UIDevice.current.userInterfaceIdiom == .pad ? [.large] : [.medium, .large])
             // Quiet the 60 Hz AR frame handler while the sheet is up so its controls
             // (the mode Picker especially) respond to the first tap.
             .onAppear { cam.settingsOpen = true }

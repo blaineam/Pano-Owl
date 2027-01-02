@@ -28,6 +28,7 @@ Free to use, with Pano Owl Pro.
 ### Changed
 - Everyone who bought Pano Owl before 2.7.0 keeps everything, and is thanked on the plans screen.
 - With Pro, About still leads to the plans, for Miller Suite and Ultimate.
+- On iPad, Capture Settings opens at full height, so its switches respond to every tap.
 - Suite purchases are shared with the owner's other apps the standard way (MillerSuite at ark
   1ec8b2b): both shared keychain groups and your private iCloud database. TestFlight and App
   Review purchases unlock too, also on a Mac, and a refunded plan stops counting.
