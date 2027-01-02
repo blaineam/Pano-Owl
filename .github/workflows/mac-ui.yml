@@ -1,0 +1,101 @@
+# The whole Mac UI suite for build 152, twice side by side: either runner passing is a complete run.
+name: mac-ui
+on:
+  push:
+    branches: ["ci/mac-ui"]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  TRUST: -skipPackagePluginValidation -skipMacroValidation
+  ADHOC: CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+jobs:
+  suites:
+    name: Mac UI (${{ matrix.try }})
+    runs-on: xcode-27
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [a, b]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: PanoOwl, persist-credentials: false }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            PanoOwl/PanoKit/Vendor/opencv2.xcframework
+            PanoOwl/PanoKit/Sources/CVBridge/cv_headers
+          key: opencv-suites-${{ hashFiles('PanoOwl/CVPrebuilt/build-opencv-xcframework.sh') }}
+      - name: Siblings, OpenCV, Xcode project
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          fetch() { git init -q "$1"; git -C "$1" fetch -q --depth 1 https://github.com/blaineam/ark "$2"; git -C "$1" checkout -q FETCH_HEAD; }
+          fetch _shared 509b98de5b1749081ad9b46d47b4c30c074ee0a9
+          fetch tools 9a23b9f0643541a58b6b74eb88d420d24113c74d
+          sudo mdutil -a -i off >/dev/null || true
+          [ -d /Applications/Xcode.app ] || sudo ln -s "$(dirname "$(dirname "$(xcode-select -p)")")" /Applications/Xcode.app
+          bash tools/ci/pipeline/install-xcodegen.sh
+          cd PanoOwl
+          for t in xcodegen cmake; do command -v $t >/dev/null || brew install $t; done
+          [ -d PanoKit/Vendor/opencv2.xcframework ] || ./CVPrebuilt/build-opencv-xcframework.sh
+          mkdir -p PanoOwl/Resources/Suite
+          [ -f PanoOwl/Resources/Suite/MillerSuiteRegistry.json ] || echo '{"games":[],"utilities":["com.blainemiller.OwlPano"]}' > PanoOwl/Resources/Suite/MillerSuiteRegistry.json
+          # the runner's simulators are on a newer iOS than the one the suites name
+          sed -i '' 's/OS=27\.0/OS=latest/g' soren.config.mjs
+          xcodegen generate
+          xcrun simctl create "iPhone 17 Pro" "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro" >/dev/null
+          xcrun simctl create "Pano Owl UI iPhone 17 Pro" "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro" >/dev/null
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        continue-on-error: true
+        with:
+          path: |
+            PanoOwl/PanoKit/Vendor/opencv2.xcframework
+            PanoOwl/PanoKit/Sources/CVBridge/cv_headers
+          key: opencv-suites-${{ hashFiles('PanoOwl/CVPrebuilt/build-opencv-xcframework.sh') }}
+      - name: Room for the Mac windows
+        timeout-minutes: 15
+        run: swift PanoOwl/.github/ci/big-display.swift
+      - name: Close the machine's own system alert
+        timeout-minutes: 5
+        run: |
+          cat > "$RUNNER_TEMP/windows.swift" <<'SWIFT'
+          import CoreGraphics
+          for w in (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? [] {
+              let o = w["kCGWindowOwnerName"] as? String ?? "?"
+              if o != "Window Server" && o != "Dock" { print(o, w["kCGWindowName"] ?? "", w["kCGWindowBounds"] ?? "") }
+          }
+          SWIFT
+          echo "before:"; swift "$RUNNER_TEMP/windows.swift" || true
+          # Ends the process that draws the alert: nothing is answered or allowed.
+          killall UserNotificationCenter || true
+          sleep 5
+          echo "after:"; swift "$RUNNER_TEMP/windows.swift" || true
+      - name: The suites
+        working-directory: PanoOwl
+        timeout-minutes: 150
+        env:
+          SOREN_NO_REMOTE: '1'
+          SOREN_NO_HANK: '1'
+          SOREN_VM: '0'
+          SOREN_ADHOC_SIGN: '1'
+          SOREN_BUILD_FIRST: '1'
+          SUITES: ui-macos
+        run: |
+          set -euo pipefail
+          # a hung launch fails that test after its allowance instead of holding the whole job
+          sed -i '' "s/extraArgs: \['CODE_SIGNING_ALLOWED=YES'/extraArgs: ['-test-timeouts-enabled', 'YES', 'CODE_SIGNING_ALLOWED=YES'/" soren.config.mjs
+          grep -c "'-test-timeouts-enabled'" soren.config.mjs
+          mkdir -p "$RUNNER_TEMP/soren"
+          export SOREN_JSON="$RUNNER_TEMP/soren/results.json" SOREN_JUNIT="$RUNNER_TEMP/soren/junit.xml"
+          rc=0; node ../tools/soren/soren.mjs ci PanoOwl $SUITES || rc=$?
+          jq -c '.suites[] | {name, skipped, summary, targets: .coverage.targets}' "$SOREN_JSON"
+          jq -e '[.suites[] | select(.skipped == true)] | length == 0' "$SOREN_JSON" >/dev/null || { echo "::error::a suite was skipped"; exit 1; }
+          exit $rc
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: "soren-mac-ui-${{ matrix.try }}", path: "${{ runner.temp }}/soren/", if-no-files-found: ignore, retention-days: 14 }
