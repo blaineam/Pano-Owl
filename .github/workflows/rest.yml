@@ -52,10 +52,10 @@ jobs:
           build "$RUNNER_TEMP/dd"
           id=com.blainemiller.OwlPano
           xcrun simctl erase "$IPHONE"; xcrun simctl bootstatus "$IPHONE" -b
-          xcrun simctl install "$IPHONE" "$RUNNER_TEMP/dd-old/Build/Products/Debug-iphonesimulator/PanoOwl.app"
+          xcrun simctl install "$IPHONE" "$(find "$RUNNER_TEMP/dd-old/Build/Products/Debug-iphonesimulator" -maxdepth 1 -name '*.app' ! -name '*Runner*' | head -1)"
           xcrun simctl launch "$IPHONE" $id; sleep 30; xcrun simctl terminate "$IPHONE" $id
           echo marker > "$(xcrun simctl get_app_container "$IPHONE" $id data)/Documents/check-marker.txt"
-          xcrun simctl install "$IPHONE" "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/PanoOwl.app"
+          xcrun simctl install "$IPHONE" "$(find "$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator" -maxdepth 1 -name '*.app' ! -name '*Runner*' | head -1)"
           pid=$(xcrun simctl launch "$IPHONE" $id | awk '{print $2}'); sleep 45
           kill -0 "$pid"
           grep -q marker "$(xcrun simctl get_app_container "$IPHONE" $id data)/Documents/check-marker.txt"
