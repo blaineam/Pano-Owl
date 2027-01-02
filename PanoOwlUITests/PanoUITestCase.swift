@@ -258,11 +258,13 @@ class PanoUITestCase: XCTestCase {
         let innerFrame = inner.exists ? inner.frame : .null
         #if os(iOS)
         let controlSized = !innerFrame.isNull && innerFrame.width > 0 && innerFrame.width <= 100
+        // Held as long as a finger holds it: on iPad's half-height settings sheet an instantaneous tap
+        // has left the switch unchanged.
         if controlSized {
-            inner.hit()
+            inner.press(forDuration: 0.1)
         } else {
             toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-                .withOffset(CGVector(dx: -32, dy: 0)).tap()
+                .withOffset(CGVector(dx: -32, dy: 0)).press(forDuration: 0.1)
         }
         #else
         inner.exists ? inner.hit() : toggle.hit()
