@@ -1,0 +1,63 @@
+# The two iPad switch tests, on this build and on the released 2.6.2.
+name: ipad
+on:
+  push:
+    branches: ["ci/ipad-run"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  TRUST: -skipPackagePluginValidation -skipMacroValidation
+  ADHOC: CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+jobs:
+  ipad:
+    name: iPad switches (${{ matrix.tree }})
+    runs-on: xcode-27
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [this-build, released]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: PanoOwl, persist-credentials: false, ref: "${{ matrix.tree == 'released' && 'maint-2.6.2' || github.sha }}" }
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            PanoOwl/PanoKit/Vendor/opencv2.xcframework
+            PanoOwl/PanoKit/Sources/CVBridge/cv_headers
+          key: opencv-suites-${{ hashFiles('PanoOwl/CVPrebuilt/build-opencv-xcframework.sh') }}
+      - name: Siblings, OpenCV, Xcode project
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          fetch() { git init -q "$1"; git -C "$1" fetch -q --depth 1 https://github.com/blaineam/ark "$2"; git -C "$1" checkout -q FETCH_HEAD; }
+          fetch _shared 509b98de5b1749081ad9b46d47b4c30c074ee0a9
+          fetch tools 9a23b9f0643541a58b6b74eb88d420d24113c74d
+          sudo mdutil -a -i off >/dev/null || true
+          [ -d /Applications/Xcode.app ] || sudo ln -s "$(dirname "$(dirname "$(xcode-select -p)")")" /Applications/Xcode.app
+          bash tools/ci/pipeline/install-xcodegen.sh
+          cd PanoOwl
+          for t in xcodegen cmake; do command -v $t >/dev/null || brew install $t; done
+          [ -d PanoKit/Vendor/opencv2.xcframework ] || ./CVPrebuilt/build-opencv-xcframework.sh
+          mkdir -p PanoOwl/Resources/Suite
+          [ -f PanoOwl/Resources/Suite/MillerSuiteRegistry.json ] || echo '{"games":[],"utilities":["com.blainemiller.OwlPano"]}' > PanoOwl/Resources/Suite/MillerSuiteRegistry.json
+          # the runner's simulators are on a newer iOS than the one the suites name
+          sed -i '' 's/OS=27\.0/OS=latest/g' soren.config.mjs
+          xcodegen generate
+          xcrun simctl create "iPhone 17 Pro" "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro" >/dev/null
+      - name: Say what is under the switch when a tap does nothing (this run only)
+        if: matrix.tree == 'this-build'
+        working-directory: PanoOwl
+        timeout-minutes: 5
+        run: |
+          perl -0pi -e 's/(        add\(shot\)\n        XCTFail\(""")/        print("PODIAG-TREE\\n\\(app.debugDescription)")\n$1/' PanoOwlUITests/PanoUITestCase.swift
+          grep -n PODIAG PanoOwlUITests/PanoUITestCase.swift
+      - name: The Capture tests on iPad
+        working-directory: PanoOwl
+        timeout-minutes: 60
+        run: |
+          IPAD=$(xcrun simctl create 'Checks iPad' 'iPad Pro 13-inch (M5)')
+          xcodebuild test -project PanoOwl.xcodeproj -scheme PanoOwl -destination "platform=iOS Simulator,id=$IPAD" $TRUST -parallel-testing-enabled NO -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= -only-testing:PanoOwlUITests/CaptureUITests
