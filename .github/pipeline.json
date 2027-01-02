@@ -1,0 +1,31 @@
+{
+  "app": "Pano Owl",
+  "xcodegen": true,
+  "prepare": ".github/ci/prepare.sh",
+  "cache": {"paths": ["PanoKit/Vendor/opencv2.xcframework", "PanoKit/Sources/CVBridge/cv_headers"], "key": "CVPrebuilt/build-opencv-xcframework.sh"},
+  "builds": {
+    "ios": {"suite": "ios", "timeout": 120},
+    "mac": {"suite": "macos", "timeout": 120}
+  },
+  "lint": [
+    {"name": "strings", "suites": ["l10n"], "on": "linux", "timeout": 10}
+  ],
+  "unit": [
+    {"name": "engine", "suites": ["core", "panocheck"], "timeout": 120},
+    {"name": "iphone", "suites": ["ios"], "build": "ios"},
+    {"name": "mac", "suites": ["macos-unit"], "timeout": 120}
+  ],
+  "qa": "the stitch-quality pictures are private and run on the owner's machines; their rules are in the unit stage",
+  "e2e": [
+    {"name": "iphone", "suites": ["ui"], "timeout": 180, "build": "ios"},
+    {"name": "ipad", "suites": ["ui-ipad"], "timeout": 180, "build": "ios"},
+    {"name": "mac", "suites": ["ui-macos"], "desktop": true, "timeout": 180}
+  ],
+  "cross-device": "Pano Owl never talks to another device",
+  "changes": [
+    {"paths": ["*.md", "LICENSE", "docs/**", "appstore-creative/**", "AppStore/**", "screenshots/**", ".local-ci.conf", ".local-screenshots.conf", "knox.config.mjs", ".github/workflows/semgrep.yml", ".github/dependabot.yml"], "jobs": []},
+    {"paths": ["PanoOwlUITests/**"], "jobs": ["e2e/iphone", "e2e/ipad"]},
+    {"paths": ["PanoOwlTests/**"], "jobs": ["unit/iphone"]},
+    {"paths": ["Tools/panocheck/**"], "jobs": ["unit/engine"]}
+  ]
+}
